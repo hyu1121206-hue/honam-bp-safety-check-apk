@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ADT캡스 공식 브랜드 컬러 -->
+    <color name="brand_navy">#092049</color>
+    <color name="brand_royal">#003594</color>
+    <color name="brand_light_blue">#99CBFA</color>
+
+    <!-- 런처 아이콘 배경 -->
+    <color name="ic_launcher_background">#092049</color>
+    <color name="white">#FFFFFF</color>
+</resources>

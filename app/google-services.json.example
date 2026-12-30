@@ -1,0 +1,30 @@
+{
+  "_comment": "이 파일은 자리표시자 예시입니다. 실제 값이 아닙니다. Firebase 콘솔 > 프로젝트 설정 > 내 앱(Android, 패키지명 com.namwon.safetycheck)에서 받은 google-services.json 을 같은 이름(google-services.json)으로 이 폴더에 넣거나, GitHub Secrets(GOOGLE_SERVICES_JSON)에 파일 내용 전체를 저장하세요. 실제 키가 담긴 google-services.json 은 절대 GitHub에 커밋하지 마세요(.gitignore 처리됨).",
+  "project_info": {
+    "project_number": "000000000000",
+    "project_id": "your-firebase-project-id",
+    "storage_bucket": "your-firebase-project-id.appspot.com"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+        "android_client_info": {
+          "package_name": "com.namwon.safetycheck"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "REPLACE_WITH_YOUR_ANDROID_API_KEY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

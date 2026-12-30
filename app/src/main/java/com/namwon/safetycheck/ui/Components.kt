@@ -1,0 +1,349 @@
+package com.namwon.safetycheck.ui
+
+import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.TimeUtils
+import com.namwon.safetycheck.util.PhotoUtils
+
+// ===== 상태 배지 색상 =====
+val PillGreenBg = Color(0xFFE3F6E8)
+val PillGreenFg = Color(0xFF0F7B36)
+val PillRedBg = Color(0xFFFDE7E7)
+val PillRedFg = Color(0xFFB42318)
+val PillBlueBg = Color(0xFFE1ECFF)
+val PillBlueFg = Color(0xFF003594)
+val PillAmberBg = Color(0xFFFFF1D6)
+val PillAmberFg = Color(0xFF8A5A00)
+val PillGrayBg = Color(0xFFE9EDF3)
+val PillGrayFg = Color(0xFF475467)
+
+/** 상단 앱 바 (딥 네이비 + 라이트 블루 포인트) */
+@Composable
+fun AppTopBar(
+    title: String,
+    subtitle: String? = null,
+    onLogout: (() -> Unit)? = null,
+    logoutLabel: String = "로그아웃",
+    onHelp: (() -> Unit)? = null,
+) {
+    Surface(color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                    )
+                }
+            }
+            if (onHelp != null) {
+                TextButton(onClick = onHelp) {
+                    Text("? 사용설명", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (onLogout != null) {
+                TextButton(onClick = onLogout) {
+                    Text(logoutLabel, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(Modifier.padding(16.dp), content = content)
+    }
+}
+
+@Composable
+fun StatusPill(text: String, container: Color, contentColor: Color) {
+    Surface(color = container, contentColor = contentColor, shape = RoundedCornerShape(50)) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+fun MessageBanner(text: String?, isError: Boolean = true, modifier: Modifier = Modifier) {
+    if (text.isNullOrBlank()) return
+    val container = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer
+    val content = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+    Surface(
+        color = container,
+        contentColor = content,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Text(text, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+fun EmptyHint(text: String) {
+    Text(
+        text,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+fun LoadingBox() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+    }
+}
+
+// ===== 전화 / 문자 / 공유 / 복사 =====
+
+/** 원터치 전화 연결 (ACTION_DIAL - 통화 권한 불필요, 다이얼 화면만 열림) */
+fun dialPhone(context: Context, phone: String) {
+    val digits = PhoneUtils.normalize(phone)
+    if (digits.isEmpty()) return
+    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+    runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/** 문자(SMS) 앱을 해당 번호 + 문구로 열기 */
+fun sendSms(context: Context, phone: String, body: String) {
+    val digits = PhoneUtils.normalize(phone)
+    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$digits")).apply {
+        putExtra("sms_body", body)
+    }
+    runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/** 카카오톡/공유 시트로 문구 보내기 */
+fun shareText(context: Context, title: String, body: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+fun copyText(context: Context, label: String, body: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    manager.setPrimaryClip(ClipData.newPlainText(label, body))
+    Toast.makeText(context, "복사되었습니다.", Toast.LENGTH_SHORT).show()
+}
+
+/** 가입/배포 링크 보내기 다이얼로그: 문자(SMS) / 카톡·공유 / 복사 */
+@Composable
+fun SendLinkDialog(
+    title: String,
+    phone: String,
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text("보낼 문구 미리보기", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        message,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { sendSms(context, phone, message); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("문자(SMS)로 보내기") }
+                Spacer(Modifier.height(6.dp))
+                FilledTonalButton(
+                    onClick = { shareText(context, "가입 링크 보내기", message); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("카카오톡/공유로 보내기") }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { copyText(context, "가입 링크", message); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("문구 복사") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
+}
+
+/** 안드로이드 시계 선택 다이얼로그 (24시간제) */
+fun openTimePicker(context: Context, initial: String, onPicked: (String) -> Unit) {
+    val minutes = TimeUtils.parseMinutes(initial) ?: (4 * 60)
+    TimePickerDialog(
+        context,
+        { _, hour, minute -> onPicked(TimeUtils.formatMinutes(hour * 60 + minute)) },
+        minutes / 60,
+        minutes % 60,
+        true,
+    ).show()
+}
+
+/** 공용 라디오 선택 행 */
+@Composable
+fun SelectableRow(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            color = if (selected) MaterialTheme.colorScheme.secondary else Color.Transparent,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.width(12.dp).height(12.dp),
+        ) {}
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+/** 날씨·환경 선택 칩 */
+@Composable
+fun WeatherChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.clickable { onClick() },
+    ) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+/** 현장 사진 썸네일 (클릭 시 확대 다이얼로그) */
+@Composable
+fun PhotoThumbnail(photoBase64: String, size: Int = 64, onClick: () -> Unit) {
+    val bmp = remember(photoBase64) { PhotoUtils.decodeToImageBitmap(photoBase64) }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = "현장 사진",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onClick() },
+        )
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.size(size.dp).clickable { onClick() },
+        ) {
+            Box(contentAlignment = Alignment.Center) { Text("사진", style = MaterialTheme.typography.labelSmall) }
+        }
+    }
+}
+
+/** 현장 사진 확대 보기 다이얼로그 */
+@Composable
+fun PhotoZoomDialog(photoBase64: String, onDismiss: () -> Unit) {
+    val bmp = remember(photoBase64) { PhotoUtils.decodeToImageBitmap(photoBase64) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("현장 사진") },
+        text = {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = "현장 사진 확대",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text("사진을 불러올 수 없습니다.")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
+}

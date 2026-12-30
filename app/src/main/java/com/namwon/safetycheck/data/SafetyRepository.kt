@@ -1,0 +1,1084 @@
+package com.namwon.safetycheck.data
+
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import kotlin.random.Random
+
+/** 최초 체크리스트 기본 항목 (앱에서 추가·수정·비활성화 가능) */
+val DEFAULT_CHECKLIST: List<String> = listOf(
+    "음주·숙취 없음 확인",
+    "차량 외관·타이어·등화·브레이크 점검",
+    "블랙박스 및 안전장비 이상 없음",
+    "지연출발 금지 및 안전운행 확인",
+)
+
+/**
+ * 호남BP안전체크 Firestore 저장소.
+ *
+ * 로그인/가입 흐름 요약:
+ *  - 모든 사용자는 Firebase 익명 인증으로 uid 를 받고, 이름+핸드폰번호(+선택 PIN)가
+ *    Firestore 디렉터리와 일치할 때만 bindings/{uid} 문서를 만듭니다.
+ *  - 역할: MASTER > HQ(최대 3명) > BRANCH_MANAGER(자기 지사만) > VEHICLE(본인 제출만)
+ *  - 차량 가입: [호출부호 + 핸드폰번호] 를 지사팀장이 사전 등록한 vehicles 문서와 먼저 대조 →
+ *    일치할 때만 가입(registered=true, registeredAt, fcmToken 저장) → 자동으로 해당 지사에 연결.
+ *    일치하지 않으면 즉시 차단합니다.
+ */
+class SafetyRepository {
+
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance()
+
+    private fun col(name: String) = db.collection(name)
+    private fun hqCounterRef() = col("meta").document("hq_counter")
+    private fun bindingRef(uid: String) = col("bindings").document(uid)
+    private fun scheduleId(branchId: String, date: String) = "${branchId}_$date"
+    private fun submissionId(branchId: String, date: String, vehicleId: String) = "${branchId}_${date}_$vehicleId"
+
+    // ======================= 인증 / 세션 =======================
+
+    suspend fun ensureSignedIn(): String {
+        auth.currentUser?.let { return it.uid }
+        val result = auth.signInAnonymously().await()
+        return result.user?.uid
+            ?: error("익명 로그인 실패: Firebase 콘솔 > Authentication > 로그인 방법에서 '익명'을 사용 설정하세요.")
+    }
+
+    suspend fun restoreSession(): Session? {
+        val uid = auth.currentUser?.uid ?: return null
+        val doc = runCatching { bindingRef(uid).get().await() }.getOrNull() ?: return null
+        if (!doc.exists()) return null
+        val role = Role.fromWire(doc.getString("role")) ?: return null
+        val name = doc.getString("name") ?: return null
+        val phone = doc.getString("phone") ?: return null
+        val session = Session(uid, role, name, phone, doc.getString("branchId"), doc.getString("vehicleId"))
+        val stillValid = runCatching { isSessionStillValid(session) }.getOrDefault(true)
+        if (stillValid) return session
+        // 권한이 회수/비활성화된 세션 → 바인딩 삭제 후 로그아웃
+        runCatching { bindingRef(uid).delete().await() }
+        runCatching { auth.signOut() }
+        return null
+    }
+
+    private suspend fun isSessionStillValid(s: Session): Boolean = when (s.role) {
+        Role.MASTER -> bindingRef(s.uid).get().await().exists()
+        Role.HQ -> col("hq_admins").document(s.phone).get().await().exists()
+        Role.BRANCH_MANAGER -> {
+            val bid = s.branchId ?: return false
+            val b = Branch.fromDoc(col("branches").document(bid).get().await()) ?: return false
+            // 승인 대기/거절 상태도 화면에 보여줘야 하므로 명칭·활성 여부까지만 확인
+            b.active && b.managerActive && b.managerDisplayTitle == s.name
+        }
+        Role.VEHICLE -> {
+            val vid = s.vehicleId ?: return false
+            val v = Vehicle.fromDoc(col("vehicles").document(vid).get().await()) ?: return false
+            v.active && v.phone == s.phone
+        }
+    }
+
+    /** bindings/{uid} 생성 공통 처리 (PIN 검증 포함) */
+    private suspend fun saveBinding(
+        uid: String,
+        role: Role,
+        name: String,
+        phone: String,
+        branchId: String?,
+        vehicleId: String?,
+        storedPinHash: String?,
+        enteredPin: String,
+    ): LoginOutcome {
+        if (storedPinHash != null) {
+            if (enteredPin.isEmpty()) {
+                return LoginOutcome.Failure("이 계정은 PIN이 필요합니다. 4자리 PIN을 입력하세요.", pinRequired = true)
+            }
+            if (SecurityUtils.pinHash(enteredPin) != storedPinHash) {
+                return LoginOutcome.Failure("PIN이 일치하지 않습니다.", pinRequired = true)
+            }
+        }
+        bindingRef(uid).set(
+            hashMapOf(
+                "role" to role.wire,
+                "name" to name,
+                "phone" to phone,
+                "branchId" to branchId,
+                "vehicleId" to vehicleId,
+                "pinHash" to storedPinHash,
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        return LoginOutcome.Success(Session(uid, role, name, phone, branchId, vehicleId))
+    }
+
+    // ----------------------- ① 관리자 로그인 (본부 / 지사팀장) -----------------------
+
+    suspend fun loginAdmin(
+        nameInput: String,
+        phoneInput: String,
+        pinInput: String,
+        teamInput: String = "",
+    ): LoginOutcome {
+        val name = nameInput.trim()
+        val phone = PhoneUtils.normalize(phoneInput)
+        val pin = pinInput.trim()
+        if (name.isEmpty()) return LoginOutcome.Failure("이름(또는 소팀장 명칭)을 입력하세요.")
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)")
+        if (pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) {
+            return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 계정은 비워두세요)")
+        }
+        val uid = try {
+            ensureSignedIn()
+        } catch (e: Exception) {
+            return LoginOutcome.Failure("로그인 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
+        }
+        return try {
+            // 1) 본부 관리자 (hq_admins 문서 ID = 핸드폰번호 숫자, 마스터가 사전 등록) — 소팀명 불필요
+            val hqSnap = col("hq_admins").document(phone).get().await()
+            if (hqSnap.exists() && hqSnap.getString("name") == name) {
+                val admin = HqAdmin.fromDoc(hqSnap)
+                if (admin?.isRejected == true) {
+                    return LoginOutcome.Failure("본부 관리자 가입 신청이 거절되었습니다.\n마스터에게 문의하세요.")
+                }
+                val outcome = saveBinding(uid, Role.HQ, name, phone, null, null, hqSnap.getString("pinHash"), pin)
+                if (outcome is LoginOutcome.Success && admin?.isApproved == false) {
+                    // 마스터 승인 대기(PENDING)로 접수 + 신청 기록 저장
+                    runCatching {
+                        col("hq_admins").document(phone).set(
+                            hashMapOf(
+                                "requestedAt" to System.currentTimeMillis(),
+                                "requestedPhone" to phone,
+                                "phoneMatched" to true,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                            SetOptions.merge(),
+                        ).await()
+                    }
+                }
+                return outcome
+            }
+            // 2) 지사팀장 (마스터가 적은 'OO소팀장' 명칭 + 소팀명 + 핸드폰번호로 매칭)
+            val allBranches = col("branches").get().await().documents.mapNotNull { Branch.fromDoc(it) }
+            val titled = allBranches.filter { it.active && it.hasManager && it.managerDisplayTitle == name }
+            if (titled.isNotEmpty()) {
+                // 소팀명은 가입하는 사람이 직접 입력한 값과 등록된 소팀명(displayTeamName)을 정규화 비교
+                if (teamInput.isBlank()) {
+                    return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)")
+                }
+                val normalizedTeam = toTeamName(teamInput)
+                val sameTeam = titled.filter { it.displayTeamName == normalizedTeam }
+                if (sameTeam.isEmpty()) {
+                    return LoginOutcome.Failure("소팀명이 일치하지 않습니다.\n등록된 소팀명을 확인하세요. (예: 남원BP소팀)")
+                }
+                // 사전 등록 번호와 같은 번호를 우선 선택, 없으면 승인 대기 중인 소팀의 신청으로 기록
+                val branch = sameTeam.firstOrNull { it.managerPhone == phone }
+                    ?: sameTeam.firstOrNull { it.approvalStatus == "PENDING" || it.approvalStatus == "REJECTED" }
+                    ?: return LoginOutcome.Failure("소팀장으로 등록된 핸드폰 번호와 다릅니다.\n번호를 확인하거나 마스터에게 문의하세요.")
+                if (branch.approvalStatus == "REJECTED") {
+                    return LoginOutcome.Failure("지사팀장 권한 신청이 거절되었습니다.\n핸드폰 번호를 확인하거나 마스터·본부에 문의하세요.")
+                }
+                val outcome = saveBinding(uid, Role.BRANCH_MANAGER, name, phone, branch.id, null, branch.managerPinHash, pin)
+                if (outcome is LoginOutcome.Success && branch.approvalStatus != "APPROVED") {
+                    // 마스터 승인 대기(PENDING) 상태로 전환 + 신청 번호 기록 (일치 여부 함께 저장)
+                    runCatching {
+                        col("branches").document(branch.id).set(
+                            hashMapOf(
+                                "requestedAt" to System.currentTimeMillis(),
+                                "requestedPhone" to phone,
+                                "phoneMatched" to (branch.managerPhone == phone),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                            SetOptions.merge(),
+                        ).await()
+                    }
+                }
+                return outcome
+            }
+            // 3) 차량 계정이 관리자 탭으로 들어온 경우 안내
+            val vehicles = col("vehicles").whereEqualTo("phone", phone).whereEqualTo("active", true).get().await()
+                .documents.mapNotNull { Vehicle.fromDoc(it) }
+            if (vehicles.any { callSignsMatch(it.callsign, name) || it.driverName == name }) {
+                return LoginOutcome.Failure("차량 계정입니다. [차량 가입/입장] 탭에서 호출부호와 핸드폰번호로 입장해 주세요.")
+            }
+            LoginOutcome.Failure("등록된 관리자 정보를 찾을 수 없습니다.\n이름과 핸드폰 번호를 확인하거나 본부 관리자에게 권한 등록을 요청하세요.")
+        } catch (e: Exception) {
+            LoginOutcome.Failure("로그인 확인 실패: ${e.message ?: "네트워크를 확인하세요."}")
+        }
+    }
+
+    // ----------------------- ② 차량 가입 / 입장 -----------------------
+
+    /**
+     * 가입 인증 순서:
+     *  1. 입력한 [호출부호 + 핸드폰번호] 를 지사팀장이 사전 등록한 vehicles 문서와 먼저 대조
+     *  2. 일치하지 않으면 즉시 차단 (임의 가입 불가)
+     *  3. 일치하면 PIN 검증(설정된 차량만) → bindings 생성 → registered=true, registeredAt, fcmToken 저장
+     *     (현재 무료 Spark 기본 모드에서는 OTP 없이 이 방식으로 즉시 가입. Phone Auth SMS OTP 확장 훅은
+     *      PhoneOtpVerifier.kt / ARCHITECTURE.md 참고)
+     */
+    suspend fun joinVehicle(
+        callSignInput: String,
+        phoneInput: String,
+        pinInput: String,
+        teamInput: String = "",
+    ): LoginOutcome {
+        val callsign = callSignInput.trim()
+        val phone = PhoneUtils.normalize(phoneInput)
+        val pin = pinInput.trim()
+        if (callsign.isEmpty()) return LoginOutcome.Failure("호출부호를 입력하세요. (예: 592호)")
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)")
+        if (pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) {
+            return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 차량은 비워두세요)")
+        }
+        val uid = try {
+            ensureSignedIn()
+        } catch (e: Exception) {
+            return LoginOutcome.Failure("가입 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
+        }
+        return try {
+            // 1) 사전 등록 대조: 핸드폰번호 + 호출부호
+            val snap = col("vehicles").whereEqualTo("phone", phone).whereEqualTo("active", true).get().await()
+            val matched = snap.documents.mapNotNull { Vehicle.fromDoc(it) }
+                .firstOrNull { callSignsMatch(it.callsign, callsign) }
+            if (matched == null) {
+                // 사전 등록 데이터와 불일치 → 즉시 차단
+                return LoginOutcome.Failure(
+                    "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n팀장님께 확인해 주세요.",
+                )
+            }
+            // 1-2) 소팀명 대조 (가입자가 직접 입력한 소팀명을 displayTeamName 기준으로 정규화 비교)
+            if (teamInput.isBlank()) return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)")
+            val branchObj = Branch.fromDoc(col("branches").document(matched.branchId).get().await())
+            val expectedTeam = branchObj?.displayTeamName ?: toTeamName(branchObj?.name ?: "")
+            if (toTeamName(teamInput) != expectedTeam) {
+                return LoginOutcome.Failure("소팀명이 일치하지 않습니다.\n등록된 소팀명을 확인하세요. (예: 남원BP소팀)")
+            }
+            // 2) 일치 → PIN 검증(설정된 차량만) → 바인딩 생성 → 가입 완료 저장
+            val outcome = saveBinding(
+                uid = uid,
+                role = Role.VEHICLE,
+                name = matched.callsign,
+                phone = phone,
+                branchId = matched.branchId,
+                vehicleId = matched.id,
+                storedPinHash = matched.pinHash,
+                enteredPin = pin,
+            )
+            if (outcome !is LoginOutcome.Success) return outcome
+
+            // 가입 완료 표시 + FCM 토큰 연결 (자동으로 해당 지사 소속 차량으로 연결됨)
+            val token = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+            val updates = mutableMapOf<String, Any>(
+                "registered" to true,
+                "registeredAt" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!token.isNullOrBlank()) updates["fcmToken"] = token
+            // 본인 차량 문서는 바인딩이 생긴 뒤라야 규칙(차량 본인 토큰/가입 필드만 수정)을 통과합니다.
+            runCatching { col("vehicles").document(matched.id).update(updates).await() }
+
+            LoginOutcome.Success(Session(uid, Role.VEHICLE, matched.callsign, phone, matched.branchId, matched.id))
+        } catch (e: Exception) {
+            LoginOutcome.Failure("가입 실패: ${e.message ?: "네트워크/규칙을 확인하세요."}")
+        }
+    }
+
+    // ----------------------- ③ 마스터(개발자) 로그인 -----------------------
+
+    /**
+     * 이름 + 핸드폰번호 + 영문·숫자 비밀번호.
+     * 클라이언트는 비밀번호를 SHA-256 해시로 바꿔 bindings 문서에 넣고,
+     * Firestore 규칙이 system_config/master_admin 의 해시와 서버측에서 비교합니다.
+     * (config 문서는 클라이언트가 읽지 않습니다)
+     */
+    suspend fun loginMaster(nameInput: String, phoneInput: String, passwordInput: String): LoginOutcome {
+        val name = nameInput.trim()
+        val phone = PhoneUtils.normalize(phoneInput)
+        val password = passwordInput.trim()
+        if (name.isEmpty()) return LoginOutcome.Failure("마스터 이름을 입력하세요.")
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요.")
+        if (password.isEmpty()) return LoginOutcome.Failure("비밀번호를 입력하세요.")
+        val uid = try {
+            ensureSignedIn()
+        } catch (e: Exception) {
+            return LoginOutcome.Failure("로그인 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
+        }
+        return try {
+            bindingRef(uid).set(
+                hashMapOf(
+                    "role" to Role.MASTER.wire,
+                    "name" to name,
+                    "phone" to phone,
+                    "phoneHash" to SecurityUtils.phoneHash(phone),
+                    "passwordHash" to SecurityUtils.passwordHash(password),
+                    "branchId" to null,
+                    "vehicleId" to null,
+                    "pinHash" to null,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            LoginOutcome.Success(Session(uid, Role.MASTER, name, phone))
+        } catch (e: Exception) {
+            LoginOutcome.Failure(
+                "마스터 정보가 일치하지 않거나 아직 등록되지 않았습니다.\n" +
+                    "Firebase 콘솔의 system_config/master_admin 설정(이름·전화해시·비밀번호해시)을 확인하세요."
+            )
+        }
+    }
+
+    // ----------------------- 부트스트랩: 첫 본부 관리자 -----------------------
+
+    suspend fun hqCounterExists(): Boolean = hqCounterRef().get().await().exists()
+
+    suspend fun hqCount(): Int = hqCounterRef().get().await().getLong("count")?.toInt() ?: 0
+
+    /**
+     * 아직 본부 관리자가 없을 때 첫 본부 관리자(1/3)를 등록합니다.
+     * hq_admins 문서 + meta/hq_counter(=1) 를 한 배치로 쓴 뒤, 바인딩을 만듭니다.
+     */
+    suspend fun bootstrapFirstHq(nameInput: String, phoneInput: String, pinInput: String): LoginOutcome {
+        val name = nameInput.trim()
+        val phone = PhoneUtils.normalize(phoneInput)
+        val pin = pinInput.trim()
+        if (name.isEmpty()) return LoginOutcome.Failure("이름을 입력하세요.")
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요.")
+        if (!pin.matches(Regex("^\\d{4}$"))) return LoginOutcome.Failure("초기 본부 관리자는 4자리 PIN을 반드시 설정하세요.")
+        val uid = try {
+            ensureSignedIn()
+        } catch (e: Exception) {
+            return LoginOutcome.Failure("설정 준비 실패: ${e.message}")
+        }
+        return try {
+            if (hqCounterExists()) {
+                return LoginOutcome.Failure("이미 본부 관리자가 등록되어 있습니다. [관리자 로그인] 탭을 이용하세요.")
+            }
+            val pinHash = SecurityUtils.pinHash(pin)
+            val batch = db.batch()
+            batch.set(
+                col("hq_admins").document(phone),
+                hashMapOf(
+                    "name" to name,
+                    "phone" to phone,
+                    "pinHash" to pinHash,
+                    // 첫 본부 관리자(설정자)는 마스터가 없는 초기 상태이므로 곧 바로 승인 상태
+                    "approvalStatus" to "APPROVED",
+                    "approvedAt" to System.currentTimeMillis(),
+                    "requestedAt" to null,
+                    "requestedPhone" to null,
+                    "phoneMatched" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.set(
+                hqCounterRef(),
+                hashMapOf("count" to 1, "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.commit().await()
+            // 배치 커밋 후 바인딩 생성 (규칙이 hq_admins 존재를 확인할 수 있도록 별도 쓰기)
+            saveBinding(uid, Role.HQ, name, phone, null, null, pinHash, pin)
+        } catch (e: Exception) {
+            LoginOutcome.Failure("초기 설정 실패: ${e.message ?: "Firestore 규칙/네트워크를 확인하세요."}")
+        }
+    }
+
+    suspend fun logout() {
+        val uid = auth.currentUser?.uid
+        if (uid != null) runCatching { bindingRef(uid).delete().await() }
+        runCatching { auth.signOut() }
+    }
+
+    /** 로그인 후 FCM 토큰을 현재 기기 토큰으로 갱신 */
+    suspend fun syncFcmToken(session: Session) {
+        runCatching {
+            val token = FirebaseMessaging.getInstance().token.await()
+            if (token.isBlank()) return@runCatching
+            when (session.role) {
+                Role.HQ -> col("hq_admins").document(session.phone)
+                    .update(mapOf<String, Any>("fcmToken" to token, "updatedAt" to FieldValue.serverTimestamp())).await()
+                Role.BRANCH_MANAGER -> session.branchId?.let { bid ->
+                    col("branches").document(bid)
+                        .update(mapOf<String, Any>("managerFcmToken" to token, "updatedAt" to FieldValue.serverTimestamp())).await()
+                }
+                Role.VEHICLE -> session.vehicleId?.let { vid ->
+                    col("vehicles").document(vid)
+                        .update(mapOf<String, Any>("fcmToken" to token, "updatedAt" to FieldValue.serverTimestamp())).await()
+                }
+                Role.MASTER -> Unit
+            }
+        }
+    }
+
+    // ======================= 본부 관리자 (최대 3명) =======================
+
+    suspend fun listHqAdmins(): List<HqAdmin> =
+        col("hq_admins").get().await().documents.mapNotNull { HqAdmin.fromDoc(it) }.sortedBy { it.name }
+
+    /** 본부 관리자 목록 실시간 구독 (마스터 승인 대기 배너 갱신용) */
+    fun observeHqAdmins(): Flow<List<HqAdmin>> = callbackFlow {
+        val registration = col("hq_admins").addSnapshotListener { snap, _ ->
+            val list = snap?.documents?.mapNotNull { HqAdmin.fromDoc(it) }?.sortedBy { it.name } ?: emptyList()
+            trySend(list)
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * 마스터가 본부 관리자 후보를 사전 등록 (이름 + 핸드폰번호 + 선택 PIN).
+     * 등록 직후에는 approvalStatus = "PENDING"(승인 대기)이며,
+     * 초대받은 사람이 앱에서 이름·번호로 로그인(가입 신청)하면 requestedAt 이 기록되고,
+     * 마스터가 approveHqAdmin() 으로 승인해야 본부 권한이 켜집니다.
+     */
+    suspend fun addHqAdmin(nameInput: String, phoneInput: String, pinInput: String): Result<Unit> = runCatching {
+        val name = nameInput.trim()
+        val phone = PhoneUtils.normalize(phoneInput)
+        val pin = pinInput.trim()
+        if (name.isEmpty()) error("이름을 입력하세요.")
+        if (name.length > 30) error("이름이 너무 깁니다.")
+        if (!PhoneUtils.isValid(phone)) error("핸드폰 번호를 정확히 입력하세요.")
+        if (pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) error("PIN은 숫자 4자리입니다. (선택)")
+        val current = hqCount()
+        if (current >= 3) error("본부 관리자는 최대 3명까지 등록할 수 있습니다.")
+        if (col("hq_admins").document(phone).get().await().exists()) error("같은 번호의 본부 관리자가 이미 있습니다.")
+        val batch = db.batch()
+        batch.set(
+            col("hq_admins").document(phone),
+            hashMapOf(
+                "name" to name,
+                "phone" to phone,
+                "pinHash" to if (pin.isEmpty()) null else SecurityUtils.pinHash(pin),
+                "approvalStatus" to "PENDING",
+                "requestedAt" to null,
+                "requestedPhone" to null,
+                "phoneMatched" to false,
+                "approvedAt" to null,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        )
+        batch.update(hqCounterRef(), hashMapOf("count" to current + 1, "updatedAt" to FieldValue.serverTimestamp()))
+        batch.commit().await()
+    }
+
+    /** 마스터가 본부 관리자 수정 (이름 변경, 새 PIN 설정) */
+    suspend fun updateHqAdmin(phone: String, nameInput: String, newPinInput: String): Result<Unit> = runCatching {
+        val name = nameInput.trim()
+        if (name.isEmpty()) error("이름을 입력하세요.")
+        val newPin = newPinInput.trim()
+        if (newPin.isNotEmpty() && !newPin.matches(Regex("^\\d{4}$"))) error("PIN은 숫자 4자리입니다.")
+        val updates = mutableMapOf<String, Any>(
+            "name" to name,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (newPin.isNotEmpty()) updates["pinHash"] = SecurityUtils.pinHash(newPin)
+        col("hq_admins").document(phone).update(updates).await()
+    }
+
+    /** 마스터 최종 승인: 본부 관리자 후보의 가입 신청을 승인 (사전 등록 번호와 신청 번호 일치 시)" */
+    suspend fun approveHqAdmin(phone: String): Result<Unit> = runCatching {
+        val ref = col("hq_admins").document(phone)
+        val admin = HqAdmin.fromDoc(ref.get().await()) ?: error("본부 관리자 정보를 찾을 수 없습니다.")
+        if (admin.requestedAt == null) error("아직 가입 신청이 없습니다. 초대 후 상대가 앱에서 로그인해야 신청이 올라옵니다.")
+        if (admin.requestedPhone != null && admin.requestedPhone != admin.phone) {
+            error("신청 번호가 사전 등록 번호와 달라 승인할 수 없습니다.")
+        }
+        ref.set(
+            hashMapOf(
+                "approvalStatus" to "APPROVED",
+                "approvedAt" to System.currentTimeMillis(),
+                "phoneMatched" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    /** 마스터 거절 */
+    suspend fun rejectHqAdmin(phone: String): Result<Unit> = runCatching {
+        col("hq_admins").document(phone).set(
+            hashMapOf(
+                "approvalStatus" to "REJECTED",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    suspend fun removeHqAdmin(phone: String, selfPhone: String): Result<Unit> = runCatching {
+        if (selfPhone.isNotEmpty() && phone == selfPhone) error("본인 계정은 삭제할 수 없습니다.")
+        val current = hqCount()
+        if (current <= 1) error("마지막 본부 관리자는 삭제할 수 없습니다.")
+        val batch = db.batch()
+        batch.delete(col("hq_admins").document(phone))
+        batch.update(hqCounterRef(), hashMapOf("count" to current - 1, "updatedAt" to FieldValue.serverTimestamp()))
+        batch.commit().await()
+    }
+
+    // ======================= 지사 / 지사팀장 권한 =======================
+
+    suspend fun listBranches(): List<Branch> =
+        col("branches").get().await().documents.mapNotNull { Branch.fromDoc(it) }.sortedBy { it.name }
+
+    suspend fun getBranch(branchId: String): Branch? =
+        Branch.fromDoc(col("branches").document(branchId).get().await())
+
+    /** 지사 문서 실시간 구독 (소팀장 승인 대기 화면이 승인 즉시 전환되도록) */
+    fun observeBranch(branchId: String): Flow<Branch?> = callbackFlow {
+        val registration = col("branches").document(branchId).addSnapshotListener { snap, _ ->
+            trySend(snap?.let { Branch.fromDoc(it) })
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /** 전체 지사 실시간 구독 (마스터 승인 대기 배너 갱신용) */
+    fun observeBranches(): Flow<List<Branch>> = callbackFlow {
+        val registration = col("branches").addSnapshotListener { snap, _ ->
+            val list = snap?.documents?.mapNotNull { Branch.fromDoc(it) }?.sortedBy { it.name } ?: emptyList()
+            trySend(list)
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * 지사 등록/수정 + 소팀장(지사팀장) 권한 등록.
+     *  - 마스터(또는 본부)가 'OO소팀장'(managerTitle, 예: 남원소팀장) + 핸드폰번호를 적으면
+     *    approvalStatus = "PENDING"(승인 대기) 상태로 등록됩니다.
+     *  - 소팀장이 앱에서 같은 명칭+번호로 신청하면 requestedAt/requestedPhone 이 기록되고,
+     *    마스터가 승인(approveManager)해야 설정 권한이 켜집니다.
+     *  - 핸드폰번호를 비우고 저장하면 소팀장 권한이 회수됩니다.
+     *  - 기존 소팀장의 PIN 입력칸을 비우면 기존 PIN 해시를 유지합니다.
+     */
+    suspend fun saveBranch(
+        branchId: String?,
+        nameInput: String,
+        managerTitleInput: String,
+        managerPhoneInput: String,
+        managerPinInput: String,
+        active: Boolean,
+    ): Result<Branch> = runCatching {
+        val mPhone = PhoneUtils.normalize(managerPhoneInput)
+        val mTitle = managerTitleInput.trim()
+        val branchName = nameInput.trim().ifEmpty { mTitle }
+        if (branchName.isEmpty()) error("소팀장 명칭(예: 남원소팀장)을 입력하세요.")
+        val ref = if (branchId.isNullOrBlank()) col("branches").document() else col("branches").document(branchId)
+        val existing = if (branchId.isNullOrBlank()) null else ref.get().await()
+        val prevBranch = existing?.let { Branch.fromDoc(it) }
+
+        val data = mutableMapOf<String, Any?>(
+            "name" to branchName,
+            "active" to active,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (branchId.isNullOrBlank()) data["createdAt"] = FieldValue.serverTimestamp()
+
+        var approvalStatus: String
+        var requestedAt: Long? = prevBranch?.requestedAt
+        var requestedPhone: String? = prevBranch?.requestedPhone
+        var phoneMatched: Boolean = prevBranch?.phoneMatched ?: false
+        var approvedAt: Long? = prevBranch?.approvedAt
+        var pinHash: String? = prevBranch?.managerPinHash
+
+        if (mPhone.isEmpty()) {
+            // 소팀장 핸드폰번호를 비우면 권한 회수
+            data["managerTitle"] = null
+            data["managerName"] = null
+            data["managerPhone"] = null
+            data["managerActive"] = false
+            data["managerPinHash"] = null
+            approvalStatus = "NONE"
+            requestedAt = null
+            requestedPhone = null
+            phoneMatched = false
+            approvedAt = null
+            pinHash = null
+        } else {
+            if (mTitle.isEmpty()) error("소팀장 명칭을 입력하세요. (예: 남원소팀장)")
+            if (mTitle.length > 30) error("소팀장 명칭이 너무 깁니다.")
+            if (!PhoneUtils.isValid(mPhone)) error("소팀장 핸드폰 번호를 정확히 입력하세요.")
+            val mPin = managerPinInput.trim()
+            if (mPin.isNotEmpty() && !mPin.matches(Regex("^\\d{4}$"))) error("PIN은 숫자 4자리입니다.")
+
+            val managerChanged = prevBranch == null
+                || prevBranch.managerPhone != mPhone
+                || prevBranch.managerDisplayTitle != mTitle
+
+            data["managerTitle"] = mTitle
+            data["managerName"] = mTitle
+            data["managerPhone"] = mPhone
+            data["managerActive"] = true
+            pinHash = when {
+                mPin.isNotEmpty() -> SecurityUtils.pinHash(mPin)
+                prevBranch != null && prevBranch.managerPhone == mPhone -> prevBranch.managerPinHash
+                else -> null
+            }
+            data["managerPinHash"] = pinHash
+
+            if (managerChanged) {
+                // 새 소팀장 등록 → 승인 대기(PENDING)부터 시작. 소팀장이 앱에서 신청하면 requestedAt 기록
+                approvalStatus = "PENDING"
+                requestedAt = null
+                requestedPhone = null
+                phoneMatched = false
+                approvedAt = null
+            } else {
+                approvalStatus = prevBranch?.approvalStatus ?: "PENDING"
+            }
+        }
+        data["approvalStatus"] = approvalStatus
+        data["requestedAt"] = requestedAt
+        data["requestedPhone"] = requestedPhone
+        data["phoneMatched"] = phoneMatched
+        data["approvedAt"] = approvedAt
+        ref.set(data, SetOptions.merge()).await()
+
+        Branch(
+            id = ref.id,
+            name = branchName,
+            managerTitle = mTitle,
+            managerName = mTitle,
+            managerPhone = mPhone.ifEmpty { null },
+            managerActive = mPhone.isNotEmpty(),
+            managerPinHash = pinHash,
+            active = active,
+            approvalStatus = approvalStatus,
+            requestedAt = requestedAt,
+            requestedPhone = requestedPhone,
+            phoneMatched = phoneMatched,
+            approvedAt = approvedAt,
+        )
+    }
+
+    /**
+     * 마스터 최종 승인: 사전 등록 번호와 신청 번호가 같을 때만 승인.
+     * 승인 즉시 approvalStatus = "APPROVED" → 소팀장 화면이 실시간(스냅샷 리스너)으로 설정 화면으로 전환됩니다.
+     */
+    suspend fun approveManager(branchId: String): Result<Unit> = runCatching {
+        val ref = col("branches").document(branchId)
+        val branch = Branch.fromDoc(ref.get().await()) ?: error("지사 정보를 찾을 수 없습니다.")
+        if (branch.requestedPhone.isNullOrBlank()) error("아직 소팀장의 승인 요청이 없습니다.")
+        if (branch.requestedPhone != branch.managerPhone) {
+            error("신청 번호(${PhoneUtils.pretty(branch.requestedPhone)})가 사전 등록 번호(${PhoneUtils.pretty(branch.managerPhone ?: "")})와 달라 승인할 수 없습니다. 번호를 수정하거나 거절하세요.")
+        }
+        ref.set(
+            hashMapOf(
+                "approvalStatus" to "APPROVED",
+                "approvedAt" to System.currentTimeMillis(),
+                "phoneMatched" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    /** 마스터 거절 → 소팀장은 거절 안내 화면만 보게 됩니다. */
+    suspend fun rejectManager(branchId: String): Result<Unit> = runCatching {
+        col("branches").document(branchId).set(
+            hashMapOf(
+                "approvalStatus" to "REJECTED",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    // ======================= 차량 (사전 등록 화이트리스트) =======================
+
+    suspend fun listVehicles(branchId: String): List<Vehicle> =
+        col("vehicles").whereEqualTo("branchId", branchId).get().await()
+            .documents.mapNotNull { Vehicle.fromDoc(it) }
+            .sortedBy { it.callsign }
+
+    suspend fun getVehicle(vehicleId: String): Vehicle? =
+        Vehicle.fromDoc(col("vehicles").document(vehicleId).get().await())
+
+    /**
+     * 차량 등록/수정. [호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호] 로 화이트리스트 등록.
+     * @param pin null = (신규) PIN 없음 / (수정) 기존 PIN 유지, "" = PIN 해제, 4자리 = 새 PIN 설정
+     */
+    suspend fun saveVehicle(
+        branchId: String,
+        vehicleId: String?,
+        callsignInput: String,
+        areaInput: String,
+        driverNameInput: String,
+        phoneInput: String,
+        pin: String?,
+        active: Boolean,
+    ): Result<Unit> = runCatching {
+        val callsign = callsignInput.trim()
+        val area = areaInput.trim()
+        val driverName = driverNameInput.trim().ifEmpty { null }
+        val phone = PhoneUtils.normalize(phoneInput)
+        if (callsign.isEmpty()) error("호출부호를 입력하세요. (예: 592호)")
+        if (callsign.length > 20) error("호출부호가 너무 깁니다.")
+        if (area.length > 20) error("담당지역이 너무 깁니다.")
+        if (!PhoneUtils.isValid(phone)) error("대상자 핸드폰 번호를 정확히 입력하세요.")
+        if (pin != null && pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) error("PIN은 숫자 4자리입니다.")
+
+        val ref = if (vehicleId.isNullOrBlank()) col("vehicles").document() else col("vehicles").document(vehicleId)
+        val existing = if (vehicleId.isNullOrBlank()) null else ref.get().await()
+        val phoneChanged = existing != null && existing.getString("phone") != phone
+
+        val data = mutableMapOf<String, Any?>(
+            "branchId" to branchId,
+            "callsign" to callsign,
+            "area" to area,
+            "driverName" to driverName,
+            "phone" to phone,
+            "active" to active,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (vehicleId.isNullOrBlank()) {
+            data["createdAt"] = FieldValue.serverTimestamp()
+            data["registered"] = false
+            data["registeredAt"] = null
+            data["fcmToken"] = null
+            data["pinHash"] = null
+        }
+        if (pinChangedRequested(pin)) {
+            data["pinHash"] = if (pin.isNullOrEmpty()) null else SecurityUtils.pinHash(pin)
+        }
+        if (phoneChanged) {
+            // 번호가 바뀌면 새 번호로 다시 가입해야 함
+            data["registered"] = false
+            data["registeredAt"] = null
+            data["fcmToken"] = null
+        }
+        ref.set(data, SetOptions.merge()).await()
+    }
+
+    private fun pinChangedRequested(pin: String?): Boolean = pin != null
+
+    suspend fun deleteVehicle(vehicleId: String): Result<Unit> = runCatching {
+        col("vehicles").document(vehicleId).delete().await()
+    }
+
+    // ======================= 체크리스트 템플릿 =======================
+
+    suspend fun listTemplates(): List<ChecklistItem> =
+        col("checklist_templates").get().await().documents.mapNotNull { ChecklistItem.fromDoc(it) }
+            .sortedBy { it.order }
+
+    suspend fun saveTemplate(itemId: String?, textInput: String, order: Int, active: Boolean): Result<Unit> = runCatching {
+        val text = textInput.trim()
+        if (text.isEmpty()) error("항목 내용을 입력하세요.")
+        val ref = if (itemId.isNullOrBlank()) col("checklist_templates").document() else col("checklist_templates").document(itemId)
+        val data = hashMapOf<String, Any?>(
+            "text" to text,
+            "order" to order,
+            "active" to active,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (itemId.isNullOrBlank()) data["createdAt"] = FieldValue.serverTimestamp()
+        ref.set(data, SetOptions.merge()).await()
+    }
+
+    suspend fun seedDefaultTemplates(): Result<Unit> = runCatching {
+        if (col("checklist_templates").get().await().documents.isNotEmpty()) {
+            error("이미 체크리스트 항목이 있습니다.")
+        }
+        val batch = db.batch()
+        DEFAULT_CHECKLIST.forEachIndexed { index, text ->
+            batch.set(
+                col("checklist_templates").document(),
+                hashMapOf(
+                    "text" to text,
+                    "order" to (index + 1),
+                    "active" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+        }
+        batch.commit().await()
+    }
+
+    // ======================= 날짜별 알림 일정 + 안전 문구 =======================
+
+    suspend fun getSchedule(branchId: String, date: String): DailySchedule? =
+        DailySchedule.fromDoc(col("daily_schedules").document(scheduleId(branchId, date)).get().await())
+
+    /** 날짜별 시각·안전 문구 직접 저장 (mode = "manual") */
+    suspend fun saveSchedule(
+        branchId: String,
+        date: String,
+        time: String,
+        mode: String,
+        safetyMessages: List<String>,
+        rangeStart: String? = null,
+        rangeEnd: String? = null,
+        repeatIntervalMinutes: Int = 5,
+        maxRepeatCount: Int = 6,
+    ): Result<Unit> = runCatching {
+        if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
+        if (!TimeUtils.isValidTime(time)) error("시각 형식이 올바르지 않습니다. (예: 04:30)")
+        if (repeatIntervalMinutes < 5) error("재알림 간격은 최소 5분입니다. (GitHub Actions 무료 Cron 최소 주기)")
+        if (maxRepeatCount < 0 || maxRepeatCount > 12) error("최대 재알림 횟수는 0~12회 사이로 정하세요.")
+        val messages = normalizeSafetyMessages(safetyMessages)
+        col("daily_schedules").document(scheduleId(branchId, date)).set(
+            hashMapOf(
+                "branchId" to branchId,
+                "date" to date,
+                "time" to time,
+                "mode" to mode,
+                "rangeStart" to rangeStart,
+                "rangeEnd" to rangeEnd,
+                "safetyMessages" to messages,
+                "repeatIntervalMinutes" to repeatIntervalMinutes,
+                "maxRepeatCount" to maxRepeatCount,
+                "repeatCount" to 0,
+                "status" to "scheduled",
+                "sentAt" to null,
+                "sentCount" to null,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    /**
+     * fromDate 부터 days 일 동안 [startTime~endTime] 범위 안에서 매일 다른 랜덤 시각을 만들어 저장.
+     * - 전날과 같은 시각이 나오지 않게 다시 뽑음
+     * - 이미 발송 완료(status=sent)된 날짜는 건너뜀
+     * - 오늘 날짜는 지금부터 5분 뒤 이후 시각만 선택 (이미 지난 시각 방지)
+     */
+    suspend fun generateRandomSchedules(
+        branchId: String,
+        startTime: String,
+        endTime: String,
+        fromDate: String,
+        days: Int,
+        safetyMessages: List<String>,
+        repeatIntervalMinutes: Int = 5,
+        maxRepeatCount: Int = 6,
+    ): Result<List<DailySchedule>> = runCatching {
+        val s = TimeUtils.parseMinutes(startTime) ?: error("시작 시각 형식이 올바르지 않습니다.")
+        val e = TimeUtils.parseMinutes(endTime) ?: error("종료 시각 형식이 올바르지 않습니다.")
+        if (s > e) error("시작 시각이 종료 시각보다 늦습니다.")
+        if (e - s < 1) error("랜덤 시각을 만들려면 시간 범위를 2분 이상으로 넓혀 주세요.")
+        if (!TimeUtils.isValidDate(fromDate)) error("날짜 형식이 올바르지 않습니다.")
+        val messages = normalizeSafetyMessages(safetyMessages)
+        val today = TimeUtils.today()
+        val nowMin = TimeUtils.nowMinutes()
+
+        var prevTime: String? = getSchedule(branchId, TimeUtils.minusDay(fromDate))?.time
+        val created = mutableListOf<DailySchedule>()
+        val batch = db.batch()
+        var writes = 0
+
+        for (i in 0 until days) {
+            val date = TimeUtils.plusDays(fromDate, i.toLong())
+            val existing = runCatching { getSchedule(branchId, date) }.getOrNull()
+            if (existing?.status == "sent") {
+                prevTime = existing.time
+                continue
+            }
+            val lo = if (date == today) maxOf(s, nowMin + 5) else s
+            if (lo > e) {
+                prevTime = existing?.time ?: prevTime
+                continue
+            }
+            var candidate = Random.nextInt(lo, e + 1)
+            var tries = 0
+            while (TimeUtils.formatMinutes(candidate) == prevTime && tries < 40) {
+                candidate = Random.nextInt(lo, e + 1)
+                tries++
+            }
+            if (TimeUtils.formatMinutes(candidate) == prevTime) {
+                candidate = if (candidate >= e) lo else candidate + 1
+            }
+            val t = TimeUtils.formatMinutes(candidate)
+            prevTime = t
+
+            batch.set(
+                col("daily_schedules").document(scheduleId(branchId, date)),
+                hashMapOf(
+                    "branchId" to branchId,
+                    "date" to date,
+                    "time" to t,
+                    "mode" to "random",
+                    "rangeStart" to startTime,
+                    "rangeEnd" to endTime,
+                    "safetyMessages" to messages,
+                    "repeatIntervalMinutes" to repeatIntervalMinutes.coerceAtLeast(5),
+                    "maxRepeatCount" to maxRepeatCount.coerceIn(0, 12),
+                    "repeatCount" to 0,
+                    "status" to "scheduled",
+                    "sentAt" to null,
+                    "sentCount" to null,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            writes++
+            created += DailySchedule(
+                id = scheduleId(branchId, date),
+                branchId = branchId,
+                date = date,
+                time = t,
+                mode = "random",
+                safetyMessages = messages,
+                status = "scheduled",
+                sentAt = null,
+                repeatIntervalMinutes = repeatIntervalMinutes.coerceAtLeast(5),
+                maxRepeatCount = maxRepeatCount.coerceIn(0, 12),
+                repeatCount = 0,
+            )
+        }
+        if (writes > 0) batch.commit().await()
+        if (created.isEmpty()) error("생성한 일정이 없습니다. 오늘은 남은 시간이 없거나 모든 날짜가 이미 발송되었습니다.")
+        created
+    }
+
+    // ======================= 제출 결과 =======================
+
+    suspend fun getSubmission(branchId: String, date: String, vehicleId: String): CheckSubmission? =
+        CheckSubmission.fromDoc(col("submissions").document(submissionId(branchId, date, vehicleId)).get().await())
+
+    suspend fun listVehicleSubmissions(branchId: String, vehicleId: String, limit: Int = 14): List<CheckSubmission> =
+        col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId).get().await()
+            .documents.mapNotNull { CheckSubmission.fromDoc(it) }
+            .sortedByDescending { it.date }
+            .take(limit)
+
+    suspend fun listSubmissionsOfBranchOnDate(branchId: String, date: String): List<CheckSubmission> =
+        col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
+            .documents.mapNotNull { CheckSubmission.fromDoc(it) }
+
+    suspend fun listSubmissionsOnDate(date: String): List<CheckSubmission> =
+        col("submissions").whereEqualTo("date", date).get().await()
+            .documents.mapNotNull { CheckSubmission.fromDoc(it) }
+
+    /**
+     * 오늘의 안전체크 제출 (이중 확인 서버 검증 포함):
+     *  - checkedMessageIndices 가 safetyMessages 의 모든 인덱스를 포함(모든 문구 체크)
+     *  - confirmText == "확인완료"
+     *  - weather 필수, 폭설/결빙/빙판 선택 시 현장 사진(photoBase64) 필수
+     */
+    suspend fun submitChecklist(
+        session: Session,
+        date: String,
+        scheduledTime: String?,
+        checkedItemIds: List<String>,
+        checkedItems: List<String>,
+        memo: String,
+        callsign: String,
+        driverName: String?,
+        safetyMessages: List<String>,
+        checkedMessageIndices: List<Int>,
+        confirmText: String,
+        weather: String,
+        photoBase64: String?,
+        workerName: String,
+    ): Result<Unit> = runCatching {
+        val branchId = session.branchId ?: error("소속 지사 정보가 없습니다.")
+        val vehicleId = session.vehicleId ?: error("차량 정보가 없습니다.")
+        val worker = workerName.trim()
+        if (worker.isEmpty()) error("BP근무자 이름을 입력해야 제출할 수 있습니다.")
+        if (worker.length > 30) error("BP근무자 이름이 너무 깁니다.")
+        if (safetyMessages.isEmpty()) error("안전 문구가 없습니다.")
+        if (safetyMessages.size > MAX_SAFETY_MESSAGES) error("안전 문구는 최대 ${MAX_SAFETY_MESSAGES}개까지입니다.")
+        val allChecked = safetyMessages.indices.all { it in checkedMessageIndices }
+        if (!allChecked) error("모든 안전 문구를 체크해야 제출할 수 있습니다.")
+        val normalizedConfirm = confirmText.filter { !it.isWhitespace() }
+        if (normalizedConfirm != CONFIRM_TEXT) error("정확히 '$CONFIRM_TEXT'를 입력해야 제출할 수 있습니다.")
+        val weatherValue = weather.trim()
+        if (weatherValue.isEmpty()) error("오늘의 날씨·환경을 선택하세요.")
+        if (weatherValue in PHOTO_REQUIRED_WEATHERS && photoBase64.isNullOrBlank()) {
+            error("${weatherValue} 선택 시 현장 사진을 촬영해 첨부해야 제출할 수 있습니다.")
+        }
+        val photo = photoBase64?.takeIf { it.isNotBlank() }
+        if (photo != null && photo.length > MAX_PHOTO_BASE64_CHARS) {
+            error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.")
+        }
+        val ref = col("submissions").document(submissionId(branchId, date, vehicleId))
+        ref.set(
+            hashMapOf(
+                "branchId" to branchId,
+                "vehicleId" to vehicleId,
+                "callsign" to callsign,
+                "driverName" to driverName,
+                "date" to date,
+                "checkedItemIds" to checkedItemIds,
+                "checkedItems" to checkedItems,
+                "memo" to memo.trim(),
+                "safetyMessages" to safetyMessages,
+                "checkedMessageIndices" to safetyMessages.indices.filter { it in checkedMessageIndices },
+                "safetyMessageChecked" to true,
+                "confirmText" to CONFIRM_TEXT,
+                "scheduledTime" to scheduledTime,
+                "submittedAt" to System.currentTimeMillis(),
+                "weather" to weatherValue,
+                "photoBase64" to photo,
+                "workerName" to worker,
+            ),
+            SetOptions.merge(),
+        ).await()
+        // 참고용: 차량 문서에도 마지막 BP근무자 이름 기록 (실패해도 제출은 유지)
+        runCatching {
+            col("vehicles").document(vehicleId).update(
+                mapOf<String, Any>("workerName" to worker, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+        }
+    }
+
+    // ======================= 안전 문구 템플릿 (safety_templates) =======================
+
+    /** 내장 기본 템플릿(폭설/결빙/한파/비·미끄럼/야간·심야) + 내가 저장한 템플릿 */
+    suspend fun listSafetyTemplates(): List<SafetyTemplate> {
+        val custom = col("safety_templates").get().await().documents
+            .mapNotNull { SafetyTemplate.fromDoc(it) }
+            .sortedBy { it.order }
+        return custom + BUILT_IN_SAFETY_TEMPLATES
+    }
+
+    /** 지사팀장이 직접 쓴 안전 문구를 템플릿으로 저장 */
+    suspend fun saveSafetyTemplate(titleInput: String, messagesInput: List<String>): Result<SafetyTemplate> = runCatching {
+        val title = titleInput.trim()
+        if (title.isEmpty()) error("템플릿 이름을 입력하세요. (예: 폭설, 한파)")
+        if (title.length > 30) error("템플릿 이름이 너무 깁니다.")
+        val messages = messagesInput.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_SAFETY_MESSAGES)
+        if (messages.isEmpty()) error("저장할 안전 문구가 없습니다.")
+        val existing = col("safety_templates").get().await().documents.size
+        val ref = col("safety_templates").document()
+        ref.set(
+            hashMapOf(
+                "title" to title,
+                "messages" to messages,
+                "order" to (existing + 1),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        SafetyTemplate(id = ref.id, title = title, messages = messages, builtIn = false, order = existing + 1)
+    }
+
+    /** 내가 저장한 템플릿 삭제 (내장 템플릿은 삭제 불가) */
+    suspend fun deleteSafetyTemplate(templateId: String): Result<Unit> = runCatching {
+        if (templateId.startsWith("builtin_")) error("기본 제공 템플릿은 삭제할 수 없습니다.")
+        col("safety_templates").document(templateId).delete().await()
+    }
+
+    // ======================= 배포 설정 / 발송 로그 =======================
+
+    suspend fun getApkDownloadUrl(): String =
+        col("system_config").document("app_distribution").get().await().getString("apkDownloadUrl") ?: ""
+
+    suspend fun saveApkDownloadUrl(urlInput: String): Result<Unit> = runCatching {
+        val url = urlInput.trim()
+        if (url.isNotEmpty() && !url.startsWith("http")) error("다운로드 링크는 http 또는 https 로 시작해야 합니다.")
+        col("system_config").document("app_distribution").set(
+            hashMapOf("apkDownloadUrl" to url, "updatedAt" to FieldValue.serverTimestamp()),
+            SetOptions.merge(),
+        ).await()
+    }
+
+    suspend fun listPushLogs(limit: Int = 30): List<PushLog> =
+        col("push_logs").orderBy("sentAtMs", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
+            .documents.mapNotNull { PushLog.fromDoc(it) }
+}

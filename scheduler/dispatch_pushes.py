@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""호남BP안전체크 - 매일 다른 시각 안전점검 푸시 스케줄러 (+ 미제출 차량 5분 단위 재알림).
+
+GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다 실행합니다.
+(무료 원칙 유지: 결제/유료 전환 없음. GitHub Actions Cron 은 최소 5분 주기이며
+ 실행이 몇 분 지연될 수 있습니다. 정확한 5분 간격이 꼭 필요하면 ARCHITECTURE.md 의
+ 무료 Cloudflare Workers Cron 대안을 참고하세요.)
+
+== 1차 발송 ==
+  1. 한국 시간(KST) 기준 오늘 날짜의 `daily_schedules` 문서 중 status == "scheduled" 조회
+  2. `time`(HH:mm) 이 지금 시각 ~ (시각 + grace 분) 사이이면 발송 (아직 전이면 건너뜀, grace 초과면 missed)
+  3. 해당 지사(`branchId`)의 활성 차량(`vehicles` where active == true) 중 FCM 토큰이 있는 차량에게 푸시
+  4. 스케줄 status = "sent", repeatCount = 0, push_logs 에 기록
+
+== 2차~ 재알림 (미확인 차량 대상, 기본 5분 간격 · 최대 6회) ==
+  - 오늘 status == "sent" 인 스케줄을 다시 조회
+  - 경과 시간에서 `floor(경과분 / repeatIntervalMinutes)` 로 지금 보내야 할 회차(due_round)를 계산
+  - due_round > repeatCount 이고 repeatCount < maxRepeatCount 이면:
+      · 오늘 `submissions` 문서가 없는(= 아직 미제출) 활성 차량에게만
+        "[재알림 N차]" 푸시 발송 (제출 완료 차량은 즉시 제외)
+      · repeatCount = due_round 로 갱신, push_logs 에 `{date}_{branchId}_r{N}` 로그 기록
+  - 미제출 차량이 없거나 maxRepeatCount 에 도달하면 재알림 종료
+
+푸시 내용:
+  제목: "🚨 호남BP안전체크 — 오늘의 안전점검" / "[재알림 N차] ..."
+  본문: 지사팀장이 설정한 안전 문구(최대 5개) 중 첫 문구(+ "외 N건") + 확인 안내
+  데이터: type=daily_check, date, time, branchId → 알림 탭 시 앱 체크리스트 화면으로 바로 진입
+
+환경 변수:
+  FIREBASE_SERVICE_ACCOUNT : Firebase 서비스 계정 JSON 문자열 (GitHub Secrets)
+
+사용 예:
+  python scheduler/dispatch_pushes.py --dry-run
+  python scheduler/dispatch_pushes.py --grace-minutes 180
+  python scheduler/dispatch_pushes.py --date 2026-12-31 --now 04:30 --dry-run
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+CHANNEL_ID = "safety_daily_check"
+DEFAULT_GRACE_MINUTES = 180
+APP_NAME = "호남BP안전체크"
+DEFAULT_SAFETY_MESSAGE = "심야 지연출발 금지 · 출발 전 차량 점검 후 안전운행 하세요."
+MAX_SAFETY_MESSAGES = 5
+
+# 미제출 재알림 기본값 (스케줄 문서에 값이 없을 때 사용)
+DEFAULT_REPEAT_INTERVAL_MINUTES = 5
+DEFAULT_MAX_REPEAT_COUNT = 6
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description=f"{APP_NAME} - 오늘 예정된 지사별 안전체크 푸시와 미제출 재알림을 FCM으로 발송합니다."
+    )
+    parser.add_argument("--dry-run", action="store_true", help="실제 푸시 없이 발송 대상만 출력합니다.")
+    parser.add_argument(
+        "--grace-minutes",
+        type=int,
+        default=DEFAULT_GRACE_MINUTES,
+        help=f"예정 시각 이후 1차 발송을 허용하는 시간(분). 기본 {DEFAULT_GRACE_MINUTES}분.",
+    )
+    parser.add_argument("--date", default=None, help="기준 날짜 YYYY-MM-DD (기본: 한국 시간 오늘)")
+    parser.add_argument("--now", default=None, help="현재 시각 강제 지정 HH:MM (테스트용, 한국 시간)")
+    parser.add_argument("--no-repeat", action="store_true", help="재알림 단계를 건너뜁니다.")
+    return parser.parse_args(argv)
+
+
+def hm_to_minutes(value):
+    """'HH:mm' 문자열을 자정 기준 분(minute)으로 변환. 형식이 틀리면 None."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def extract_safety_messages(schedule):
+    """스케줄 문서에서 안전 문구 목록(최대 5개)을 꺼낸다.
+
+    - 새 형식: safetyMessages: [str, ...]
+    - 예전 형식 호환: safetyMessage: str
+    - 없으면 기본 문구 1개
+    """
+    messages = []
+    raw_list = schedule.get("safetyMessages")
+    if isinstance(raw_list, list):
+        messages = [str(m).strip() for m in raw_list if isinstance(m, str) and str(m).strip()]
+    if not messages:
+        single = schedule.get("safetyMessage")
+        if isinstance(single, str) and single.strip():
+            messages = [single.strip()]
+    if not messages:
+        messages = [DEFAULT_SAFETY_MESSAGE]
+    return messages[:MAX_SAFETY_MESSAGES]
+
+
+def summarize_messages(messages):
+    extra = len(messages) - 1
+    return f"{messages[0]} 외 {extra}건" if extra > 0 else messages[0]
+
+
+def build_push_text(messages, repeat_round=None):
+    """푸시 제목/본문을 만든다. 본문 = 첫 문구(+ 외 N건) + 확인 안내."""
+    summary = summarize_messages(messages)
+    if repeat_round:
+        title = f"🚨 {APP_NAME} — [재알림 {repeat_round}차] 안전점검 미제출"
+        body = f"아직 오늘 안전체크를 제출하지 않았습니다.\n{summary}\n알림을 눌러 문구를 모두 체크하고 '확인완료'를 입력해 주세요."
+    else:
+        title = f"🚨 {APP_NAME} — 오늘의 안전점검"
+        body = f"{summary}\n알림을 눌러 문구를 모두 확인 체크하고 '확인완료'를 입력해 주세요."
+    return title, body
+
+
+def init_firebase():
+    """환경 변수의 서비스 계정 JSON으로 firebase-admin 초기화."""
+    import firebase_admin
+    from firebase_admin import credentials, firestore, messaging
+
+    raw = os.environ.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
+    if not raw:
+        raise SystemExit(
+            "환경변수 FIREBASE_SERVICE_ACCOUNT(서비스 계정 JSON)가 없습니다. "
+            "GitHub 저장소 Secrets 에 FIREBASE_SERVICE_ACCOUNT 를 등록하세요."
+        )
+    try:
+        info = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"FIREBASE_SERVICE_ACCOUNT 값이 올바른 JSON 이 아닙니다: {exc}")
+    cred = credentials.Certificate(info)
+    firebase_admin.initialize_app(cred)
+    return firestore.client(), firestore, messaging
+
+
+def write_push_log(db, firestore, payload, suffix=""):
+    """push_logs/{date}_{branchId}{suffix} 문서에 발송 결과 기록 (마스터 화면 '발송 로그'에서 조회)."""
+    log_id = f"{payload['date']}_{payload['branchId']}{suffix}"
+    data = dict(payload)
+    data["updatedAt"] = firestore.SERVER_TIMESTAMP
+    db.collection("push_logs").document(log_id).set(data)
+
+
+def fetch_active_vehicles(db, branch_id):
+    snaps = list(
+        db.collection("vehicles")
+        .where("branchId", "==", branch_id)
+        .where("active", "==", True)
+        .stream()
+    )
+    return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
+
+
+def send_to_tokens(messaging, tokens, title, body, data):
+    """(vehicleId, token) 목록으로 푸시 발송. (성공 수, 실패 수, 만료 토큰 vehicleId 목록) 반환."""
+    success = 0
+    failed = 0
+    invalid_vehicle_ids = []
+    for vid, token in tokens:
+        message = messaging.Message(
+            notification=messaging.Notification(title=title, body=body),
+            data=data,
+            token=token,
+            android=messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    title=title,
+                    body=body,
+                    channel_id=CHANNEL_ID,
+                    sound="default",
+                ),
+            ),
+        )
+        try:
+            messaging.send(message)
+            success += 1
+        except messaging.UnregisteredError:
+            failed += 1
+            invalid_vehicle_ids.append(vid)
+        except Exception as exc:  # noqa: BLE001 - 개별 토큰 실패가 전체를 막지 않게 함
+            failed += 1
+            print(f"    ✗ {vid} 발송 오류: {exc}")
+    return success, failed, invalid_vehicle_ids
+
+
+def clear_invalid_tokens(db, invalid_vehicle_ids):
+    for vid in invalid_vehicle_ids:
+        db.collection("vehicles").document(vid).update({"fcmToken": None})
+        print(f"    · {vid} 만료된 토큰 → fcmToken 삭제")
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    now_kst = datetime.now(KST)
+    if args.now:
+        try:
+            forced = datetime.strptime(args.now, "%H:%M")
+        except ValueError:
+            raise SystemExit("--now 는 HH:MM 형식이어야 합니다. 예: --now 04:30")
+        now_kst = now_kst.replace(hour=forced.hour, minute=forced.minute, second=0, microsecond=0)
+
+    date_str = args.date or now_kst.strftime("%Y-%m-%d")
+    now_min = now_kst.hour * 60 + now_kst.minute
+    now_ms = int(now_kst.timestamp() * 1000)
+
+    print(
+        f"[{now_kst.strftime('%Y-%m-%d %H:%M')} KST] {APP_NAME} 스케줄러 시작 "
+        f"(date={date_str}, grace={args.grace_minutes}분, dry_run={args.dry_run})"
+    )
+
+    db, firestore, messaging = init_firebase()
+
+    # ==================== 1) 1차 예정 발송 ====================
+    sent_total = 0
+    schedule_snaps = list(
+        db.collection("daily_schedules")
+        .where("date", "==", date_str)
+        .where("status", "==", "scheduled")
+        .stream()
+    )
+    if not schedule_snaps:
+        print("오늘 예정된(status=scheduled) 스케줄이 없습니다.")
+    for snap in schedule_snaps:
+        sched = snap.to_dict() or {}
+        branch_id = sched.get("branchId") or snap.id.rsplit("_", 1)[0]
+        time_str = sched.get("time") or ""
+        messages = extract_safety_messages(sched)
+        summary_msg = summarize_messages(messages)
+
+        sched_min = hm_to_minutes(time_str)
+        if sched_min is None:
+            print(f"- [{snap.id}] 시각 형식 오류({time_str!r}) → missed 처리")
+            if not args.dry_run:
+                snap.reference.update(
+                    {"status": "missed", "note": "시각 형식 오류", "updatedAt": firestore.SERVER_TIMESTAMP}
+                )
+                write_push_log(
+                    db,
+                    firestore,
+                    {
+                        "date": date_str,
+                        "time": time_str,
+                        "branchId": branch_id,
+                        "safetyMessages": messages,
+                        "safetyMessage": messages[0],
+                        "status": "missed",
+                        "sentAtMs": now_ms,
+                        "sentCount": 0,
+                        "failedCount": 0,
+                        "targetCount": 0,
+                        "note": "시각 형식 오류",
+                    },
+                )
+            continue
+
+        delta = now_min - sched_min
+        if delta < 0:
+            print(f"- [{snap.id}] {time_str} 예정 → 아직 시간 전 ({-delta}분 남음). 건너뜀")
+            continue
+
+        if delta > args.grace_minutes:
+            print(
+                f"- [{snap.id}] {time_str} 예정 → 허용 시간({args.grace_minutes}분) 초과({delta}분 지남) → missed 처리"
+            )
+            if not args.dry_run:
+                snap.reference.update(
+                    {
+                        "status": "missed",
+                        "note": f"발송 허용 시간 초과({delta}분 지남)",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+                write_push_log(
+                    db,
+                    firestore,
+                    {
+                        "date": date_str,
+                        "time": time_str,
+                        "branchId": branch_id,
+                        "safetyMessages": messages,
+                        "safetyMessage": messages[0],
+                        "status": "missed",
+                        "sentAtMs": now_ms,
+                        "sentCount": 0,
+                        "failedCount": 0,
+                        "targetCount": 0,
+                        "note": f"발송 허용 시간 초과({delta}분 지남)",
+                    },
+                )
+            continue
+
+        vehicles = fetch_active_vehicles(db, branch_id)
+        targets = [(v["_id"], v.get("fcmToken")) for v in vehicles if v.get("fcmToken")]
+        print(
+            f"- [{snap.id}] {time_str} 예정 → 활성 차량 {len(vehicles)}대, "
+            f"토큰 보유 {len(targets)}대, 문구 {len(messages)}개"
+        )
+        print(f"    · 문구: {summary_msg}")
+
+        if args.dry_run:
+            for vid, token in targets:
+                print(f"    · DRY-RUN 대상 {vid}: {str(token)[:14]}…")
+            continue
+
+        title, body = build_push_text(messages)
+        data = {
+            "type": "daily_check",
+            "date": date_str,
+            "time": time_str,
+            "branchId": branch_id,
+        }
+
+        if not vehicles:
+            snap.reference.update(
+                {
+                    "status": "sent",
+                    "sentAt": firestore.SERVER_TIMESTAMP,
+                    "sentCount": 0,
+                    "targetCount": 0,
+                    "repeatCount": 0,
+                    "note": "활성 차량 없음",
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                }
+            )
+            write_push_log(
+                db,
+                firestore,
+                {
+                    "date": date_str,
+                    "time": time_str,
+                    "branchId": branch_id,
+                    "safetyMessages": messages,
+                    "safetyMessage": messages[0],
+                    "status": "sent",
+                    "sentAtMs": now_ms,
+                    "sentCount": 0,
+                    "failedCount": 0,
+                    "targetCount": 0,
+                    "note": "활성 차량 없음",
+                },
+            )
+            continue
+
+        success, failed, invalid_vehicle_ids = send_to_tokens(messaging, targets, title, body, data)
+        clear_invalid_tokens(db, invalid_vehicle_ids)
+
+        note = ""
+        if not targets:
+            note = "앱에 가입(토큰 등록)된 차량이 없음"
+        elif invalid_vehicle_ids:
+            note = f"만료된 토큰 {len(invalid_vehicle_ids)}개 삭제"
+
+        snap.reference.update(
+            {
+                "status": "sent",
+                "sentAt": firestore.SERVER_TIMESTAMP,
+                "sentCount": success,
+                "failedCount": failed,
+                "targetCount": len(targets),
+                "repeatCount": 0,
+                "note": note,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            }
+        )
+        write_push_log(
+            db,
+            firestore,
+            {
+                "date": date_str,
+                "time": time_str,
+                "branchId": branch_id,
+                "safetyMessages": messages,
+                "safetyMessage": messages[0],
+                "status": "sent",
+                "sentAtMs": now_ms,
+                "sentCount": success,
+                "failedCount": failed,
+                "targetCount": len(targets),
+                "note": note,
+            },
+        )
+        sent_total += success
+        print(f"  → 성공 {success}건, 실패 {failed}건")
+
+    # ==================== 2) 미제출 차량 재알림 (5분 간격) ====================
+    repeat_total = 0
+    if args.no_repeat:
+        print("재알림 단계 건너뜀 (--no-repeat)")
+    else:
+        sent_snaps = list(
+            db.collection("daily_schedules")
+            .where("date", "==", date_str)
+            .where("status", "==", "sent")
+            .stream()
+        )
+        for snap in sent_snaps:
+            sched = snap.to_dict() or {}
+            branch_id = sched.get("branchId") or snap.id.rsplit("_", 1)[0]
+            time_str = sched.get("time") or ""
+            sched_min = hm_to_minutes(time_str)
+            if sched_min is None:
+                continue
+
+            interval = int(sched.get("repeatIntervalMinutes") or DEFAULT_REPEAT_INTERVAL_MINUTES)
+            interval = max(interval, 5)
+            raw_max = sched.get("maxRepeatCount")
+            max_repeat = DEFAULT_MAX_REPEAT_COUNT if raw_max is None else int(raw_max)
+            repeat_count = int(sched.get("repeatCount") or 0)
+
+            if max_repeat <= 0 or repeat_count >= max_repeat:
+                continue
+
+            delta = now_min - sched_min
+            if delta < interval:
+                continue
+            due_round = min(max_repeat, delta // interval)
+            if due_round <= repeat_count:
+                continue
+
+            vehicles = fetch_active_vehicles(db, branch_id)
+            unsubmitted = []
+            for v in vehicles:
+                sub_id = f"{branch_id}_{date_str}_{v['_id']}"
+                if not db.collection("submissions").document(sub_id).get().exists:
+                    unsubmitted.append(v)
+            tokens = [(v["_id"], v.get("fcmToken")) for v in unsubmitted if v.get("fcmToken")]
+            messages = extract_safety_messages(sched)
+
+            print(
+                f"- 재알림 [{snap.id}] {time_str} 예정 · 경과 {delta}분 → {due_round}차 (전송 {repeat_count}차) · "
+                f"미제출 {len(unsubmitted)}대 / 토큰 {len(tokens)}개"
+            )
+
+            if args.dry_run:
+                for vid, token in tokens:
+                    print(f"    · DRY-RUN 재알림 대상 {vid}: {str(token)[:14]}…")
+                continue
+
+            if not unsubmitted or not tokens:
+                snap.reference.update(
+                    {
+                        "repeatCount": max_repeat,
+                        "note": "미제출(토큰 보유) 차량 없음 → 재알림 종료",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+                print("  → 재알림 받을 미제출 차량 없음 → 재알림 종료")
+                continue
+
+            title, body = build_push_text(messages, repeat_round=due_round)
+            data = {
+                "type": "daily_check",
+                "date": date_str,
+                "time": time_str,
+                "branchId": branch_id,
+                "repeatRound": str(due_round),
+            }
+            success, failed, invalid_vehicle_ids = send_to_tokens(messaging, tokens, title, body, data)
+            clear_invalid_tokens(db, invalid_vehicle_ids)
+
+            note = f"미제출 {len(unsubmitted)}대 중 토큰 {len(tokens)}대 · 재알림 {due_round}차"
+            snap.reference.update(
+                {
+                    "repeatCount": due_round,
+                    "lastRepeatAt": firestore.SERVER_TIMESTAMP,
+                    "lastRepeatSentCount": success,
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                }
+            )
+            write_push_log(
+                db,
+                firestore,
+                {
+                    "date": date_str,
+                    "time": time_str,
+                    "branchId": branch_id,
+                    "safetyMessages": messages,
+                    "safetyMessage": messages[0],
+                    "status": "repeat",
+                    "sentAtMs": now_ms,
+                    "sentCount": success,
+                    "failedCount": failed,
+                    "targetCount": len(tokens),
+                    "note": note,
+                },
+                suffix=f"_r{due_round}",
+            )
+            repeat_total += success
+            print(f"  → 재알림 {due_round}차: 성공 {success}건, 실패 {failed}건")
+
+    print(f"완료: 1차 {sent_total}건 발송, 재알림 {repeat_total}건 발송")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

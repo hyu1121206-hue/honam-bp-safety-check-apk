@@ -1,0 +1,291 @@
+# 호남BP안전체크 (HonamBPSafetyCheck)
+
+ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프로젝트입니다.
+Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
+**결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
+
+> 앱 표시 이름: **호남BP안전체크** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26)
+
+---
+
+## 한눈에 보기
+
+| 역할 | 하는 일 |
+|---|---|
+| **마스터 (MASTER)** — 개발자 1명 | 본부 관리자(최대 3명)·소팀장을 **이름+핸드폰번호**로 사전 등록 → 초대 링크 발송 → 가입 신청 확인 후 **승인/거절** → 전체 현황·발송 로그·화면 미리보기 |
+| **본부 관리자 (HQ)** — 최대 3명 | 전체 지사(소팀) 일별 제출 현황·통계, 엑셀(CSV) 다운로드, 공통 체크리스트 기준 점검 |
+| **지사팀장 (소팀장, BRANCH_MANAGER)** | 소속 차량 등록(`592호 [무주]` + 핸드폰번호) → 가입 링크 문자 발송 → **매일 다른 알림 시각** + **안전 문구(최대 5개)** 설정 → 당일 제출 현황 확인·미확인 차량 전화 연결 |
+| **대상 차량 (VEHICLE)** | 가입(소팀명+호출부호+핸드폰번호 대조) → 정해진 시각에 **알림** → 그날의 **안전 문구 각각 체크** → 체크리스트 → **날씨·사진** → **BP근무자 이름** → 정확히 **`확인완료`** 입력 → 제출 |
+
+### 핵심 기능
+- **4단계 권한 + 마스터 최종 승인**: 마스터가 지정(이름+전화번호)한 사람만 초대→가입 신청 가능, 승인(`APPROVED`) 후에만 기능 활성화(규칙으로 서버측 강제)
+- **매일 다른 알림 시간대**: 날짜별 직접 설정 또는 시작~종료 범위 내 랜덤 생성(7일치). 전날과 같은 시각은 경고 후 저장 불가
+- **미확인 차량 5분 단위 자동 재알림**: 1차 알림 후 미제출 차량에게만 `[재알림 N차]` (기본 5분 간격·최대 6회, 제출 완료 차량 자동 제외)
+- **안전 문구 최대 5개**: 날짜별 설정, 대원은 **문구 1~5개 각각 체크박스 + `확인완료` 직접 입력(공백 무시)** 해야 제출 버튼 활성화, 서버 규칙에서도 이중 확인 강제
+- **안전 문구 템플릿**: 내장 5종(폭설/결빙·빙판/한파/비·미끄럼/야간·심야운행) + 직접 저장한 템플릿 불러오기/저장
+- **날씨·환경 + 현장 사진**: 맑음/흐림/비/폭설/결빙·빙판/한파/안개/강풍 선택, **폭설·결빙/빙판은 현장 사진 필수**(카메라/갤러리, 800px·JPEG 자동 압축)
+- **BP근무자 이름**: 근무자가 매일 달라지므로 알림을 열 때마다 빈칸 → 그날 직접 입력해야 제출
+- **엑셀(CSV) 다운로드**: UTF-8 BOM(한글 안 깨짐), 권한 범위대로(소팀장=내 소팀 / 본부·마스터=전체). 파일명 `호남BP안전체크_남원BP소팀_2026-12-31.csv` 또는 `호남BP안전체크_전체BP소팀_2026-12-31.csv`. 열: 날짜, **BP소팀**, 호출부호 [담당지역], 전화번호, 설정 알림시각, 제출시각, 확인상태, **BP근무자**, 안전문구 체크 수, 확인완료 입력, 날씨, 특이사항, 사진첨부
+- **사용설명 내장**: 마스터/본부/소팀장 앱바의 `[? 사용설명]` (역할별 단계 카드 + FAQ)
+- **화면 미리보기(마스터)**: 본부 / 소팀장 / 차량 체크리스트 화면을 실제 데이터로 미리보기
+- **발송 로그(마스터/본부)**: 스케줄러 푸시 발송 기록(성공/대상/실패, 안전 문구, 재알림)
+- **ADT캡스 브랜드 적용**: 공식 로고·브랜드 컬러(`#092049` 딥 네이비, `#003594` 로열 블루, `#99CBFA` 라이트 블루)를 로고·런처 아이콘·로그인 배경·테마에 적용
+
+> ⚠ 상표 안내: 앱 로고·브랜드 컬러는 ADT캡스 공식 로고/브랜드 컬러를 사내 안전관리 목적으로 사용한 것입니다. 외부 배포 시 상표권·회사 내부 사용 범위를 확인하세요.
+
+---
+
+## 폴더 구조
+
+```
+android-safety-app/
+├── README.md                     ← 이 문서 (처음 설정 가이드)
+├── ARCHITECTURE.md               ← 구조·데이터 스키마·보안·무료 한도
+├── firestore.rules               ← Firestore 보안 규칙 (콘솔에 게시)
+├── settings.gradle.kts / build.gradle.kts / gradle.properties
+├── app/
+│   ├── build.gradle.kts
+│   ├── proguard-rules.pro
+│   ├── google-services.json.example   ← 자리표시자 예시 (실제 값 커밋 금지)
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── res/
+│       │   ├── drawable/  adt_logo.png, adt_logo_white.png, login_bg.png, ic_notification.xml
+│       │   ├── mipmap-{mdpi..xxxhdpi}/ ic_launcher.png, ic_launcher_round.png
+│       │   ├── values/    strings.xml(app_name=호남BP안전체크), colors.xml, themes.xml
+│       │   └── xml/       file_paths.xml (FileProvider)
+│       └── java/com/namwon/safetycheck/
+│           ├── MainActivity.kt                  ← 권한 요청, 역할별 라우팅, 딥링크/알림 처리
+│           ├── data/
+│           │   ├── Models.kt                    ← Role, Session, Branch, Vehicle, DailySchedule, CheckSubmission, SafetyTemplate 등
+│           │   ├── SafetyRepository.kt          ← Firestore CRUD, 로그인/가입/승인, 스케줄, 제출, 템플릿
+│           │   ├── SecurityUtils.kt             ← SHA-256 해시 유틸 (PIN/마스터 전화·비밀번호)
+│           │   ├── PhoneOtpVerifier.kt          ← Phone Auth(SMS OTP) 선택 연동 훅 (무료 기본 모드 OFF)
+│           │   ├── LocalAlarmScheduler.kt       ← FCM 지연/누락 대비 로컬 백업 알람
+│           │   ├── JoinMessages.kt              ← 가입/초대/배포 문자 문구
+│           │   └── TimeUtils.kt / PhoneUtils
+│           ├── service/
+│           │   ├── NotificationHelper.kt        ← 알림 채널·로컬 알림
+│           │   ├── SafetyMessagingService.kt    ← FCM 수신
+│           │   ├── SafetyAlarmReceiver.kt / BootReceiver.kt
+│           ├── util/
+│           │   ├── CsvExporter.kt               ← 엑셀(CSV) 내보내기 (UTF-8 BOM)
+│           │   └── PhotoUtils.kt                ← 사진 리사이즈·압축·Base64
+│           └── ui/
+│               ├── theme/Theme.kt               ← ADT 브랜드 컬러 테마
+│               ├── Components.kt                ← 공용 컴포넌트(앱바·카드·배지·사진 등)
+│               ├── LoginScreen.kt               ← ① 관리자 로그인 ② 차량 가입/입장 ③ 마스터
+│               ├── MasterDashboardScreen.kt     ← 마스터 (승인 대기 배너·현황·지사/소팀장·본부 3명·로그·미리보기)
+│               ├── HqDashboardScreen.kt         ← 본부 (현황·CSV·지사/소팀장·본부 관리자·체크리스트)
+│               ├── BranchManagerScreen.kt       ← 소팀장 (승인 대기·오늘 현황·알림 시간표·차량 관리·CSV)
+│               ├── VehicleChecklistScreen.kt    ← 차량 (안전 문구 체크·체크리스트·날씨/사진·BP근무자·확인완료)
+│               ├── ChecklistTemplateEditor.kt   ← 공통 체크리스트 항목 관리
+│               └── UserGuideScreen.kt           ← 앱 내 사용설명 (역할별 + FAQ)
+├── scheduler/
+│   ├── dispatch_pushes.py        ← 오늘 예정 푸시 + 5분 단위 미제출 재알림 발송 스크립트
+│   └── requirements.txt          ← firebase-admin
+└── .github/
+    ├── keepalive.txt             ← 60일 비활성 자동 중지 방지용
+    └── workflows/
+        ├── build-apk.yml         ← APK 빌드 (Artifact 이름: honam-bp-safety-check-apk) + 태그 시 Releases 첨부
+        └── push-scheduler.yml    ← 5분마다 푸시 스케줄러 실행
+```
+
+---
+
+## 무료로 동작하는 원리 (결제 0원)
+
+| 기능 | 사용하는 무료 서비스 | 비고 |
+|---|---|---|
+| 앱 빌드 | **GitHub Actions** (공개 저장소 무제한 / 비공개 월 2,000분) | 저장소를 **Public**으로 만들면 무료 시간 제한이 없습니다 |
+| 데이터 저장·로그인 | **Cloud Firestore + Firebase Anonymous Auth (Spark 무료)** | 50,000 읽기/일, 20,000 쓰기/일, 1GiB 저장 |
+| 푸시 발송 | **FCM HTTP v1** (무료, firebase-admin) | 발송 수 제한 없음 |
+| 예약 실행 | **GitHub Actions Cron 5분 간격** | 무료. 단, 최소 5분 주기이며 몇 분 지연될 수 있음 |
+| 사진 저장 | Firestore 문서 안에 압축 Base64 | **Firebase Storage 미사용** (유료 Blaze/사용량 과금 회피) |
+| 엑셀(CSV) | 기기 로컬 파일 → 공유/저장 시트 | 서버 비용 없음 |
+
+- Firebase **Cloud Functions(예약 함수)는 유료 Blaze 플랜이 필요**하므로 쓰지 않습니다.
+- 결제 수단 등록·자동결제·유료 전환은 전혀 하지 않습니다. (`Phone Auth SMS OTP` 확장 훅도 기본 OFF, 켜기 전 요금 안내 확인 필요 — [ARCHITECTURE.md](ARCHITECTURE.md) 참고)
+
+---
+
+## 준비물 (딱 2가지)
+
+1. **Firebase 무료 프로젝트** (Google 계정)
+2. **GitHub 저장소** (이 폴더를 올릴 곳)
+
+아래 순서대로 하면 됩니다. (컴퓨터 없이 휴대폰 브라우저로도 가능하지만, PC 브라우저가 편합니다)
+
+---
+
+## 1단계. Firebase 무료 프로젝트 만들기
+
+1. https://console.firebase.google.com → **프로젝트 추가** → 이름 자유(예: `honam-bp-safety`) → Google 애널리틱스는 꺼도 됩니다. → 만들기
+2. 프로젝트 홈에서 **앱 추가 → Android**
+   - Android 패키지 이름: `com.namwon.safetycheck` (정확히 이 값!)
+   - 앱 닉네임: 호남BP안전체크
+   - **google-services.json 다운로드** → 이 파일은 나중에 GitHub Secret에 넣습니다. (메신저/타인에게 공유 금지, GitHub에 커밋 금지)
+3. 왼쪽 메뉴 **Build → Firestore Database → 데이터베이스 만들기**
+   - 위치: `asia-northeast3 (서울)` 권장
+   - 모드: **프로덕션 모드**로 시작 → 나중에 3단계에서 규칙을 붙여넣습니다
+4. 왼쪽 메뉴 **Build → Authentication → 시작하기 → 로그인 방법 → 익명(Anonymous)** 사용 설정 ON
+   - (전화/이메일 등 다른 로그인 방법은 켜지 마세요)
+5. 왼쪽 **Build → Cloud Messaging** 은 기본 상태 그대로 두면 됩니다.
+
+---
+
+## 2단계. 마스터(개발자) 계정 등록 — Firebase 콘솔에서 직접
+
+마스터는 앱에서 **이름 + 핸드폰번호 + 영문·숫자 비밀번호**로 로그인하며, 비밀번호는 SHA-256 해시로만 비교됩니다.
+**실제 이름·전화번호·비밀번호를 코드·문서·저장소에 적지 마세요.** 콘솔에 해시값만 넣습니다.
+
+### 해시 만드는 방법 (아무 도구나 가능)
+
+형식 (대소문자·구분자 정확히):
+- `phoneHash`    = SHA-256( `phone:honam-bp-safety-check-v1:<핸드폰번호숫자만>` )
+- `passwordHash` = SHA-256( `pw:honam-bp-safety-check-v1:<비밀번호>` )
+
+**A. 브라우저 개발자도구(F12) 콘솔에서** (PC 크롬/엣지):
+```js
+const SALT='honam-bp-safety-check-v1';
+const sha=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))).map(b=>b.toString(16).padStart(2,'0')).join('');
+const phone='010...';      // ← 본인 핸드폰번호 숫자만 (예: 01012345678)
+const pw='내_비밀번호';    // ← 영문+숫자 포함 12자 이상 권장
+console.log('phoneHash   =', await sha('phone:'+SALT+':'+phone));
+console.log('passwordHash=', await sha('pw:'+SALT+':'+pw));
+```
+
+**B. 파이썬이 있다면** (`<값>` 자리에 직접 입력 — 실행 후 기록을 남기지 마세요):
+```bash
+python3 -c "import hashlib;print(hashlib.sha256(input('phone:honam-bp-safety-check-v1:').encode()).hexdigest())"
+python3 -c "import hashlib;print(hashlib.sha256(input('pw:honam-bp-safety-check-v1:').encode()).hexdigest())"
+```
+
+**C. 온라인 SHA-256 계산기**에 위 문자열 전체를 붙여넣어도 됩니다. (개인정보를 외부 사이트에 넣는 게 찝찝하면 A/B 방법 사용)
+
+### Firestore에 문서 만들기
+
+Firestore Database → **컬렉션 시작** →
+- 컬렉션 ID: `system_config`
+- 문서 ID: `master_admin`
+- 필드:
+  | 필드 | 타입 | 값 |
+  |---|---|---|
+  | `name` | 문자열 | 마스터 이름(로그인할 때 입력할 이름) |
+  | `phoneHash` | 문자열 | 위에서 만든 phoneHash |
+  | `passwordHash` | 문자열 | 위에서 만든 passwordHash |
+
+> 이 문서는 **클라이언트가 읽을 수 없게** 규칙으로 막아 두었습니다(로그인 시 규칙이 서버측에서 해시를 비교). 콘솔에서만 수정됩니다.
+> 비밀번호를 바꾸면 기존 마스터 로그인 세션은 즉시 무효화됩니다.
+
+---
+
+## 3단계. 보안 규칙 게시
+
+Firestore Database → **규칙** 탭 → 내용을 모두 지우고 이 저장소의 [`firestore.rules`](firestore.rules) 내용을 그대로 붙여넣기 → **게시**.
+
+- 이 규칙이 ① 역할별 접근 제한(다른 소팀·다른 차량 데이터 차단) ② 본부 관리자 3명 상한 ③ 마스터 승인(`APPROVED`) 전 권한 차단 ④ 제출 이중 확인(`확인완료`·문구 전체 체크·사진 크기)을 서버에서 강제합니다.
+
+---
+
+## 4단계. GitHub 저장소에 올리기
+
+1. GitHub에서 새 저장소 생성 (예: `honam-bp-safety-check`)
+   - **Public** 권장 → GitHub Actions 무료 시간 무제한 (Secrets는 공개 저장소에서도 비공개로 유지됩니다)
+   - 비공개(Private)면 무료 Actions 2,000분/월 제한이 있어 5분 Cron이 한도를 넘길 수 있습니다 → 이 경우 `.github/workflows/push-scheduler.yml`의 cron을 `*/15 * * * *`로 바꾸세요.
+2. 이 폴더(`android-safety-app` 안의 내용)를 저장소 루트에 업로드/푸시
+   - ⚠ `app/google-services.json`, `app/release.keystore` 는 `.gitignore`에 들어 있어 올라가지 않습니다. 절대 직접 커밋하지 마세요.
+3. 저장소 **Settings → Secrets and variables → Actions → New repository secret** 에 등록:
+   | Secret 이름 | 값 |
+   |---|---|
+   | `GOOGLE_SERVICES_JSON` | Firebase에서 받은 `google-services.json` **파일 내용 전체**를 복사해 붙여넣기 |
+   | `FIREBASE_SERVICE_ACCOUNT` | Firebase 콘솔 → 프로젝트 설정(⚙) → **서비스 계정** → **새 비공개 키 생성** → 받은 JSON 파일 내용 전체 |
+   | (선택) `KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` | 릴리스 서명 키가 있을 때만. 없으면 디버그 키로 서명해 설치 가능한 APK가 나옵니다 |
+4. 저장소 **Settings → Actions → General → Workflow permissions** 을 **Read and write permissions** 로 저장 (스케줄러가 25일마다 저장소 활동 유지 커밋을 하기 위함)
+
+---
+
+## 5단계. APK 만들기 + 다운로드 링크 만들기
+
+1. 저장소 **Actions** 탭 → **호남BP안전체크 APK 빌드** → **Run workflow** → `build_type` = `debug` → 실행
+2. 3~5분 뒤 완료 → 실행 결과 화면 맨 아래 **Artifacts → `honam-bp-safety-check-apk`** 다운로드 (zip 안에 `app-debug.apk`)
+3. **APK 다운로드 링크 만들기 (무료 호스팅: GitHub Releases)**
+   - 방법 A(자동): 저장소에서 태그 `v1.0` 을 만들면(`git tag v1.0 && git push origin v1.0`) 같은 워크플로가 **Releases에 APK를 자동 첨부**합니다.
+   - 방법 B(수동): 저장소 오른쪽 **Releases → Draft a new release** → 태그 `v1.0` → 방금 받은 `app-debug.apk` 업로드 → 게시
+   - 게시된 APK 파일 우클릭 → **링크 주소 복사** → 앱의 **[지사·소팀장] 탭 맨 위 'APK 배포 링크'** 칸에 붙여넣고 저장
+   - 이후 모든 가입/초대/배포 문자의 ①번 항목에 이 링크가 자동으로 들어갑니다.
+
+---
+
+## 6단계. 첫 사용 순서
+
+1. **앱 설치**: 위 APK 링크를 폰 브라우저에서 열어 다운로드 → 설치 시 "출처를 알 수 없는 앱 설치 허용" 확인 → 첫 실행 때 **알림 권한 "허용"**
+2. **마스터 로그인**: [마스터] 탭 → 이름 + 핸드폰번호 + 비밀번호
+3. **본부 관리자(최대 3명) 등록·초대**: [본부 관리자] 탭 → [＋ 추가] → 이름+핸드폰번호(+선택 PIN 4자리) → 자동으로 뜨는 **[초대 링크 보내기]** → 문자(SMS) 또는 카카오톡/공유
+4. **소팀장 등록·초대**: [지사·소팀장] 탭 → [＋ 지사] → 소팀장 명칭(`남원소팀장`) + 핸드폰번호(+선택 PIN) → 저장 직후 **[팀장 배포 링크]** 로 초대 문자 발송
+5. **가입 신청 → 마스터 승인**:
+   - 초대받은 사람이 링크 탭 → 앱의 해당 가입 탭이 열림(입력칸은 빈칸) → **직접 입력**:
+     - 소팀장: 소팀명(`남원BP소팀`) + 이름/명칭(`남원소팀장`) + 핸드폰번호(+PIN)
+     - 본부: 이름 + 핸드폰번호(+PIN)
+   - 일치하면 승인 대기(PENDING)로 접수 → 마스터 화면 맨 위 **승인 대기 요청**에 표시 → 번호 일치 확인 후 **[승인]**
+   - 소팀장은 승인 전까지 "마스터 승인 대기 중입니다" 화면만 보이고, **승인되는 즉시 실시간으로** 설정 화면으로 바뀝니다
+6. **소팀장: 차량 등록 + 가입 링크** — [차량 관리] → [＋ 차량]:
+   - 호출부호 `592호` + 담당지역 `무주` + 대상자 핸드폰번호(+선택 PIN) → 저장 → 카드의 **[가입 링크 보내기]** → 문자/카톡 발송
+   - 차량 카드에 **가입 완료 · 앱 연결됨 / 미가입 · 설치 대기** 상태가 표시됩니다
+7. **대원: 가입** — 문자 링크 탭 → [차량 가입/입장] 탭 → **직접 입력**: 소팀명(`남원BP소팀`) + 호출부호(`592호`) + 핸드폰번호(+PIN)
+   - 지사팀장이 사전 등록한 `소팀명 + 호출부호 + 핸드폰번호`와 일치해야만 가입됩니다. (불일치 시 즉시 차단)
+8. **소팀장: 매일 다른 알림 시각 + 안전 문구 설정** — [알림 시간표]:
+   - 범위(예: `04:00` ~ `06:00`) + 안전 문구 입력 → **[7일치 랜덤 시각 생성]** 또는 날짜별 [시각·안전 문구 설정]
+   - 안전 문구는 **[＋ 문구 추가]** 로 **최대 5개**, 길게 써도 됩니다(최대 500자·줄바꿈 가능)
+   - **[템플릿 불러오기]**(폭설/결빙·빙판/한파/비·미끄럼/야간·심야) 또는 **[템플릿으로 저장]**
+   - 전날과 같은 시각은 경고가 뜨고 저장 버튼이 꺼집니다. 미제출 재알림 간격(기본 5분)·최대 횟수(기본 6회)도 여기서 조정
+9. **대원: 매일 제출** — 정해진 시각에 알림 → 탭 → 오늘의 안전 메시지 화면:
+   - **BP근무자 이름** 직접 입력 (매일 새로!)
+   - **안전 문구 1~5개 각각 체크박스** 모두 체크
+   - 체크리스트 항목 모두 체크 + 특이사항 메모(선택)
+   - **날씨·환경** 선택 (폭설/결빙·빙판이면 **현장 사진 촬영/첨부 필수**)
+   - 입력칸에 정확히 **`확인완료`** 입력 → [제출하기] 활성화 → 제출
+   - 제출 완료 후에도 본인 기록만 보입니다(다른 차량 결과 비노출)
+
+---
+
+## 매일 자동 알림은 어떻게 도나요?
+
+```
+소팀장이 앱에서 날짜별 시각·안전 문구 저장 (Firestore daily_schedules)
+        │
+        ▼
+GitHub Actions Cron (5분마다 push-scheduler.yml → scheduler/dispatch_pushes.py)
+        │ 1) 오늘 status=scheduled 스케줄의 시각이 되면 → 지사 활성 차량 전원에게 푸시
+        │ 2) 이후 5분마다: 오늘 아직 제출(submissions 문서 없음) 안 한 차량에게만 [재알림 N차] (최대 6회)
+        ▼
+FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + 로컬 백업 알람(AlarmManager)
+        ▼
+대원 제출 → 소팀장 [오늘 현황]에 즉시 표시(미제출 차량은 [전화] 버튼) → 본부/마스터 [현황]·[발송 로그]
+```
+
+- **정직한 한계**: GitHub Actions 무료 Cron은 **최소 5분 간격**이고 혼잡 시간에는 몇 분 지연될 수 있습니다.
+  - 그래서 1차 발송에는 180분(3시간) 허용 창이 있고, 차량 앱은 앞으로 7일치 **로컬 백업 알람**을 함께 예약해 둡니다(앱을 한 번이라도 연 폰).
+  - 정확한 5분 간격이 꼭 필요하면 무료 **Cloudflare Workers Cron** 대안이 있습니다 → [ARCHITECTURE.md](ARCHITECTURE.md)
+  - GitHub은 **60일 동안 저장소 활동이 없으면 예약 워크플로를 자동 중지**합니다 → 스케줄러 워크플로가 25일마다 `keepalive.txt` 를 자동 커밋해 이를 막습니다. (그래도 Actions 탭에서 꺼졌으면 워크플로 우측 `Enable workflow` 클릭)
+
+---
+
+## 주의사항 (꼭 읽어주세요)
+
+- **무료 한도**: Firestore Spark는 하루 **읽기 50,000 / 쓰기 20,000 / 삭제 20,000, 저장 1GiB, 네트워크 전송 10GiB/월**까지 무료입니다 — 차량 10대·사진 매일 첨부 기준으로도 한 달 사용량은 한도 안에 충분히 들어옵니다(계산은 ARCHITECTURE.md). 차량 수가 크게 늘면 사진 보관 기간을 줄이세요.
+- **사진**: Firestore 문서 1MB 한도 때문에 긴 변 800px·JPEG 압축(약 60~150KB → Base64 약 8~20만 자)으로 저장합니다. 압축 후에도 600,000자를 넘으면 다시 촬영/선택하라는 안내가 뜹니다.
+- **PIN은 '선택'**: PIN은 앱 화면에서의 잠금이며, 규칙 엔진은 해시 계산을 할 수 없어 PIN 입력을 서버에서 100% 강제하지는 못합니다(마스터 비밀번호는 규칙이 해시를 직접 비교해 강제). 소팀장/차량 PIN을 꼭 설정해 두는 것을 권장합니다. 외부 공개 전에는 Phone Auth(OTP) 전환을 권장합니다 → ARCHITECTURE.md.
+- **본부 관리자 3명 상한**은 Firestore 카운터 문서(`meta/hq_counter`)로 규칙에서 강제됩니다. 콘솔에서 수동으로 `hq_admins`를 추가하면 카운터와 어긋나니 앱(마스터 화면)으로만 등록하세요.
+- **초대 링크에는 개인정보가 없습니다**: `honambpsafety://join?tab=vehicle`, `honambpsafety://join-admin?tab=admin` — 링크는 해당 탭만 열고 입력칸은 빈칸입니다. 문자 본문에 적힌 소팀명·호출부호·번호를 받는 사람이 **직접 입력**합니다.
+- **마스터 계정 해시**는 README·코드·저장소 어디에도 실제 값으로 적지 마세요. Firebase 콘솔에서만 관리합니다.
+- **상표**: ADT캡스 공식 로고·브랜드 컬러는 사내 안전관리 목적으로 사용했습니다. 외부 배포 시 상표권·회사 내부 사용 범위를 확인하세요.
+
+---
+
+## 빌드 검증 상태 (솔직한 안내)
+
+- 이 프로젝트는 **작성 환경에 Java/Android SDK가 없어 실제 Gradle 빌드를 실행하지 못했습니다.**
+- 검증한 것: `scheduler/dispatch_pushes.py` 파이썬 문법(`ast.parse`·`--help` 실행), 모든 YAML/JSON/XML 파일 문법, Kotlin 파일 괄호·패키지·참조 일관성 검사, 리소스 PNG(ADT 로고·런처 아이콘·로그인 배경) 생성 확인.
+- 검증 못 한 것: Kotlin 컴파일·리소스 병합·실제 APK 동작.
+- 첫 GitHub Actions 빌드에서 오류가 나면 Actions 로그의 빨간 줄(오류 메시지)을 그대로 알려 주시면 바로 고칠 수 있습니다. (의존성 버전은 2025년 초 안정 버전 기준: AGP 8.7.3 / Gradle 8.9 / Kotlin 2.0.21 / Compose BOM 2024.12.01 / Firebase BOM 33.7.0 / JDK 17)

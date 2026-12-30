@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- CSV 내보내기 파일 (cache/exports) -->
+    <cache-path name="exports" path="exports/" />
+    <!-- 카메라 촬영 임시 사진 (cache/photos) -->
+    <cache-path name="photos" path="photos/" />
+</paths>

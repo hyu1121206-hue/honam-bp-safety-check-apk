@@ -1,0 +1,105 @@
+package com.namwon.safetycheck.data
+
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+object TimeUtils {
+    private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+    private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+    private val STAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+    private val CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+    fun today(): String = LocalDate.now().format(DATE_FMT)
+
+    fun plusDays(date: String, days: Long): String =
+        LocalDate.parse(date, DATE_FMT).plusDays(days).format(DATE_FMT)
+
+    fun minusDay(date: String): String = plusDays(date, -1)
+
+    fun isValidDate(text: String): Boolean =
+        text.length == 10 && runCatching { LocalDate.parse(text, DATE_FMT) }.isSuccess
+
+    /** "HH:mm" -> 자정 기준 분. 형식 오류면 null */
+    fun parseMinutes(time: String): Int? {
+        val parts = time.trim().split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        if (h !in 0..23 || m !in 0..59) return null
+        return h * 60 + m
+    }
+
+    fun isValidTime(text: String): Boolean = text.length == 5 && parseMinutes(text) != null
+
+    fun formatMinutes(total: Int): String {
+        val t = ((total % 1440) + 1440) % 1440
+        return "%02d:%02d".format(t / 60, t % 60)
+    }
+
+    fun nowMinutes(): Int {
+        val now = LocalTime.now()
+        return now.hour * 60 + now.minute
+    }
+
+    fun dateTimeMillis(date: String, time: String): Long =
+        LocalDateTime.of(LocalDate.parse(date, DATE_FMT), LocalTime.parse(time, TIME_FMT))
+            .atZone(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+
+    /** 예: "12-30 04:23" */
+    fun formatStamp(ms: Long): String =
+        LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()).format(STAMP_FMT)
+
+    /** 예: "04:23" */
+    fun formatClock(ms: Long): String =
+        LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()).format(CLOCK_FMT)
+
+    /** 예: "오늘 · 12월 30일 (수)" */
+    fun dayLabel(date: String): String {
+        val d = runCatching { LocalDate.parse(date, DATE_FMT) }.getOrNull() ?: return date
+        val today = LocalDate.now()
+        val prefix = when (d) {
+            today -> "오늘 · "
+            today.plusDays(1) -> "내일 · "
+            today.minusDays(1) -> "어제 · "
+            else -> ""
+        }
+        return "$prefix${d.monthValue}월 ${d.dayOfMonth}일 (${weekdayKo(d.dayOfWeek)})"
+    }
+
+    private fun weekdayKo(day: DayOfWeek): String = when (day) {
+        DayOfWeek.MONDAY -> "월"
+        DayOfWeek.TUESDAY -> "화"
+        DayOfWeek.WEDNESDAY -> "수"
+        DayOfWeek.THURSDAY -> "목"
+        DayOfWeek.FRIDAY -> "금"
+        DayOfWeek.SATURDAY -> "토"
+        DayOfWeek.SUNDAY -> "일"
+    }
+}
+
+object PhoneUtils {
+    /** 숫자만 남기고, +82 로 시작하면 0 으로 정규화 */
+    fun normalize(raw: String): String {
+        var digits = raw.filter { it.isDigit() }
+        if (digits.startsWith("82") && !digits.startsWith("820")) {
+            digits = "0" + digits.substring(2)
+        }
+        return digits
+    }
+
+    fun isValid(digits: String): Boolean = digits.matches(Regex("^0\\d{8,10}$"))
+
+    /** 예: 01012345678 -> 010-1234-5678 */
+    fun pretty(digits: String): String = when (digits.length) {
+        11 -> "${digits.substring(0, 3)}-${digits.substring(3, 7)}-${digits.substring(7)}"
+        10 -> "${digits.substring(0, 3)}-${digits.substring(3, 6)}-${digits.substring(6)}"
+        else -> digits
+    }
+}

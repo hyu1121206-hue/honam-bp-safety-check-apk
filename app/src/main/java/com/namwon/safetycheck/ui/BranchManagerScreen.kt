@@ -1,0 +1,1163 @@
+package com.namwon.safetycheck.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.data.Branch
+import com.namwon.safetycheck.data.BUILT_IN_SAFETY_TEMPLATES
+import com.namwon.safetycheck.data.CheckSubmission
+import com.namwon.safetycheck.data.DailySchedule
+import com.namwon.safetycheck.data.DEFAULT_SAFETY_MESSAGES
+import com.namwon.safetycheck.data.JoinMessages
+import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGE_LENGTH
+import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGES
+import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SafetyRepository
+import com.namwon.safetycheck.data.SafetyTemplate
+import com.namwon.safetycheck.data.Session
+import com.namwon.safetycheck.data.TimeUtils
+import com.namwon.safetycheck.data.Vehicle
+import com.namwon.safetycheck.util.CsvExporter
+import kotlinx.coroutines.launch
+
+/**
+ * 지사팀장(소팀장) 화면.
+ * - 마스터 승인(APPROVED) 전에는 대기 화면만 보이고, 승인 즉시 실시간으로 설정 화면이 열립니다.
+ * - 탭: 오늘 현황 / 알림 시간표(매일 다른 시각 + 안전 문구 최대 5개) / 차량 관리(사전 등록·가입 링크) / 체크리스트
+ */
+@Composable
+fun BranchManagerScreen(
+    repo: SafetyRepository,
+    session: Session,
+    onLogout: () -> Unit,
+    logoutLabel: String = "로그아웃",
+) {
+    val scope = rememberCoroutineScope()
+    val branchId = session.branchId
+    var branch by remember { mutableStateOf<Branch?>(null) }
+    var tab by remember { mutableIntStateOf(0) }
+    var showGuide by remember { mutableStateOf(false) }
+
+    LaunchedEffect(branchId) {
+        val id = branchId ?: return@LaunchedEffect
+        runCatching {
+            repo.observeBranch(id).collect { b -> branch = b }
+        }
+    }
+
+    if (branchId == null) {
+        Column(Modifier.fillMaxSize()) {
+            AppTopBar(title = "호남BP안전체크 · 지사팀장", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
+            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요.")
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onLogout) { Text(logoutLabel) }
+            }
+        }
+        return
+    }
+
+    val b = branch
+    if (b == null) {
+        Column(Modifier.fillMaxSize()) {
+            AppTopBar(title = "호남BP안전체크 · 지사팀장", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
+            LoadingBox()
+        }
+        return
+    }
+
+    // ---- 마스터 승인 대기 / 거절 화면 ----
+    if (!b.isApproved) {
+        Column(Modifier.fillMaxSize()) {
+            AppTopBar(
+                title = "${b.displayTeamName} · " + if (b.isRejected) "신청 거절" else "승인 대기",
+                subtitle = "${b.managerDisplayTitle} · ${PhoneUtils.pretty(session.phone)}",
+                onLogout = onLogout,
+                logoutLabel = logoutLabel,
+            )
+            PendingApprovalView(branch = b, session = session, onRefresh = { scope.launch { repo.syncFcmToken(session) } })
+        }
+        return
+    }
+
+    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "체크리스트")
+    Scaffold(
+        topBar = {
+            AppTopBar(
+                title = "${b.displayTeamName} · 안전체크",
+                subtitle = "${b.managerDisplayTitle} · ${session.name}",
+                onLogout = onLogout,
+                logoutLabel = logoutLabel,
+                onHelp = { showGuide = true },
+            )
+        }
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner)) {
+            TabRow(selectedTabIndex = tab) {
+                tabs.forEachIndexed { i, t ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
+                }
+            }
+            when (tab) {
+                0 -> BranchTodayTab(repo, branchId, b)
+                1 -> BranchScheduleTab(repo, branchId)
+                2 -> BranchVehiclesTab(repo, branchId)
+                else -> ChecklistTemplateEditor(repo)
+            }
+        }
+    }
+    if (showGuide) {
+        UserGuideDialog(role = Role.BRANCH_MANAGER, onDismiss = { showGuide = false })
+    }
+}
+
+@Composable
+private fun PendingApprovalView(branch: Branch, session: Session, onRefresh: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (branch.isRejected) "권한 신청이 거절되었습니다" else "마스터 승인 대기 중입니다",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            if (branch.isRejected) {
+                Text(
+                    "지사팀장 권한 신청이 거절되었습니다.\n번호를 확인하거나 마스터·본부에 문의하세요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                Text(
+                    "마스터 승인 대기 중입니다.\n승인 후 설정 기능(차량 등록, 알림 시간·안전 문구 설정)을 사용할 수 있습니다.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            InfoLine("소팀장 명칭", branch.managerDisplayTitle)
+            InfoLine("사전 등록 번호", PhoneUtils.pretty(branch.managerPhone ?: "-"))
+            InfoLine("신청한 번호", PhoneUtils.pretty(branch.requestedPhone ?: session.phone))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("번호 일치 여부", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(96.dp))
+                if (branch.requestPhoneMatches) StatusPill("일치", PillGreenBg, PillGreenFg)
+                else StatusPill("불일치", PillRedBg, PillRedFg)
+            }
+            branch.requestedAt?.let { ts ->
+                Spacer(Modifier.height(4.dp))
+                InfoLine("신청 시각", TimeUtils.formatStamp(ts))
+            }
+            if (!branch.requestPhoneMatches && !branch.isRejected) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "신청한 번호가 마스터가 등록한 번호와 다릅니다. 마스터가 승인할 수 없으니 번호를 확인해 주세요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "이 화면은 실시간으로 갱신됩니다. 마스터가 승인하면 바로 설정 화면으로 바뀝니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text("다시 확인 (알림 연결 갱신)") }
+        }
+    }
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row(Modifier.padding(vertical = 2.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(96.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+// =====================================================================
+// 탭 1: 오늘 현황 (가입 완료 차량 우선 + 문구별 체크 진행도 + 원터치 전화)
+// =====================================================================
+@Composable
+private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch) {
+    val context = LocalContext.current
+    val today = TimeUtils.today()
+    var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
+    var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
+    var schedule by remember { mutableStateOf<DailySchedule?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var zoomPhoto by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        runCatching {
+            Triple(
+                repo.listVehicles(branchId).filter { it.active },
+                repo.listSubmissionsOfBranchOnDate(branchId, today),
+                repo.getSchedule(branchId, today),
+            )
+        }.onSuccess { (v, s, sc) ->
+            vehicles = v
+            submissions = s
+            schedule = sc
+            message = null
+        }.onFailure { message = it.message ?: "불러오기 실패" }
+        loading = false
+    }
+
+    val subMap = submissions.associateBy { it.vehicleId }
+    val done = vehicles.count { it.id in subMap }
+    val sc = schedule
+    // 가입 완료(앱 연결됨) 차량 우선, 그 다음 호출부호 순
+    val sortedVehicles = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                TimeUtils.dayLabel(today) + " 현황",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { reloadKey++ }) { Icon(Icons.Default.Refresh, contentDescription = "새로고침") }
+        }
+        MessageBanner(message)
+        if (loading) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+        }
+
+        // 오늘의 알림 + 안전 문구
+        SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("오늘의 알림", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                when {
+                    sc == null -> StatusPill("미설정", PillGrayBg, PillGrayFg)
+                    sc.isSent -> StatusPill("발송 완료" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                    sc.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                    else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            if (sc == null) {
+                Text(
+                    "오늘 알림 시각이 아직 설정되지 않았습니다. [알림 시간표] 탭에서 설정하세요.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                Text(sc.time, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(4.dp))
+                Text("오늘의 안전 문구 ${sc.safetyMessages.size}개", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                sc.safetyMessages.forEachIndexed { i, m ->
+                    Text("${i + 1}. $m", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        SectionCard {
+            Text("오늘 제출 현황  $done/${vehicles.size}", fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { if (vehicles.isEmpty()) 0f else done.toFloat() / vehicles.size },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "가입 완료 ${vehicles.count { it.joinCompleted }}대 · 미가입 ${vehicles.count { !it.joinCompleted }}대",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    val csv = CsvExporter.buildDailyCsv(today, listOf(branch), vehicles, submissions)
+                    CsvExporter.shareCsv(context, CsvExporter.dailyFileName(branch, today), csv)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("오늘 결과 엑셀(CSV) 다운로드 · " + CsvExporter.branchDisplayName(branch)) }
+        }
+
+        if (!loading && vehicles.isEmpty()) {
+            EmptyHint("등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 핸드폰번호로 차량을 먼저 등록하세요.")
+        }
+
+        sortedVehicles.forEach { v ->
+            val sub = subMap[v.id]
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(v.displayCallSign + (if (!v.driverName.isNullOrBlank()) " · ${v.driverName}" else ""), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (v.joinCompleted) StatusPill("가입 완료 · 앱 연결됨", PillGreenBg, PillGreenFg)
+                            else StatusPill("미가입 · 설치 대기", PillAmberBg, PillAmberFg)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        if (sub != null) {
+                            val totalMsgs = sub.safetyMessages.size
+                            val checkedMsgs = sub.checkedMessageIndices.count { it in 0 until totalMsgs }
+                            Text(
+                                "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 $checkedMsgs/$totalMsgs 체크 · ${sub.confirmText}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = PillGreenFg,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (sub.weather.isNotBlank() || sub.hasPhoto) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (sub.weather.isNotBlank()) StatusPill(sub.weather, PillBlueBg, PillBlueFg)
+                                    if (sub.hasPhoto && sub.photoBase64 != null) {
+                                        PhotoThumbnail(photoBase64 = sub.photoBase64, size = 56, onClick = { zoomPhoto = sub.photoBase64 })
+                                    }
+                                }
+                            }
+                            if (sub.memo.isNotBlank()) {
+                                Text("특이사항: ${sub.memo}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            Text(
+                                "미제출 — 확인이 필요합니다.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    FilledTonalButton(onClick = { dialPhone(context, v.phone) }) {
+                        Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.width(18.dp).height(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("전화")
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    zoomPhoto?.let { b64 ->
+        PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
+    }
+}
+
+// =====================================================================
+// 탭 2: 알림 시간표 (매일 다른 시각 + 안전 문구 최대 5개)
+// =====================================================================
+@Composable
+private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var rows by remember { mutableStateOf<List<Pair<String, DailySchedule?>>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var rangeStart by remember { mutableStateOf("04:00") }
+    var rangeEnd by remember { mutableStateOf("06:00") }
+    var randomMessages by remember { mutableStateOf(DEFAULT_SAFETY_MESSAGES) }
+    var generating by remember { mutableStateOf(false) }
+    var editingDate by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        runCatching {
+            val today = TimeUtils.today()
+            (0..6).map { i ->
+                val d = TimeUtils.plusDays(today, i.toLong())
+                d to repo.getSchedule(branchId, d)
+            }
+        }.onSuccess { rows = it }
+            .onFailure { message = it.message ?: "불러오기 실패" }
+        loading = false
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text("매일 다른 알림 시각 · 안전 문구", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "날짜별로 시각과 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 직접 정하거나, 시간 범위를 정해 7일치를 무작위로 만들 수 있습니다. 전날과 같은 시각은 저장되지 않습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        MessageBanner(message)
+        MessageBanner(info, isError = false)
+
+        // ---- 범위 내 랜덤 자동 생성 ----
+        SectionCard {
+            Text("범위 내 랜덤 자동 생성 (오늘부터 7일)", fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { openTimePicker(context, rangeStart) { rangeStart = it } }) { Text("시작 $rangeStart") }
+                Text("  ~  ", fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = { openTimePicker(context, rangeEnd) { rangeEnd = it } }) { Text("종료 $rangeEnd") }
+            }
+            Spacer(Modifier.height(10.dp))
+            SafetyMessageEditor(
+                repo = repo,
+                messages = randomMessages,
+                onChange = { randomMessages = it },
+                label = "이 알림들에 넣을 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                enabled = !generating,
+                onClick = {
+                    val s = TimeUtils.parseMinutes(rangeStart)
+                    val e = TimeUtils.parseMinutes(rangeEnd)
+                    if (s == null || e == null || s > e) {
+                        message = "시간 범위를 확인하세요. 시작이 종료보다 늦을 수 없습니다."
+                        return@Button
+                    }
+                    if (e - s < 1) {
+                        message = "랜덤으로 만들려면 범위를 2분 이상으로 넓혀 주세요."
+                        return@Button
+                    }
+                    generating = true
+                    message = null
+                    info = null
+                    scope.launch {
+                        repo.generateRandomSchedules(branchId, rangeStart, rangeEnd, TimeUtils.today(), 7, randomMessages)
+                            .onSuccess { created ->
+                                info = "7일치 시각을 만들었습니다: " + created.joinToString(", ") { "${it.date.substring(5)} ${it.time}" }
+                                reloadKey++
+                            }
+                            .onFailure { message = it.message ?: "생성 실패" }
+                        generating = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (generating) "생성 중…" else "7일치 랜덤 시각 생성") }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("앞으로 7일 시간표", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+
+        rows.forEach { (date, sched) ->
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(TimeUtils.dayLabel(date), fontWeight = FontWeight.SemiBold)
+                        Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (sched == null) {
+                        StatusPill("미설정", PillGrayBg, PillGrayFg)
+                    } else {
+                        Text(sched.time, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                if (sched != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "안전 문구 ${sched.safetyMessages.size}개 · ${sched.messageSummary}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when {
+                            sched.isSent -> StatusPill("발송 완료" + (sched.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                            sched.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                            sched.mode == "random" -> StatusPill("랜덤 예정", PillBlueBg, PillBlueFg)
+                            else -> StatusPill("예정", PillBlueBg, PillBlueFg)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (!sched.isSent) {
+                            OutlinedButton(onClick = { editingDate = date }) { Text("시각·문구 변경") }
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { editingDate = date }, modifier = Modifier.fillMaxWidth()) { Text("시각·안전 문구 설정") }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    editingDate?.let { date ->
+        ScheduleEditDialog(
+            repo = repo,
+            branchId = branchId,
+            date = date,
+            existing = rows.firstOrNull { it.first == date }?.second,
+            onDismiss = { editingDate = null },
+            onSaved = {
+                editingDate = null
+                message = null
+                info = "$date 알림 설정을 저장했습니다."
+                reloadKey++
+            },
+        )
+    }
+}
+
+/** 안전 문구 편집기: 최대 5개, 멀티라인 넉넉한 칸(minLines 3 / maxLines 8 / 높이 최소 100dp) + 글자 수 표시 */
+@Composable
+fun SafetyMessageEditor(
+    repo: SafetyRepository,
+    messages: List<String>,
+    onChange: (List<String>) -> Unit,
+    label: String = "안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
+) {
+    val scope = rememberCoroutineScope()
+    var showTemplates by remember { mutableStateOf(false) }
+    var showSaveTemplate by remember { mutableStateOf(false) }
+    var templates by remember { mutableStateOf(BUILT_IN_SAFETY_TEMPLATES) }
+    var templateTitle by remember { mutableStateOf("") }
+    var editorMessage by remember { mutableStateOf<String?>(null) }
+    var editorInfo by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(showTemplates) {
+        if (showTemplates) {
+            templates = runCatching { repo.listSafetyTemplates() }.getOrDefault(BUILT_IN_SAFETY_TEMPLATES)
+        }
+    }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "길게 써도 됩니다 · 줄바꿈(Enter) 가능 · 최대 ${MAX_SAFETY_MESSAGE_LENGTH}자",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "${messages.size}/$MAX_SAFETY_MESSAGES",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        messages.forEachIndexed { index, msg ->
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("문구 ${index + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    "${msg.length}/$MAX_SAFETY_MESSAGE_LENGTH 자",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (messages.size > 1) {
+                    TextButton(onClick = {
+                        onChange(messages.toMutableList().also { it.removeAt(index) })
+                    }) { Text("삭제", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+            OutlinedTextField(
+                value = msg,
+                onValueChange = { new ->
+                    val limited = new.take(MAX_SAFETY_MESSAGE_LENGTH)
+                    onChange(messages.toMutableList().also { it[index] = limited })
+                },
+                singleLine = false,
+                minLines = 3,
+                maxLines = 8,
+                placeholder = { Text("예: 심야 지연출발 금지 · 출발 전 차량 점검 후 안전운행 하세요.") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (messages.size < MAX_SAFETY_MESSAGES) {
+            OutlinedButton(
+                onClick = { onChange(messages + "") },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("＋ 문구 추가 (${messages.size}/$MAX_SAFETY_MESSAGES)") }
+        } else {
+            Text(
+                "최대 ${MAX_SAFETY_MESSAGES}개까지 입력할 수 있습니다. 바꾸려면 기존 문구를 수정하거나 삭제하세요.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // ---- 안전 문구 템플릿 (내장 5종 + 내가 저장한 템플릿) ----
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { showTemplates = !showTemplates; showSaveTemplate = false },
+                modifier = Modifier.weight(1f),
+            ) { Text(if (showTemplates) "템플릿 닫기" else "템플릿 불러오기") }
+            OutlinedButton(
+                onClick = { showSaveTemplate = !showSaveTemplate; showTemplates = false },
+                modifier = Modifier.weight(1f),
+            ) { Text(if (showSaveTemplate) "저장 닫기" else "템플릿으로 저장") }
+        }
+        Spacer(Modifier.height(6.dp))
+        MessageBanner(editorMessage)
+        MessageBanner(editorInfo, isError = false)
+
+        if (showTemplates) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Text(
+                        "자주 쓰는 안전 문구 템플릿 — [불러오기]를 누르면 위 문구 칸(최대 5개)에 바로 채워집니다.",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    templates.forEach { t ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.title + if (t.builtIn) "  (기본)" else "  (내 템플릿)",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "문구 ${t.messages.size}개 · ${t.messages.first().take(26)}…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            Button(onClick = {
+                                onChange(t.messages.take(MAX_SAFETY_MESSAGES).toMutableList())
+                                editorMessage = null
+                                editorInfo = "'${t.title}' 템플릿을 불러왔습니다."
+                            }) { Text("불러오기") }
+                            if (!t.builtIn) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        repo.deleteSafetyTemplate(t.id)
+                                            .onSuccess {
+                                                templates = runCatching { repo.listSafetyTemplates() }.getOrDefault(BUILT_IN_SAFETY_TEMPLATES)
+                                                editorMessage = null
+                                                editorInfo = "템플릿을 삭제했습니다."
+                                            }
+                                            .onFailure { editorMessage = it.message ?: "삭제 실패" }
+                                    }
+                                }) { Text("삭제", color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showSaveTemplate) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Text("지금 쓴 문구를 템플릿으로 저장", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = templateTitle,
+                        onValueChange = { templateTitle = it.take(30) },
+                        label = { Text("템플릿 이름") },
+                        placeholder = { Text("예: 폭설, 한파, 주말 야간") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "저장될 문구: ${messages.count { it.trim().isNotEmpty() }}개",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = {
+                        scope.launch {
+                            repo.saveSafetyTemplate(templateTitle, messages)
+                                .onSuccess {
+                                    templateTitle = ""
+                                    showSaveTemplate = false
+                                    editorMessage = null
+                                    editorInfo = "템플릿으로 저장했습니다. 다음부터 [템플릿 불러오기]에서 쓸 수 있습니다."
+                                    templates = runCatching { repo.listSafetyTemplates() }.getOrDefault(BUILT_IN_SAFETY_TEMPLATES)
+                                }
+                                .onFailure { editorMessage = it.message ?: "저장 실패" }
+                        }
+                    }) { Text("템플릿 저장") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleEditDialog(
+    repo: SafetyRepository,
+    branchId: String,
+    date: String,
+    existing: DailySchedule?,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var time by remember { mutableStateOf(existing?.time ?: "") }
+    var messages by remember { mutableStateOf(existing?.safetyMessages ?: DEFAULT_SAFETY_MESSAGES) }
+    var prevTime by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var repeatIntervalText by remember { mutableStateOf((existing?.repeatIntervalMinutes ?: 5).toString()) }
+    var maxRepeatText by remember { mutableStateOf((existing?.maxRepeatCount ?: 6).toString()) }
+
+    // 전날 같은 시각 경고용
+    LaunchedEffect(time) {
+        prevTime = if (time.isNotEmpty()) {
+            runCatching { repo.getSchedule(branchId, TimeUtils.minusDay(date))?.time }.getOrNull()
+        } else null
+    }
+    val duplicate = time.isNotEmpty() && prevTime != null && time == prevTime
+    val passed = date == TimeUtils.today() && time.isNotEmpty() && (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()
+    val validMessages = messages.map { it.trim() }.filter { it.isNotEmpty() }
+    val messagesBlank = validMessages.isEmpty()
+    val canSave = time.isNotEmpty() && !duplicate && !passed && !messagesBlank && !saving
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("알림 설정 · " + TimeUtils.dayLabel(date)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedButton(
+                    onClick = { openTimePicker(context, time.ifEmpty { "04:00" }) { time = it } },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (time.isEmpty()) "알림 시각 선택" else "알림 시각: $time") }
+                if (duplicate) {
+                    Text(
+                        "전날과 같은 시각($prevTime)입니다. 다른 시각을 선택하세요.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (passed) {
+                    Text(
+                        "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                SafetyMessageEditor(
+                    repo = repo,
+                    messages = messages,
+                    onChange = { messages = it },
+                    label = "그날 보낼 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
+                )
+                if (messagesBlank) {
+                    Text("안전 문구를 최소 1개 입력하세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("미제출 차량 재알림 (제출 완료 차량은 자동 제외)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = repeatIntervalText,
+                        onValueChange = { repeatIntervalText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("간격(분)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(
+                        value = maxRepeatText,
+                        onValueChange = { maxRepeatText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("최대 횟수(회)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "GitHub 무료 Cron 은 최소 5분 간격이라 간격은 5분 이상만 가능합니다. 기본 5분 · 6회(30분).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                MessageBanner(error)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = canSave,
+                onClick = {
+                    saving = true
+                    error = null
+                    scope.launch {
+                        repo.saveSchedule(
+                            branchId = branchId,
+                            date = date,
+                            time = time,
+                            mode = "manual",
+                            safetyMessages = messages,
+                            repeatIntervalMinutes = repeatIntervalText.toIntOrNull() ?: 5,
+                            maxRepeatCount = maxRepeatText.toIntOrNull() ?: 6,
+                        )
+                            .onSuccess { onSaved() }
+                            .onFailure { error = it.message ?: "저장 실패" }
+                        saving = false
+                    }
+                },
+            ) { Text("저장") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
+}
+
+// =====================================================================
+// 탭 3: 차량 관리 (사전 등록 + 가입 링크 보내기 + 가입 완료 상태)
+// =====================================================================
+@Composable
+private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
+    val scope = rememberCoroutineScope()
+    var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
+    var branchName by remember { mutableStateOf("") }
+    var apkUrl by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var showNew by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Vehicle?>(null) }
+    var deleteTarget by remember { mutableStateOf<Vehicle?>(null) }
+    var linkTarget by remember { mutableStateOf<Vehicle?>(null) }
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        runCatching {
+            Triple(repo.listVehicles(branchId), repo.getBranch(branchId), repo.getApkDownloadUrl())
+        }.onSuccess { (v, b, url) ->
+            vehicles = v
+            branchName = b?.displayTeamName ?: "BP소팀"
+            apkUrl = url
+            message = null
+        }.onFailure { message = it.message ?: "불러오기 실패" }
+        loading = false
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("차량 등록 (사전 등록)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호로 미리 등록해야 해당 차량이 가입할 수 있습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(onClick = { showNew = true }) { Text("＋ 차량") }
+        }
+        Spacer(Modifier.height(8.dp))
+        MessageBanner(message)
+        MessageBanner(info, isError = false)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!loading && vehicles.isEmpty()) {
+            EmptyHint("등록된 차량이 없습니다. [＋ 차량]을 눌러 호출부호와 담당지역, 핸드폰번호를 등록하세요.")
+        }
+
+        val sorted = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
+        sorted.forEach { v ->
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Column {
+                    Text(
+                        v.displayCallSign + (if (!v.driverName.isNullOrBlank()) " · ${v.driverName}" else ""),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (v.joinCompleted) StatusPill("가입 완료 · 앱 연결됨", PillGreenBg, PillGreenFg)
+                        else StatusPill("미가입 · 설치 대기", PillAmberBg, PillAmberFg)
+                        if (v.pinHash != null) StatusPill("PIN 있음", PillGrayBg, PillGrayFg) else StatusPill("PIN 없음", PillGrayBg, PillGrayFg)
+                        if (!v.active) StatusPill("사용 안 함", PillGrayBg, PillGrayFg)
+                    }
+                    v.registeredAt?.let { ts ->
+                        Text("가입일 ${TimeUtils.formatStamp(ts)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { linkTarget = v }, modifier = Modifier.weight(1f)) { Text("가입 링크 보내기") }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(onClick = { editing = v }) { Text("수정") }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = { deleteTarget = v }) {
+                        Text("삭제", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    linkTarget?.let { v ->
+        SendLinkDialog(
+            title = "${v.displayCallSign} 가입 링크 보내기",
+            phone = v.phone,
+            message = JoinMessages.forVehicle(branchName, branchId, v.callsign, v.area, v.phone, apkUrl),
+            onDismiss = { linkTarget = null },
+        )
+    }
+    if (showNew) {
+        VehicleEditDialog(
+            repo = repo,
+            branchId = branchId,
+            vehicle = null,
+            onDismiss = { showNew = false },
+            onSaved = { saved ->
+                showNew = false
+                message = null
+                info = "${saved.displayCallSign} 차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."
+                reloadKey++
+            },
+        )
+    }
+    editing?.let { v ->
+        VehicleEditDialog(
+            repo = repo,
+            branchId = branchId,
+            vehicle = v,
+            onDismiss = { editing = null },
+            onSaved = {
+                editing = null
+                message = null
+                info = "차량 정보를 수정했습니다."
+                reloadKey++
+            },
+        )
+    }
+    deleteTarget?.let { v ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("차량 삭제") },
+            text = { Text("${v.displayCallSign} 차량을 삭제할까요?\n지금까지의 제출 기록은 남지만, 이 차량은 더 이상 로그인·알림을 받을 수 없습니다.") },
+            confirmButton = {
+                Button(onClick = {
+                    val target = v
+                    deleteTarget = null
+                    scope.launch {
+                        repo.deleteVehicle(target.id)
+                            .onSuccess { info = "차량을 삭제했습니다."; message = null; reloadKey++ }
+                            .onFailure { message = it.message ?: "삭제 실패" }
+                    }
+                }) { Text("삭제") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("취소") } },
+        )
+    }
+}
+
+@Composable
+private fun VehicleEditDialog(
+    repo: SafetyRepository,
+    branchId: String,
+    vehicle: Vehicle?,
+    onDismiss: () -> Unit,
+    onSaved: (Vehicle) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var callsign by remember { mutableStateOf(vehicle?.callsign ?: "") }
+    var area by remember { mutableStateOf(vehicle?.area ?: "") }
+    var driverName by remember { mutableStateOf(vehicle?.driverName ?: "") }
+    var phone by remember { mutableStateOf(vehicle?.phone?.let { PhoneUtils.pretty(it) } ?: "") }
+    var pin by remember { mutableStateOf("") }
+    var clearPin by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf(vehicle?.active ?: true) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (vehicle == null) "차량 등록 (사전 등록)" else "차량 수정") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                // 호출부호 + 담당지역 나란히
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = callsign,
+                        onValueChange = { callsign = it },
+                        label = { Text("호출부호 (필수)") },
+                        placeholder = { Text("예: 592호") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(
+                        value = area,
+                        onValueChange = { area = it },
+                        label = { Text("담당지역") },
+                        placeholder = { Text("예: 무주") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    "표시 예: " + JoinMessages.displayTarget(callsign.ifBlank { "592호" }, area.ifBlank { "무주" }),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = driverName,
+                    onValueChange = { driverName = it },
+                    label = { Text("대상자 이름 (선택)") },
+                    placeholder = { Text("예: 홍길동") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("대상자 핸드폰번호 (필수 · 가입 인증 기준)") },
+                    placeholder = { Text("010-1234-5678") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it.filter { ch -> ch.isDigit() }.take(4) },
+                    label = { Text(if (vehicle == null) "PIN 4자리 (선택)" else "새 PIN 4자리 (변경 시에만)") },
+                    singleLine = true,
+                    enabled = !clearPin,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (vehicle != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { clearPin = !clearPin },
+                    ) {
+                        Checkbox(checked = clearPin, onCheckedChange = { clearPin = it })
+                        Text("PIN 사용 안 함")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = active, onCheckedChange = { active = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("사용 중 (끄면 로그인·알림 대상에서 제외)")
+                }
+                Text(
+                    if (vehicle == null) "등록 후 [가입 링크 보내기]로 대상자에게 가입 안내를 보내세요."
+                    else "핸드폰번호를 바꾸면 기존 가입이 해제되므로 새 번호로 [가입 링크 보내기]를 다시 보내야 합니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                MessageBanner(error)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving,
+                onClick = {
+                    val pinParam: String? = when {
+                        vehicle == null -> if (pin.isBlank()) null else pin
+                        clearPin -> ""
+                        pin.isNotBlank() -> pin
+                        else -> null
+                    }
+                    saving = true
+                    error = null
+                    scope.launch {
+                        repo.saveVehicle(branchId, vehicle?.id, callsign, area, driverName, phone, pinParam, active)
+                            .onSuccess { onSaved(it) }
+                            .onFailure { error = it.message ?: "저장 실패" }
+                        saving = false
+                    }
+                },
+            ) { Text("저장") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
+}

@@ -1,0 +1,520 @@
+package com.namwon.safetycheck.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.data.Branch
+import com.namwon.safetycheck.data.HqAdmin
+import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.PushLog
+import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SafetyRepository
+import com.namwon.safetycheck.data.Session
+import com.namwon.safetycheck.data.TimeUtils
+import com.namwon.safetycheck.data.Vehicle
+import kotlinx.coroutines.launch
+
+private enum class PreviewKind { HQ, MANAGER, VEHICLE }
+
+private data class PreviewTarget(
+    val kind: PreviewKind,
+    val label: String,
+    val session: Session,
+)
+
+private data class PendingRequest(
+    val kind: String,          // "hq" | "branch"
+    val id: String,            // hq: 핸드폰번호(문서 ID), branch: 지사 문서 ID
+    val name: String,
+    val registeredPhone: String,
+    val requestedPhone: String,
+    val phoneMatched: Boolean,
+    val requestedAt: Long,
+)
+
+/**
+ * 개발자 마스터 (MASTER, 1명) 화면.
+ * - 맨 위: 승인 대기 요청(본부 관리자 + 지사팀장 신청 통합) → [승인] / [거절]
+ * - 탭: 현황 / 지사·소팀장 / 본부 관리자 / 체크리스트 / 발송 로그 / 미리보기
+ */
+@Composable
+fun MasterDashboardScreen(
+    repo: SafetyRepository,
+    session: Session,
+    onLogout: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    var preview by remember { mutableStateOf<PreviewTarget?>(null) }
+    var showGuide by remember { mutableStateOf(false) }
+    var actionMessage by remember { mutableStateOf<String?>(null) }
+    var actionInfo by remember { mutableStateOf<String?>(null) }
+    var busyKey by remember { mutableStateOf<String?>(null) }
+    var rejectTarget by remember { mutableStateOf<PendingRequest?>(null) }
+
+    var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
+    var hqAdmins by remember { mutableStateOf<List<HqAdmin>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeBranches().collect { branches = it } }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeHqAdmins().collect { hqAdmins = it } }
+    }
+
+    // 미리보기 모드: 선택한 역할 화면을 실제 데이터로 렌더링 (상단 오른쪽 '미리보기 종료'로 복귀)
+    val pv = preview
+    if (pv != null) {
+        when (pv.kind) {
+            PreviewKind.HQ -> HqDashboardScreen(
+                repo = repo,
+                session = pv.session,
+                onLogout = { preview = null },
+                logoutLabel = "미리보기 종료",
+            )
+            PreviewKind.MANAGER -> BranchManagerScreen(
+                repo = repo,
+                session = pv.session,
+                onLogout = { preview = null },
+                logoutLabel = "미리보기 종료",
+            )
+            PreviewKind.VEHICLE -> VehicleChecklistScreen(
+                repo = repo,
+                session = pv.session,
+                openTodayOnStart = false,
+                onConsumedDeepLink = {},
+                onLogout = { preview = null },
+                logoutLabel = "미리보기 종료",
+            )
+        }
+        return
+    }
+
+    val pending = buildList {
+        hqAdmins.filter { it.isApprovalWaiting }.forEach { a ->
+            add(
+                PendingRequest(
+                    kind = "hq",
+                    id = a.phone,
+                    name = a.name,
+                    registeredPhone = a.phone,
+                    requestedPhone = a.requestedPhone ?: "",
+                    phoneMatched = a.requestPhoneMatches,
+                    requestedAt = a.requestedAt ?: 0L,
+                )
+            )
+        }
+        branches.filter { it.isApprovalWaiting }.forEach { b ->
+            add(
+                PendingRequest(
+                    kind = "branch",
+                    id = b.id,
+                    name = "${b.managerDisplayTitle} · ${b.displayTeamName}",
+                    registeredPhone = b.managerPhone ?: "",
+                    requestedPhone = b.requestedPhone ?: "",
+                    phoneMatched = b.requestPhoneMatches,
+                    requestedAt = b.requestedAt ?: 0L,
+                )
+            )
+        }
+    }.sortedBy { it.requestedAt }
+
+    fun approve(req: PendingRequest) {
+        busyKey = "${req.kind}_${req.id}"
+        scope.launch {
+            val result = if (req.kind == "hq") repo.approveHqAdmin(req.id) else repo.approveManager(req.id)
+            result.onSuccess {
+                actionMessage = null
+                actionInfo = "${req.name} 님의 가입을 승인했습니다. 권한이 바로 켜집니다."
+            }.onFailure { actionMessage = it.message ?: "승인 실패" }
+            busyKey = null
+        }
+    }
+
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "발송 로그", "미리보기")
+
+    Scaffold(
+        topBar = {
+            AppTopBar(
+                title = "호남BP안전체크 · 마스터",
+                subtitle = "${session.name} · 개발자 마스터 (최고 권한)",
+                onLogout = onLogout,
+                onHelp = { showGuide = true },
+            )
+        }
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner)) {
+            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+                tabs.forEachIndexed { i, t ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
+                }
+            }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                // ---- 승인 대기 요청 (본부 관리자 + 지사팀장 통합) ----
+                if (pending.isNotEmpty() || actionMessage != null || actionInfo != null) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        MessageBanner(actionMessage)
+                        MessageBanner(actionInfo, isError = false)
+                        if (pending.isNotEmpty()) {
+                            Surface(
+                                color = PillAmberBg,
+                                contentColor = Color(0xFF3D2E00),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(
+                                        "승인 대기 요청 ${pending.size}건",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "등록한 이름·번호와 일치하는지 확인 후 [승인]을 눌러야 권한이 켜집니다.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    pending.forEach { req ->
+                                        Spacer(Modifier.height(8.dp))
+                                        Surface(
+                                            color = Color.White,
+                                            contentColor = Color(0xFF101828),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(Modifier.padding(10.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    StatusPill(
+                                                        if (req.kind == "hq") "본부 관리자" else "지사팀장(소팀장)",
+                                                        if (req.kind == "hq") PillBlueBg else PillBlueBg,
+                                                        PillBlueFg,
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(req.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                                    Spacer(Modifier.weight(1f))
+                                                    if (req.phoneMatched) StatusPill("번호 일치", PillGreenBg, PillGreenFg)
+                                                    else StatusPill("번호 불일치", PillRedBg, PillRedFg)
+                                                }
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    "등록 번호 ${PhoneUtils.pretty(req.registeredPhone)} / 신청 번호 ${PhoneUtils.pretty(req.requestedPhone)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                                Text(
+                                                    "신청 시각 ${TimeUtils.formatStamp(req.requestedAt)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFF475467),
+                                                )
+                                                if (!req.phoneMatched) {
+                                                    Text(
+                                                        "등록한 번호와 달라 승인할 수 없습니다. 번호를 수정하거나 [거절]하세요.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(6.dp))
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Button(
+                                                        onClick = { approve(req) },
+                                                        enabled = req.phoneMatched && busyKey == null,
+                                                    ) { Text("승인") }
+                                                    OutlinedButton(
+                                                        onClick = { rejectTarget = req },
+                                                        enabled = busyKey == null,
+                                                    ) { Text("거절", color = MaterialTheme.colorScheme.error) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when (tab) {
+                    0 -> HqOverviewTab(repo)
+                    1 -> HqBranchesTab(repo)
+                    2 -> HqAdminsTab(repo, session, canManage = true)
+                    3 -> ChecklistTemplateEditor(repo)
+                    4 -> PushLogsTab(repo)
+                    else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
+                }
+            }
+        }
+    }
+
+    rejectTarget?.let { req ->
+        AlertDialog(
+            onDismissRequest = { rejectTarget = null },
+            title = { Text("가입 신청 거절") },
+            text = { Text("${req.name} 님의 ${if (req.kind == "hq") "본부 관리자" else "지사팀장"} 가입 신청을 거절할까요?") },
+            confirmButton = {
+                Button(onClick = {
+                    val target = req
+                    rejectTarget = null
+                    busyKey = "${target.kind}_${target.id}"
+                    scope.launch {
+                        val result = if (target.kind == "hq") repo.rejectHqAdmin(target.id) else repo.rejectManager(target.id)
+                        result.onSuccess {
+                            actionMessage = null
+                            actionInfo = "${target.name} 님의 신청을 거절했습니다."
+                        }.onFailure { actionMessage = it.message ?: "거절 실패" }
+                        busyKey = null
+                    }
+                }) { Text("거절") }
+            },
+            dismissButton = { TextButton(onClick = { rejectTarget = null }) { Text("취소") } },
+        )
+    }
+
+    if (showGuide) {
+        UserGuideDialog(role = Role.MASTER, onDismiss = { showGuide = false })
+    }
+}
+
+// =====================================================================
+// 발송 로그 (push_logs)
+// =====================================================================
+@Composable
+private fun PushLogsTab(repo: SafetyRepository) {
+    var logs by remember { mutableStateOf<List<PushLog>>(emptyList()) }
+    var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        runCatching { repo.listPushLogs(30) to repo.listBranches() }
+            .onSuccess { (l, b) -> logs = l; branches = b; message = null }
+            .onFailure { message = it.message ?: "발송 로그를 불러오지 못했습니다." }
+        loading = false
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("최근 알림 발송 로그", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("GitHub Actions 스케줄러가 푸시를 보낸 기록 (최근 30건)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = { reloadKey++ }) { Text("새로고침") }
+        }
+        MessageBanner(message)
+        if (loading) Spacer(Modifier.height(8.dp))
+        if (!loading && logs.isEmpty()) {
+            EmptyHint("아직 발송 기록이 없습니다. 스케줄러(push-scheduler.yml)가 한 번 돌면 여기에 표시됩니다.")
+        }
+        logs.forEach { log ->
+            val branchName = branches.firstOrNull { it.id == log.branchId }?.displayTeamName ?: log.branchId
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${log.date} ${log.time}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (log.status == "sent") StatusPill("발송", PillGreenBg, PillGreenFg)
+                    else if (log.status == "repeat") StatusPill("재알림", PillBlueBg, PillBlueFg)
+                    else if (log.status == "missed") StatusPill("놓침", PillRedBg, PillRedFg)
+                    else StatusPill(log.status, PillGrayBg, PillGrayFg)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("$branchName · 성공 ${log.sentCount} / 대상 ${log.targetCount} (실패 ${log.failedCount})", style = MaterialTheme.typography.bodyMedium)
+                if (log.safetyMessage.isNotBlank()) {
+                    val extra = log.messageCount - 1
+                    Text(
+                        "안전 문구: ${log.safetyMessage}" + (if (extra > 0) " 외 ${extra}건" else ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (log.note.isNotBlank()) Text("비고: ${log.note}", style = MaterialTheme.typography.bodySmall)
+                Text("기록 시각 ${TimeUtils.formatStamp(log.sentAtMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+// =====================================================================
+// 미리보기: 역할 화면 전환 (본부 / 지사팀장 / 차량 체크리스트)
+// =====================================================================
+@Composable
+private fun MasterPreviewTab(
+    repo: SafetyRepository,
+    session: Session,
+    onStartPreview: (PreviewTarget) -> Unit,
+) {
+    var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
+    var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
+    var selectedBranchId by remember { mutableStateOf<String?>(null) }
+    var selectedVehicleId by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
+        runCatching { repo.listBranches() }
+            .onSuccess { list ->
+                branches = list
+                if (selectedBranchId == null || list.none { it.id == selectedBranchId }) {
+                    selectedBranchId = list.firstOrNull()?.id
+                }
+            }
+            .onFailure { message = it.message ?: "불러오지 못했습니다." }
+    }
+    LaunchedEffect(selectedBranchId, reloadKey) {
+        val bid = selectedBranchId
+        if (bid == null) {
+            vehicles = emptyList()
+            selectedVehicleId = null
+            return@LaunchedEffect
+        }
+        runCatching { repo.listVehicles(bid).filter { it.active } }
+            .onSuccess { list ->
+                vehicles = list
+                if (selectedVehicleId == null || list.none { it.id == selectedVehicleId }) {
+                    selectedVehicleId = list.firstOrNull()?.id
+                }
+            }
+            .onFailure { message = it.message ?: "차량 목록을 불러오지 못했습니다." }
+    }
+
+    val branch = branches.firstOrNull { it.id == selectedBranchId }
+    val vehicle = vehicles.firstOrNull { it.id == selectedVehicleId }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text("역할 화면 미리보기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "실제 데이터로 본부 / 지사팀장 / 차량 체크리스트 화면이 어떻게 보이는지 확인합니다. 미리보기에서 입력한 값은 실제로 저장됩니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        MessageBanner(message)
+
+        SectionCard {
+            Text("① 지사 선택", fontWeight = FontWeight.Bold)
+            if (branches.isEmpty()) EmptyHint("등록된 지사가 없습니다.")
+            branches.forEach { b ->
+                SelectableRow(
+                    text = "${b.displayTeamName} · ${b.managerDisplayTitle.ifBlank { "소팀장 미지정" }}",
+                    selected = b.id == selectedBranchId,
+                    onClick = { selectedBranchId = b.id; selectedVehicleId = null },
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = {
+                    val s = Session(session.uid, Role.HQ, "미리보기 본부", session.phone)
+                    onStartPreview(PreviewTarget(PreviewKind.HQ, "본부 화면", s))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("본부 화면 미리보기") }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        SectionCard {
+            Text("② 지사팀장 화면", fontWeight = FontWeight.Bold)
+            val b = branch
+            if (b == null) {
+                EmptyHint("지사를 먼저 선택하세요.")
+            } else {
+                Text(
+                    "${b.managerDisplayTitle} · ${PhoneUtils.pretty(b.managerPhone ?: "")} · 승인 상태 ${b.approvalStatus}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    enabled = b.hasManager,
+                    onClick = {
+                        val s = Session(
+                            uid = session.uid,
+                            role = Role.BRANCH_MANAGER,
+                            name = b.managerDisplayTitle,
+                            phone = b.managerPhone ?: session.phone,
+                            branchId = b.id,
+                        )
+                        onStartPreview(PreviewTarget(PreviewKind.MANAGER, "소팀장 화면 · ${b.displayTeamName}", s))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("지사팀장 화면 미리보기") }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        SectionCard {
+            Text("③ 차량 체크리스트 화면", fontWeight = FontWeight.Bold)
+            if (branch == null) {
+                EmptyHint("지사를 먼저 선택하세요.")
+            } else if (vehicles.isEmpty()) {
+                EmptyHint("이 지사에 등록된 활성 차량이 없습니다.")
+            } else {
+                vehicles.forEach { v ->
+                    SelectableRow(
+                        text = v.displayCallSign + (if (v.joinCompleted) " · 가입 완료" else " · 미가입"),
+                        selected = v.id == selectedVehicleId,
+                        onClick = { selectedVehicleId = v.id },
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    enabled = vehicle != null && branch != null,
+                    onClick = {
+                        val v = vehicle ?: return@Button
+                        val b = branch ?: return@Button
+                        val s = Session(
+                            uid = session.uid,
+                            role = Role.VEHICLE,
+                            name = v.callsign,
+                            phone = v.phone,
+                            branchId = b.id,
+                            vehicleId = v.id,
+                        )
+                        onStartPreview(PreviewTarget(PreviewKind.VEHICLE, "차량 화면 · ${v.displayCallSign}", s))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("차량 체크리스트 화면 미리보기") }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}

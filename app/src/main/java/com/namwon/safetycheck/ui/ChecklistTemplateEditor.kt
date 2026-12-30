@@ -1,0 +1,226 @@
+package com.namwon.safetycheck.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.data.ChecklistItem
+import com.namwon.safetycheck.data.SafetyRepository
+import kotlinx.coroutines.launch
+
+/**
+ * 공통 체크리스트 항목 관리 (본부 / 지사팀장 / 마스터 모두 같은 화면 사용).
+ * 추가·수정·비활성화(숨김) 가능. 모든 지사·차량에 공통 적용됩니다.
+ */
+@Composable
+fun ChecklistTemplateEditor(repo: SafetyRepository) {
+    var items by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var showNew by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ChecklistItem?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(reloadKey) {
+        loading = true
+        runCatching { repo.listTemplates() }
+            .onSuccess { items = it }
+            .onFailure { message = it.message ?: "불러오기 실패" }
+        loading = false
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("체크리스트 항목", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "추가·수정·비활성화한 항목이 모든 지사·차량의 오늘 체크리스트에 적용됩니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(onClick = { showNew = true }) { Text("＋ 항목") }
+        }
+        Spacer(Modifier.height(8.dp))
+        MessageBanner(message)
+        MessageBanner(info, isError = false)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+
+        if (!loading && items.isEmpty()) {
+            EmptyHint("체크리스트 항목이 없습니다. 기본 체크리스트를 불러오거나 [＋ 항목]으로 추가하세요.")
+            Button(
+                onClick = {
+                    scope.launch {
+                        repo.seedDefaultTemplates()
+                            .onSuccess {
+                                info = "기본 체크리스트 항목을 불러왔습니다."
+                                reloadKey++
+                            }
+                            .onFailure { message = it.message ?: "불러오기 실패" }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("기본 체크리스트 불러오기 (4개)") }
+        }
+
+        items.sortedBy { it.order }.forEach { item ->
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${item.order}. ${item.text}",
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (item.active) StatusPill("사용 중", PillGreenBg, PillGreenFg)
+                    else StatusPill("숨김", PillGrayBg, PillGrayFg)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { editing = item }) { Text("수정") }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(onClick = {
+                        scope.launch {
+                            repo.saveTemplate(item.id, item.text, item.order, !item.active)
+                                .onSuccess {
+                                    info = if (!item.active) "항목을 다시 사용합니다." else "항목을 숨겼습니다."
+                                    reloadKey++
+                                }
+                                .onFailure { message = it.message ?: "변경 실패" }
+                        }
+                    }) { Text(if (item.active) "비활성화" else "다시 사용") }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showNew) {
+        TemplateEditDialog(
+            item = null,
+            defaultOrder = (items.maxOfOrNull { it.order } ?: 0) + 1,
+            onDismiss = { showNew = false },
+            onSaved = {
+                showNew = false
+                message = null
+                info = "항목을 추가했습니다."
+                reloadKey++
+            },
+        )
+    }
+    editing?.let { item ->
+        TemplateEditDialog(
+            item = item,
+            defaultOrder = item.order,
+            onDismiss = { editing = null },
+            onSaved = {
+                editing = null
+                message = null
+                info = "항목을 수정했습니다."
+                reloadKey++
+            },
+        )
+    }
+}
+
+@Composable
+private fun TemplateEditDialog(
+    item: ChecklistItem?,
+    defaultOrder: Int,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf(item?.text ?: "") }
+    var orderText by remember { mutableStateOf(defaultOrder.toString()) }
+    var active by remember { mutableStateOf(item?.active ?: true) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (item == null) "체크리스트 항목 추가" else "체크리스트 항목 수정") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("항목 내용") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = orderText,
+                    onValueChange = { orderText = it.filter { ch -> ch.isDigit() }.take(3) },
+                    label = { Text("순서 (숫자)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = active, onCheckedChange = { active = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("사용 (끄면 차량 체크리스트에서 숨김)")
+                }
+                Spacer(Modifier.height(6.dp))
+                MessageBanner(error)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving,
+                onClick = {
+                    saving = true
+                    error = null
+                    scope.launch {
+                        val order = orderText.toIntOrNull() ?: defaultOrder
+                        repo.saveTemplate(item?.id, text, order, active)
+                            .onSuccess { onSaved() }
+                            .onFailure { error = it.message ?: "저장 실패" }
+                        saving = false
+                    }
+                },
+            ) { Text("저장") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
+}

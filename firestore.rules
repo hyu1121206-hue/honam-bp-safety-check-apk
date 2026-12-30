@@ -1,0 +1,451 @@
+rules_version = '2';
+// =====================================================================
+// 호남BP안전체크 - Cloud Firestore 보안 규칙
+//
+// 역할(4단계):
+//   master          개발자 마스터 1명 (system_config/master_admin 해시와 일치)
+//   hq              본부 관리자 (최대 3명, meta/hq_counter 로 상한 강제)
+//   branch_manager  지사팀장 (자기 지사 데이터만 접근)
+//   vehicle         대상 차량 (본인 제출 내역만 접근)
+//
+// 로그인 방식:
+//   Firebase 익명 인증으로 uid 를 받은 뒤, 이름+핸드폰번호(+선택 PIN 해시)가
+//   디렉터리 문서와 일치할 때만 bindings/{uid} 문서를 만들 수 있습니다.
+//   모든 권한 검사는 bindings/{uid} + 실제 디렉터리 문서를 함께 확인하므로,
+//   지사팀장 권한 회수/차량 비활성화/마스터 비밀번호 변경 즉시 기존 세션이 차단됩니다.
+//
+// ⚠ 알려진 한계(ARCHITECTURE.md "보안 모델" 참고):
+//   규칙 엔진은 해시 계산을 할 수 없어 4자리 PIN 의 '입력 여부'를 서버에서
+//   100% 강제할 수 없습니다(마스터 비밀번호는 system_config 해시 직접 비교로 강제됨).
+//   내부 배포용 앱이며, 외부 공개 전에는 Firebase Phone Auth(OTP) 전환을 권장합니다.
+// =====================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------- 공통 헬퍼 ----------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function bindPath() {
+      return /databases/$(database)/documents/bindings/$(request.auth.uid);
+    }
+
+    function hasBind() {
+      return isSignedIn() && exists(bindPath());
+    }
+
+    function bind() {
+      return get(bindPath()).data;
+    }
+
+    function roleOf() {
+      return hasBind() ? bind().get('role', '') : '';
+    }
+
+    function phoneOf() {
+      return hasBind() ? bind().get('phone', '') : '';
+    }
+
+    function branchOf() {
+      return hasBind() ? bind().get('branchId', '') : '';
+    }
+
+    function vehicleOf() {
+      return hasBind() ? bind().get('vehicleId', '') : '';
+    }
+
+    function masterCfgPath() {
+      return /databases/$(database)/documents/system_config/master_admin;
+    }
+
+    // 개발자 마스터: 바인딩의 이름/전화해시/비밀번호해시가 콘솔 설정과 모두 일치해야 활성
+    function isActiveMaster() {
+      return roleOf() == 'master'
+        && exists(masterCfgPath())
+        && get(masterCfgPath()).data.get('name', '') == bind().get('name', '')
+        && get(masterCfgPath()).data.get('phoneHash', '') == bind().get('phoneHash', '')
+        && get(masterCfgPath()).data.get('passwordHash', '') == bind().get('passwordHash', '');
+    }
+
+    function hqDoc(p) {
+      return get(/databases/$(database)/documents/hq_admins/$(p)).data;
+    }
+
+    function branchDoc(b) {
+      return get(/databases/$(database)/documents/branches/$(b)).data;
+    }
+
+    function vehicleDoc(v) {
+      return get(/databases/$(database)/documents/vehicles/$(v)).data;
+    }
+
+    // 본부 관리자: 바인딩 + hq_admins 문서가 살아 있고 마스터 최종 승인(APPROVED)까지 돼야 활성
+    function isActiveHq() {
+      return roleOf() == 'hq'
+        && phoneOf() != ''
+        && exists(/databases/$(database)/documents/hq_admins/$(phoneOf()))
+        && hqDoc(phoneOf()).get('name', '') == bind().get('name', '')
+        && hqDoc(phoneOf()).get('approvalStatus', '') == 'APPROVED';
+    }
+
+    // 지사팀장: 바인딩 + 활성 + 사전 등록 번호 일치 + 마스터 최종 승인(APPROVED) 까지 모두 만족해야 활성
+    function isActiveManager() {
+      return roleOf() == 'branch_manager'
+        && branchOf() != ''
+        && exists(/databases/$(database)/documents/branches/$(branchOf()))
+        && branchDoc(branchOf()).get('managerActive', false) == true
+        && branchDoc(branchOf()).get('managerPhone', '') == phoneOf()
+        && branchDoc(branchOf()).get('approvalStatus', '') == 'APPROVED'
+        && (branchDoc(branchOf()).get('managerTitle', '') == bind().get('name', '')
+            || branchDoc(branchOf()).get('managerName', '') == bind().get('name', ''));
+    }
+
+    // 대상 차량: 바인딩 + vehicles 문서가 활성이고 전화번호가 일치해야 함
+    function isActiveVehicle() {
+      return roleOf() == 'vehicle'
+        && vehicleOf() != ''
+        && exists(/databases/$(database)/documents/vehicles/$(vehicleOf()))
+        && vehicleDoc(vehicleOf()).get('active', false) == true
+        && vehicleDoc(vehicleOf()).get('phone', '') == phoneOf();
+    }
+
+    // 지사 데이터 관리 권한 (마스터 / 본부 / 해당 지사 지사팀장)
+    function canManageBranch(b) {
+      return isActiveMaster() || isActiveHq() || (isActiveManager() && branchOf() == b);
+    }
+
+    // ---------------- 본부 3명 상한 카운터 ----------------
+    function hqCounterPath() {
+      return /databases/$(database)/documents/meta/hq_counter;
+    }
+
+    function hqCountBefore() {
+      return exists(hqCounterPath()) ? get(hqCounterPath()).data.get('count', 0) : 0;
+    }
+
+    function hqCountAfter() {
+      return getAfter(hqCounterPath()).data.get('count', 0);
+    }
+
+    // 기록에 PIN 해시가 저장돼 있으면 바인딩의 해시와 같아야 함
+    function pinOk(storedHash, candidateHash) {
+      return storedHash == null
+        || (storedHash is string && candidateHash is string && storedHash == candidateHash);
+    }
+
+    // ---------------- bindings: 익명 uid ↔ 역할 연결 ----------------
+    function validBinding(data) {
+      return data.keys().hasAll(['role', 'name', 'phone', 'createdAt'])
+        && data.createdAt is timestamp
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 40
+        && data.phone is string && data.phone.matches('^0[0-9]{9,10}$')
+        && (
+          // 마스터: system_config/master_admin 의 이름/전화해시/비밀번호해시와 일치해야 생성 가능
+          (data.role == 'master'
+            && exists(masterCfgPath())
+            && get(masterCfgPath()).data.get('name', '') == data.name
+            && data.get('phoneHash', '') != ''
+            && data.get('phoneHash', '') == get(masterCfgPath()).data.get('phoneHash', '')
+            && data.get('passwordHash', '') != ''
+            && data.get('passwordHash', '') == get(masterCfgPath()).data.get('passwordHash', ''))
+          ||
+          // 본부 관리자
+          (data.role == 'hq'
+            && exists(/databases/$(database)/documents/hq_admins/$(data.phone))
+            && hqDoc(data.phone).get('name', '') == data.name
+            && hqDoc(data.phone).get('phone', '') == data.phone
+            && pinOk(hqDoc(data.phone).get('pinHash', null), data.get('pinHash', null)))
+          ||
+          // 지사팀장: 마스터가 적은 'OO소팀장' 명칭과 일치하면 바인딩 생성 가능
+          // (실제 설정 권한은 approvalStatus == 'APPROVED' + 사전 등록 번호 일치 + isActiveManager 로만 허용됨)
+          (data.role == 'branch_manager'
+            && data.get('branchId', '') != ''
+            && exists(/databases/$(database)/documents/branches/$(data.get('branchId', '')))
+            && branchDoc(data.get('branchId', '')).get('managerActive', false) == true
+            && (branchDoc(data.get('branchId', '')).get('managerTitle', '') == data.name
+                || branchDoc(data.get('branchId', '')).get('managerName', '') == data.name)
+            && pinOk(branchDoc(data.get('branchId', '')).get('managerPinHash', null), data.get('pinHash', null)))
+          ||
+          // 차량: 사전 등록된 호출부호 + 핸드폰번호와 일치해야 가입 가능
+          (data.role == 'vehicle'
+            && data.get('branchId', '') != ''
+            && data.get('vehicleId', '') != ''
+            && exists(/databases/$(database)/documents/vehicles/$(data.get('vehicleId', '')))
+            && vehicleDoc(data.get('vehicleId', '')).get('active', false) == true
+            && vehicleDoc(data.get('vehicleId', '')).get('branchId', '') == data.get('branchId', '')
+            && vehicleDoc(data.get('vehicleId', '')).get('phone', '') == data.phone
+            && (vehicleDoc(data.get('vehicleId', '')).get('callsign', '') == data.name
+                || vehicleDoc(data.get('vehicleId', '')).get('driverName', '') == data.name)
+            && pinOk(vehicleDoc(data.get('vehicleId', '')).get('pinHash', null), data.get('pinHash', null)))
+        );
+    }
+
+    match /bindings/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isSignedIn() && request.auth.uid == uid && validBinding(request.resource.data);
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ---------------- 시스템 설정 ----------------
+    // master_admin: Firebase 콘솔에서만 작성(규칙으로 클라이언트 쓰기 전면 차단).
+    //   마스터 클라이언트는 이 문서를 직접 읽지 않고, 바인딩 생성 시 규칙이 서버측에서 비교합니다.
+    // app_distribution: APK 다운로드 링크 (마스터/본부가 수정, 로그인한 사용자는 읽기)
+    match /system_config/{docId} {
+      allow get: if (docId == 'app_distribution' && isSignedIn())
+        || (docId == 'master_admin' && isActiveMaster());
+      allow list: if isActiveMaster();
+      allow create, update: if docId != 'master_admin' && (isActiveMaster() || isActiveHq());
+      allow delete: if false;
+    }
+
+    // ---------------- 본부 계정 (최대 3명): 마스터 사전 등록 → 초대 → 신청 → 마스터 승인 ----------------
+    // approvalStatus: "PENDING" | "APPROVED" | "REJECTED"
+    match /hq_admins/{phone} {
+      // 이름+핸드폰번호 로그인 조회와 본부 관리자 목록에 필요 (로그인한 사용자만)
+      allow get, list: if isSignedIn();
+
+      // 생성: 첫 본부 관리자 부트스트랩(카운터 없음 → approvalStatus=APPROVED) 또는 마스터만
+      allow create: if isSignedIn()
+        && phone.matches('^0[0-9]{9,10}$')
+        && request.resource.data.keys().hasAll(['name', 'phone', 'pinHash', 'createdAt', 'approvalStatus'])
+        && request.resource.data.phone == phone
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 30
+        && (request.resource.data.pinHash == null
+            || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64))
+        && (hqCountBefore() == 0
+              ? request.resource.data.approvalStatus == 'APPROVED'
+              : isActiveMaster())
+        && hqCountAfter() == hqCountBefore() + 1
+        && hqCountAfter() <= 3;
+
+      // 마스터: 이름/PIN/승인 상태 등 모든 필드 수정 (승인·거절·초대 정보 수정)
+      allow update: if isActiveMaster()
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 30
+        && (request.resource.data.pinHash == null
+            || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64));
+
+      // 승인된 본부 관리자 본인: FCM 토큰만 갱신 가능
+      allow update: if isActiveHq()
+        && phoneOf() == phone
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fcmToken', 'updatedAt']);
+
+      // 승인 대기 중인 본부 관리자 후보: 승인 요청 기록 + FCM 토큰만 갱신 가능
+      allow update: if roleOf() == 'hq'
+        && phoneOf() == phone
+        && resource.data.get('name', '') == bind().get('name', '')
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['requestedAt', 'requestedPhone', 'phoneMatched', 'fcmToken', 'updatedAt'])
+        && request.resource.data.get('requestedPhone', '') == phoneOf();
+
+      // 삭제: 마스터만, 같은 배치에서 카운터 -1, 최소 1명 유지
+      allow delete: if isActiveMaster()
+        && hqCountAfter() == hqCountBefore() - 1
+        && hqCountAfter() >= 1;
+    }
+
+    // 본부 3명 상한 카운터 문서
+    match /meta/{docId} {
+      allow read: if isSignedIn() && docId == 'hq_counter';
+
+      allow create: if docId == 'hq_counter'
+        && isSignedIn()
+        && request.resource.data.count == 1
+        && hqCountBefore() == 0
+        && hqCountAfter() == 1;
+
+      allow update: if docId == 'hq_counter'
+        && isActiveMaster()
+        && request.resource.data.count is int
+        && request.resource.data.count >= 1
+        && request.resource.data.count <= 3
+        && (request.resource.data.count == resource.data.count + 1
+            || request.resource.data.count == resource.data.count - 1);
+
+      allow delete: if false;
+    }
+
+    // ---------------- 지사 (소팀장 권한 + 마스터 승인) ----------------
+    // approvalStatus: "NONE" | "PENDING" | "APPROVED" | "REJECTED"
+    //   마스터가 'OO소팀장' 명칭 + 핸드폰번호로 등록 → PENDING
+    //   소팀장이 앱에서 명칭+번호로 신청 → requestedAt/requestedPhone 기록 (여전히 PENDING)
+    //   마스터가 승인 → APPROVED → 그때부터 isActiveManager() 가 true
+    match /branches/{branchId} {
+      // 로그인 매칭(명칭·번호)과 소속 정보 표시에 필요 (로그인한 사용자만)
+      allow get, list: if isSignedIn();
+
+      allow create: if (isActiveMaster() || isActiveHq())
+        && request.resource.data.name is string && request.resource.data.name.size() > 0;
+
+      // 마스터: 모든 필드 수정 + 승인/거절/번호변경 가능
+      allow update: if isActiveMaster();
+
+      // 본부 관리자: 승인(APPROVED)/거절(REJECTED) 변경은 불가. 새 소팀장 등록(PENDING)·권한 회수(NONE)는 가능
+      allow update: if isActiveHq()
+        && (request.resource.data.get('approvalStatus', '') == resource.data.get('approvalStatus', '')
+            || request.resource.data.get('approvalStatus', '') in ['PENDING', 'NONE']);
+
+      // 승인된 지사팀장 본인: FCM 토큰 필드만 갱신 가능
+      allow update: if isActiveManager()
+        && branchId == branchOf()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['managerFcmToken', 'updatedAt']);
+
+      // 승인 대기 중인 지사팀장(신청자): 승인 요청 기록 + FCM 토큰만 (본인이 입력한 번호 그대로 유지)
+      allow update: if roleOf() == 'branch_manager'
+        && branchOf() == branchId
+        && resource.data.get('managerActive', false) == true
+        && (resource.data.get('managerTitle', '') == bind().get('name', '')
+            || resource.data.get('managerName', '') == bind().get('name', ''))
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['requestedAt', 'requestedPhone', 'phoneMatched', 'managerFcmToken', 'updatedAt'])
+        && request.resource.data.get('requestedPhone', '') == phoneOf();
+
+      allow delete: if false; // 비활성화는 active=false 로 처리
+    }
+
+    // ---------------- 차량 (사전 등록 화이트리스트) ----------------
+    match /vehicles/{vehicleId} {
+      // 차량 가입 매칭(phone 조회)과 지사별 목록에 필요 (로그인한 사용자만)
+      allow get, list: if isSignedIn();
+
+      allow create: if canManageBranch(request.resource.data.branchId)
+        && request.resource.data.keys().hasAll(['branchId', 'callsign', 'phone', 'active'])
+        && request.resource.data.callsign is string && request.resource.data.callsign.size() > 0
+        && request.resource.data.phone is string && request.resource.data.phone.matches('^0[0-9]{9,10}$')
+        && (request.resource.data.get('pinHash', null) == null
+            || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64));
+
+      allow update: if (canManageBranch(resource.data.branchId))
+        || (isActiveVehicle()
+            && vehicleId == vehicleOf()
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName']));
+
+      allow delete: if canManageBranch(resource.data.branchId);
+    }
+
+    // ---------------- 체크리스트 템플릿 (공통) ----------------
+    match /checklist_templates/{itemId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isActiveMaster() || isActiveHq() || isActiveManager();
+      allow delete: if isActiveMaster() || isActiveHq();
+    }
+
+    // ---------------- 날짜별 알림 일정 + 안전 문구 ----------------
+    // 문서 ID = {branchId}_{YYYY-MM-DD}
+    match /daily_schedules/{docId} {
+      allow get: if isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf());
+
+      allow list: if isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf());
+
+      allow create: if canManageBranch(request.resource.data.get('branchId', ''))
+        && docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '')
+        && request.resource.data.status == 'scheduled'
+        && request.resource.data.time is string
+        && request.resource.data.date is string
+        && request.resource.data.safetyMessages is list
+        && request.resource.data.safetyMessages.size() >= 1
+        && request.resource.data.safetyMessages.size() <= 5;
+
+      allow update: if canManageBranch(resource.data.get('branchId', ''))
+        && resource.data.get('status', '') != 'sent'
+        && request.resource.data.get('branchId', '') == resource.data.get('branchId', '')
+        && request.resource.data.get('date', '') == resource.data.get('date', '')
+        && request.resource.data.status == 'scheduled'
+        && request.resource.data.time is string
+        && request.resource.data.safetyMessages is list
+        && request.resource.data.safetyMessages.size() >= 1
+        && request.resource.data.safetyMessages.size() <= 5;
+
+      allow delete: if isActiveMaster() || isActiveHq();
+    }
+
+    // ---------------- 제출 결과 ----------------
+    // 문서 ID = {branchId}_{YYYY-MM-DD}_{vehicleId}
+    match /submissions/{docId} {
+      allow get: if isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('vehicleId', '') == vehicleOf());
+
+      allow list: if isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('vehicleId', '') == vehicleOf());
+
+      // 제출: 서버에서도 이중 확인(모든 안전 문구 체크 + '확인완료' 입력)을 강제
+      allow create: if (
+            (isActiveVehicle()
+              && request.resource.data.get('branchId', '') == branchOf()
+              && request.resource.data.get('vehicleId', '') == vehicleOf()
+              && docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '') + '_' + request.resource.data.get('vehicleId', ''))
+            || (isActiveManager() && request.resource.data.get('branchId', '') == branchOf())
+            || isActiveMaster() || isActiveHq()
+          )
+        && request.resource.data.safetyMessageChecked == true
+        && request.resource.data.confirmText == '확인완료'
+        && request.resource.data.safetyMessages is list
+        && request.resource.data.safetyMessages.size() >= 1
+        && request.resource.data.safetyMessages.size() <= 5
+        && request.resource.data.checkedMessageIndices is list
+        && request.resource.data.checkedMessageIndices.size() == request.resource.data.safetyMessages.size()
+        && request.resource.data.checkedItemIds is list
+        && request.resource.data.submittedAt is number
+        && request.resource.data.weather is string && request.resource.data.weather.size() > 0
+        && request.resource.data.workerName is string && request.resource.data.workerName.size() > 0
+        && (request.resource.data.get('photoBase64', null) == null
+            || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000))
+        && (!(request.resource.data.weather in ['폭설', '결빙/빙판'])
+            || (request.resource.data.get('photoBase64', null) != null && request.resource.data.photoBase64.size() > 0));
+
+      // 수정(당일 재제출): 같은 이중 확인 조건을 다시 강제
+      allow update: if (
+            (isActiveVehicle()
+              && resource.data.get('branchId', '') == branchOf()
+              && resource.data.get('vehicleId', '') == vehicleOf()
+              && request.resource.data.get('branchId', '') == branchOf()
+              && request.resource.data.get('vehicleId', '') == vehicleOf())
+            || (isActiveManager()
+              && resource.data.get('branchId', '') == branchOf()
+              && request.resource.data.get('branchId', '') == branchOf())
+            || isActiveMaster() || isActiveHq()
+          )
+        && request.resource.data.safetyMessageChecked == true
+        && request.resource.data.confirmText == '확인완료'
+        && request.resource.data.safetyMessages is list
+        && request.resource.data.safetyMessages.size() >= 1
+        && request.resource.data.safetyMessages.size() <= 5
+        && request.resource.data.checkedMessageIndices is list
+        && request.resource.data.checkedMessageIndices.size() == request.resource.data.safetyMessages.size()
+        && request.resource.data.checkedItemIds is list
+        && request.resource.data.submittedAt is number
+        && request.resource.data.weather is string && request.resource.data.weather.size() > 0
+        && request.resource.data.workerName is string && request.resource.data.workerName.size() > 0
+        && (request.resource.data.get('photoBase64', null) == null
+            || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000))
+        && (!(request.resource.data.weather in ['폭설', '결빙/빙판'])
+            || (request.resource.data.get('photoBase64', null) != null && request.resource.data.photoBase64.size() > 0));
+
+      allow delete: if isActiveMaster() || isActiveHq();
+    }
+
+    // ---------------- 안전 문구 템플릿 (내장 5종 + 사용자 저장 safety_templates) ----------------
+    match /safety_templates/{templateId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isActiveMaster() || isActiveHq() || isActiveManager();
+    }
+
+    // ---------------- 푸시 발송 로그 (스케줄러가 Admin SDK 로 기록) ----------------
+    match /push_logs/{logId} {
+      allow get, list: if isActiveMaster() || isActiveHq();
+      allow write: if false;
+    }
+  }
+}

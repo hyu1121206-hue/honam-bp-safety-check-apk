@@ -1,0 +1,517 @@
+package com.namwon.safetycheck.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.R
+import com.namwon.safetycheck.data.LoginOutcome
+import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.SafetyRepository
+import com.namwon.safetycheck.data.Session
+import com.namwon.safetycheck.ui.theme.BrandLightBlue
+import kotlinx.coroutines.launch
+
+private enum class LoginTab(val label: String) {
+    ADMIN("관리자 로그인"),
+    VEHICLE("차량 가입/입장"),
+    MASTER("마스터"),
+}
+
+/**
+ * 로그인 / 회원가입 화면 (ADT캡스 공식 배경·로고 적용).
+ *
+ * 탭 구성:
+ *  ① 관리자 로그인 : 본부 관리자(HQ) / 지사팀장(소팀장) — 소팀명(소팀장만) + 이름(또는 OO소팀장) + 핸드폰번호 (+선택 PIN)
+ *  ② 차량 가입/입장 : 대상 차량 — 소팀명 + 호출부호(예: 592호) + 핸드폰번호 (+선택 PIN)
+ *       → 입력한 [소팀명 + 호출부호 + 핸드폰번호]가 지사팀장이 사전 등록한 데이터와 일치할 때만 가입
+ *       → 초대 딥링크(honambpsafety://join?tab=vehicle / join-admin?tab=admin)는 해당 탭으로만 이동하며
+ *         입력칸은 모두 빈칸 — 가입하는 사람이 직접 입력합니다(자동 채움 없음).
+ *  ③ 마스터 : 개발자 마스터 1명 — 이름 + 핸드폰번호 + 영문·숫자 비밀번호 (해시 비교)
+ */
+@Composable
+fun LoginScreen(
+    repo: SafetyRepository,
+    openTab: String?,
+    onTabConsumed: () -> Unit,
+    onLoggedIn: (Session) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+
+    var tab by remember { mutableStateOf(LoginTab.ADMIN) }
+
+    // ① 관리자
+    var adminTeam by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+
+    // ② 차량
+    var vehicleTeam by remember { mutableStateOf("") }
+    var callSign by remember { mutableStateOf("") }
+    var vehiclePhone by remember { mutableStateOf("") }
+    var vehiclePin by remember { mutableStateOf("") }
+
+    // ③ 마스터
+    var masterName by remember { mutableStateOf("") }
+    var masterPhone by remember { mutableStateOf("") }
+    var masterPassword by remember { mutableStateOf("") }
+
+    var message by remember { mutableStateOf<String?>(null) }
+    var banner by remember { mutableStateOf<String?>(null) }
+    var pinRequired by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var hqInitialized by remember { mutableStateOf<Boolean?>(null) }
+    var showBootstrap by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        hqInitialized = runCatching {
+            repo.ensureSignedIn()
+            repo.hqCounterExists()
+        }.getOrNull()
+    }
+
+    // 초대 링크로 열린 경우: 해당 가입 탭으로만 이동 (입력칸은 빈칸 유지 — 직접 입력)
+    LaunchedEffect(openTab) {
+        when (openTab) {
+            "vehicle" -> {
+                tab = LoginTab.VEHICLE
+                banner = "초대 링크로 열렸습니다.\n소팀명(예: 남원BP소팀) · 호출부호(예: 592호) · 핸드폰번호를 직접 입력해 주세요."
+                message = null
+                onTabConsumed()
+            }
+            "admin" -> {
+                tab = LoginTab.ADMIN
+                banner = "초대 링크로 열렸습니다.\n소팀명(예: 남원BP소팀) · 이름 · 핸드폰번호를 직접 입력해 주세요."
+                message = null
+                onTabConsumed()
+            }
+        }
+    }
+
+    fun submitAdmin() {
+        if (busy) return
+        busy = true
+        message = null
+        pinRequired = false
+        scope.launch {
+            when (val r = repo.loginAdmin(name, phone, pin, adminTeam)) {
+                is LoginOutcome.Success -> onLoggedIn(r.session)
+                is LoginOutcome.Failure -> {
+                    message = r.message
+                    pinRequired = r.pinRequired
+                }
+            }
+            busy = false
+        }
+    }
+
+    fun submitVehicle() {
+        if (busy) return
+        busy = true
+        message = null
+        pinRequired = false
+        scope.launch {
+            when (val r = repo.joinVehicle(callSign, vehiclePhone, vehiclePin, vehicleTeam)) {
+                is LoginOutcome.Success -> onLoggedIn(r.session)
+                is LoginOutcome.Failure -> {
+                    message = r.message
+                    pinRequired = r.pinRequired
+                }
+            }
+            busy = false
+        }
+    }
+
+    fun submitMaster() {
+        if (busy) return
+        busy = true
+        message = null
+        pinRequired = false
+        scope.launch {
+            when (val r = repo.loginMaster(masterName, masterPhone, masterPassword)) {
+                is LoginOutcome.Success -> onLoggedIn(r.session)
+                is LoginOutcome.Failure -> message = r.message
+            }
+            busy = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        // ADT캡스 브랜드 배경 (딥 네이비 그라데이션 + 워터마크)
+        Image(
+            painter = painterResource(R.drawable.login_bg),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(40.dp))
+            Image(
+                painter = painterResource(R.drawable.adt_logo_white),
+                contentDescription = "ADT캡스",
+                modifier = Modifier.height(56.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "호남BP안전체크",
+                color = Color.White,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "매일 다른 시간 · 안전 문구 확인 · 체크리스트 제출",
+                color = BrandLightBlue,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    TabRow(selectedTabIndex = tab.ordinal) {
+                        LoginTab.entries.forEach { t ->
+                            Tab(
+                                selected = tab == t,
+                                onClick = {
+                                    tab = t
+                                    message = null
+                                    pinRequired = false
+                                },
+                                text = { Text(t.label, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (banner != null && (tab == LoginTab.VEHICLE || tab == LoginTab.ADMIN)) {
+                        MessageBanner(banner, isError = false)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    MessageBanner(message)
+                    if (message != null) Spacer(Modifier.height(8.dp))
+
+                    when (tab) {
+                        LoginTab.ADMIN -> {
+                            FormField(
+                                value = adminTeam,
+                                onValueChange = { adminTeam = it },
+                                label = "소팀명 (지사팀장만 · 본부 관리자는 비워두세요)",
+                                placeholder = "예: 남원BP소팀",
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = name,
+                                onValueChange = { name = it },
+                                label = "이름 (또는 소팀장 명칭)",
+                                placeholder = "예: 홍길동 또는 남원소팀장",
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                label = "핸드폰 번호",
+                                placeholder = "010-1234-5678",
+                                keyboardType = KeyboardType.Phone,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = pin,
+                                onValueChange = { pin = it.filter { ch -> ch.isDigit() }.take(4) },
+                                label = "PIN 4자리 (선택)",
+                                placeholder = "PIN 없는 계정은 비워두세요",
+                                keyboardType = KeyboardType.NumberPassword,
+                                isPassword = true,
+                                supportingText = if (pinRequired) "PIN이 필요합니다." else null,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { submitAdmin() },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                            ) { Text(if (busy) "확인 중…" else "관리자 로그인", fontWeight = FontWeight.Bold) }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "· 본부 관리자(HQ): 본부가 등록한 이름+핸드폰번호로 자동 판별됩니다.\n" +
+                                    "· 지사팀장: 마스터가 적은 'OO소팀장' 명칭+핸드폰번호로 입장합니다. " +
+                                    "마스터 승인 전에는 대기 화면만 보입니다.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            if (hqInitialized == false) {
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text("아직 본부 관리자가 없습니다.", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "처음 한 번만: 첫 본부 관리자(최대 3명 중 1번째)를 등록하세요.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Button(
+                                            onClick = { showBootstrap = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text("최초 본부 관리자 등록") }
+                                    }
+                                }
+                            }
+                        }
+
+                        LoginTab.VEHICLE -> {
+                            FormField(
+                                value = vehicleTeam,
+                                onValueChange = { vehicleTeam = it },
+                                label = "소팀명",
+                                placeholder = "예: 남원BP소팀",
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = callSign,
+                                onValueChange = { callSign = it },
+                                label = "호출부호",
+                                placeholder = "예: 592호",
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = vehiclePhone,
+                                onValueChange = { vehiclePhone = it },
+                                label = "핸드폰 번호 (지사팀장이 등록한 번호)",
+                                placeholder = "010-1234-5678",
+                                keyboardType = KeyboardType.Phone,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = vehiclePin,
+                                onValueChange = { vehiclePin = it.filter { ch -> ch.isDigit() }.take(4) },
+                                label = "PIN 4자리 (선택)",
+                                placeholder = "PIN 없는 차량은 비워두세요",
+                                keyboardType = KeyboardType.NumberPassword,
+                                isPassword = true,
+                                supportingText = if (pinRequired) "PIN이 필요합니다." else null,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { submitVehicle() },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                            ) { Text(if (busy) "확인 중…" else "가입 / 입장", fontWeight = FontWeight.Bold) }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "입력한 [소팀명 + 호출부호 + 핸드폰번호]가 지사팀장이 미리 등록한 정보와 일치할 때만 가입됩니다.\n" +
+                                    "일치하지 않으면 가입이 차단됩니다. (무료 기본 모드: 사전 등록 데이터 대조 + 선택 PIN. " +
+                                    "SMS OTP 인증은 유료 전환 없이 켜지 않음)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        LoginTab.MASTER -> {
+                            FormField(
+                                value = masterName,
+                                onValueChange = { masterName = it },
+                                label = "마스터 이름",
+                                placeholder = "콘솔에 등록한 이름",
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = masterPhone,
+                                onValueChange = { masterPhone = it },
+                                label = "핸드폰 번호",
+                                placeholder = "010-1234-5678",
+                                keyboardType = KeyboardType.Phone,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FormField(
+                                value = masterPassword,
+                                onValueChange = { masterPassword = it },
+                                label = "비밀번호 (영문+숫자)",
+                                placeholder = "콘솔에 등록한 비밀번호",
+                                keyboardType = KeyboardType.Password,
+                                isPassword = true,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { submitMaster() },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                            ) { Text(if (busy) "확인 중…" else "마스터 로그인", fontWeight = FontWeight.Bold) }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "개발자 마스터 1명 전용입니다. Firebase 콘솔의 system_config/master_admin 에\n" +
+                                    "이름 · 전화해시 · 비밀번호해시(SHA-256)를 등록해야 로그인됩니다.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "ADT캡스 남원지사 안전관리 · 호남BP안전체크",
+                color = Color.White.copy(alpha = 0.75f),
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showBootstrap) {
+        BootstrapDialog(
+            repo = repo,
+            initialName = name,
+            initialPhone = phone,
+            onDismiss = { showBootstrap = false },
+            onDone = { session ->
+                showBootstrap = false
+                onLoggedIn(session)
+            },
+        )
+    }
+}
+
+@Composable
+private fun FormField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false,
+    supportingText: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = if (placeholder.isNotEmpty()) ({ Text(placeholder) }) else null,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        isError = supportingText != null,
+        supportingText = if (supportingText != null) ({ Text(supportingText) }) else null,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun BootstrapDialog(
+    repo: SafetyRepository,
+    initialName: String,
+    initialPhone: String,
+    onDismiss: () -> Unit,
+    onDone: (Session) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(initialName) }
+    var phone by remember { mutableStateOf(initialPhone) }
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("최초 본부 관리자 등록") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "본부 관리자는 최대 3명까지 등록됩니다. 지금 등록하는 분이 1번째 본부 관리자(최종관리자)가 됩니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("이름") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = phone, onValueChange = { phone = it },
+                    label = { Text("핸드폰 번호") }, placeholder = { Text("010-1234-5678") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = pin, onValueChange = { pin = it.filter { ch -> ch.isDigit() }.take(4) },
+                    label = { Text("PIN 4자리 (필수)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                MessageBanner(error)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        when (val r = repo.bootstrapFirstHq(name, phone, pin)) {
+                            is LoginOutcome.Success -> onDone(r.session)
+                            is LoginOutcome.Failure -> error = r.message
+                        }
+                        busy = false
+                    }
+                },
+            ) { Text("등록하고 시작") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
+}
