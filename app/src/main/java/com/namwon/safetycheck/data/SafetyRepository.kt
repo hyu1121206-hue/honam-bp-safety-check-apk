@@ -709,7 +709,7 @@ class SafetyRepository {
         phoneInput: String,
         pin: String?,
         active: Boolean,
-    ): Result<Unit> = runCatching {
+    ): Result<Vehicle> = runCatching {
         val callsign = callsignInput.trim()
         val area = areaInput.trim()
         val driverName = driverNameInput.trim().ifEmpty { null }
@@ -750,6 +750,8 @@ class SafetyRepository {
             data["fcmToken"] = null
         }
         ref.set(data, SetOptions.merge()).await()
+        val saved = ref.get().await()
+        Vehicle.fromDoc(saved) ?: error("저장한 차량 정보를 불러오지 못했습니다.")
     }
 
     private fun pinChangedRequested(pin: String?): Boolean = pin != null

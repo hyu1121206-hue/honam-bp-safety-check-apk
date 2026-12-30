@@ -134,6 +134,7 @@ fun ChecklistTemplateEditor(repo: SafetyRepository) {
 
     if (showNew) {
         TemplateEditDialog(
+            repo = repo,
             item = null,
             defaultOrder = (items.maxOfOrNull { it.order } ?: 0) + 1,
             onDismiss = { showNew = false },
@@ -147,6 +148,7 @@ fun ChecklistTemplateEditor(repo: SafetyRepository) {
     }
     editing?.let { item ->
         TemplateEditDialog(
+            repo = repo,
             item = item,
             defaultOrder = item.order,
             onDismiss = { editing = null },
@@ -162,6 +164,7 @@ fun ChecklistTemplateEditor(repo: SafetyRepository) {
 
 @Composable
 private fun TemplateEditDialog(
+    repo: SafetyRepository,
     item: ChecklistItem?,
     defaultOrder: Int,
     onDismiss: () -> Unit,

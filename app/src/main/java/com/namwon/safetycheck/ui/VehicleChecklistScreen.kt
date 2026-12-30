@@ -111,6 +111,9 @@ fun VehicleChecklistScreen(
     var weather by remember { mutableStateOf("") }
     var photoBase64 by remember { mutableStateOf<String?>(null) }
     var confirmInput by remember { mutableStateOf("") }
+    val confirmNormalized = confirmInput.filter { !it.isWhitespace() }
+    val confirmOk = confirmNormalized == CONFIRM_TEXT
+    val confirmWrong = confirmNormalized.isNotEmpty() && !confirmOk
     // BP근무자 이름: 매일 달라지므로 항상 빈칸으로 시작해 그날 직접 입력 (자동 채움 안 함)
     var workerName by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf(false) }
@@ -533,9 +536,6 @@ fun VehicleChecklistScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(4.dp))
-                    val confirmNormalized = confirmInput.filter { !it.isWhitespace() }
-                    val confirmOk = confirmNormalized == CONFIRM_TEXT
-                    val confirmWrong = confirmNormalized.isNotEmpty() && !confirmOk
                     OutlinedTextField(
                         value = confirmInput,
                         onValueChange = { confirmInput = it },

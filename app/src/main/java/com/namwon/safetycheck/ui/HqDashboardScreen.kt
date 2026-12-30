@@ -720,6 +720,7 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
                         )
                         reloadKey++
                     }
+                    .onFailure { message = it.message ?: "본부 관리자 등록 실패" }
             },
         )
     }
@@ -735,6 +736,7 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
                         info = "본부 관리자 정보를 수정했습니다."
                         reloadKey++
                     }
+                    .onFailure { message = it.message ?: "본부 관리자 수정 실패" }
             },
         )
     }
@@ -772,7 +774,7 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
 private fun HqAdminDialog(
     admin: HqAdmin?,
     onDismiss: () -> Unit,
-    onSave: (name: String, phone: String, pin: String) -> Result<Unit>,
+    onSave: suspend (name: String, phone: String, pin: String) -> Result<Unit>,
 ) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(admin?.name ?: "") }
