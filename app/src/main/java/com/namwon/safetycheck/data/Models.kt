@@ -97,7 +97,12 @@ data class Session(
 
 sealed interface LoginOutcome {
     data class Success(val session: Session) : LoginOutcome
-    data class Failure(val message: String, val pinRequired: Boolean = false) : LoginOutcome
+    /** credentialFailure=false 인 실패(입력값 누락 등)는 연속 실패 자동 잠금 횟수에 넣지 않습니다. */
+    data class Failure(
+        val message: String,
+        val pinRequired: Boolean = false,
+        val credentialFailure: Boolean = true,
+    ) : LoginOutcome
 }
 
 data class HqAdmin(
@@ -532,3 +537,151 @@ val BUILT_IN_SAFETY_TEMPLATES: List<SafetyTemplate> = listOf(
         order = 5,
     ),
 )
+
+/**
+ * 앱 배포·업데이트 정보 (Firestore system_config/app_release).
+ *
+ * 마스터가 새 APK 를 올리고 이 문서의 버전 숫자·링크만 바꾸면,
+ * 모든 폰이 앱을 열 때/켜 둔 동안 실시간으로 "새 버전" 안내를 받습니다.
+ */
+data class AppReleaseInfo(
+    val latestVersionCode: Int = 0,
+    val latestVersionName: String = "",
+    /** 이 버전 코드 미만의 앱은 닫을 수 없는 필수 업데이트 상태가 됩니다. */
+    val minRequiredVersionCode: Int = 1,
+    /** https:// 로 시작하는 APK 다운로드 주소만 허용 */
+    val apkDownloadUrl: String = "",
+    /** APK 파일의 SHA-256 (64자리 16진수, 비어 있으면 미표시) */
+    val sha256: String = "",
+    val forceUpdate: Boolean = false,
+    val releaseNotes: String = "",
+    val updatedAt: Long? = null,
+) {
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): AppReleaseInfo? {
+            if (!doc.exists()) return null
+            val code = (doc.getLong("latestVersionCode") ?: 0L).toInt()
+            if (code <= 0) return null
+            return AppReleaseInfo(
+                latestVersionCode = code,
+                latestVersionName = doc.getString("latestVersionName") ?: "",
+                minRequiredVersionCode = (doc.getLong("minRequiredVersionCode") ?: 1L).toInt(),
+                apkDownloadUrl = doc.getString("apkDownloadUrl") ?: "",
+                sha256 = doc.getString("sha256") ?: "",
+                forceUpdate = doc.getBoolean("forceUpdate") ?: false,
+                releaseNotes = doc.getString("releaseNotes") ?: "",
+                updatedAt = doc.getLong("updatedAt"),
+            )
+        }
+    }
+}
+
+/**
+ * 보안 자동 차단 기록 (Firestore security_blocks/{uid}).
+ * - 로그인 연속 5회 실패 시 해당 기기의 익명 UID 문서가 active=true 로 생성됩니다.
+ * - active == true 이고 (permanent 이거나 lockedUntil 이 지나지 않았을 때) 서버 규칙이 모든 업무 데이터 접근을 차단합니다.
+ */
+data class SecurityBlock(
+    val uid: String,
+    val blockedAt: Long = 0L,
+    val reason: String = "",
+    val lockedUntil: Long? = null,
+    val permanent: Boolean = false,
+    val active: Boolean = true,
+    /** master | hq | branch_manager | vehicle | unknown */
+    val targetRole: String = "unknown",
+    val branchId: String = "",
+    val unlockedAt: Long? = null,
+    val unlockedByRole: String? = null,
+) {
+    /** 지금 이 순간 실제로 차단 중인지 (해제되지 않았고, 영구 또는 잠금 시간 남음) */
+    val isCurrentlyBlocking: Boolean
+        get() = active && (permanent || (lockedUntil != null && lockedUntil > System.currentTimeMillis()))
+
+    /** 기간 만료로 자동 풀린 상태 (master 해제 불필요) */
+    val isExpired: Boolean
+        get() = active && !permanent && lockedUntil != null && lockedUntil <= System.currentTimeMillis()
+
+    val roleLabel: String
+        get() = when (targetRole) {
+            "master" -> "마스터"
+            "hq" -> "본부 관리자"
+            "branch_manager" -> "지사팀장"
+            "vehicle" -> "차량"
+            else -> "미상(무단 의심)"
+        }
+
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): SecurityBlock? {
+            if (!doc.exists()) return null
+            return SecurityBlock(
+                uid = doc.id,
+                blockedAt = doc.getLong("blockedAt") ?: 0L,
+                reason = doc.getString("reason") ?: "",
+                lockedUntil = doc.getTimestamp("lockedUntil")?.toDate()?.time,
+                permanent = doc.getBoolean("permanent") ?: false,
+                active = doc.getBoolean("active") ?: false,
+                targetRole = doc.getString("targetRole") ?: "unknown",
+                branchId = doc.getString("branchId") ?: "",
+                unlockedAt = doc.getLong("unlockedAt"),
+                unlockedByRole = doc.getString("unlockedByRole"),
+            )
+        }
+    }
+}
+
+/** 보안 감사 로그 (Firestore security_audit_logs/{logId}) — 마스터만 조회·삭제 */
+data class SecurityAuditLog(
+    val id: String,
+    val createdAt: Long,
+    val uid: String,
+    val eventType: String,
+    val targetRole: String,
+    val detail: String,
+    val masterRead: Boolean = false,
+) {
+    val eventLabel: String
+        get() = when (eventType) {
+            "login_failed" -> "로그인 실패"
+            "auto_lock" -> "자동 잠금"
+            "blocked_attempt" -> "차단 상태 접근 시도"
+            "unauthorized_access" -> "비인가 접근 의심"
+            "maintenance_blocked" -> "점검 모드 차단"
+            "unlocked_by_admin" -> "관리자 잠금 해제"
+            else -> eventType
+        }
+
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): SecurityAuditLog? {
+            if (!doc.exists()) return null
+            return SecurityAuditLog(
+                id = doc.id,
+                createdAt = doc.getLong("createdAt") ?: 0L,
+                uid = doc.getString("uid") ?: "",
+                eventType = doc.getString("eventType") ?: "",
+                targetRole = doc.getString("targetRole") ?: "",
+                detail = doc.getString("detail") ?: "",
+                masterRead = doc.getBoolean("masterRead") ?: false,
+            )
+        }
+    }
+}
+
+/** 마스터 전용 잠금 모드·알림 읽음 기준 (Firestore system_config/security_policy) */
+data class SecurityPolicy(
+    val maintenanceMode: Boolean = false,
+    val lastReadAt: Long = 0L,
+    val updatedAt: Long? = null,
+) {
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): SecurityPolicy? {
+            if (!doc.exists()) return null
+            return SecurityPolicy(
+                maintenanceMode = doc.getBoolean("maintenanceMode") ?: false,
+                lastReadAt = doc.getLong("lastReadAt") ?: 0L,
+                updatedAt = doc.getLong("updatedAt"),
+            )
+        }
+    }
+}
+

@@ -13,8 +13,8 @@ android {
         applicationId = "com.namwon.safetycheck"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -34,8 +34,10 @@ android {
 
     buildTypes {
         release {
-            // 모델 클래스(DocumentSnapshot 매핑) 보호를 위해 minify 는 끄고 배포합니다.
-            isMinifyEnabled = false
+            // 보안 강화: 릴리스 APK 는 R8 코드 축소·난독화를 적용합니다.
+            // (앱 모델·Firebase·Compose 관련 keep 규칙은 proguard-rules.pro 에 정리)
+            isMinifyEnabled = true
+            isShrinkResources = false
             // 릴리스 키가 없으면(무료 간편 배포) 디버그 키로 서명해 설치 가능한 APK 를 만듭니다.
             signingConfig = if (file("release.keystore").exists()) {
                 signingConfigs.getByName("release")
@@ -57,6 +59,8 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.VERSION_CODE / VERSION_NAME (인앱 업데이트 비교에 사용)
+        buildConfig = true
     }
 
     packaging {
@@ -69,6 +73,8 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
+    // registerForActivityResult(ActivityResultContracts) 사용 시 Fragment 1.3.0 이상 필요 (릴리스 lint 오류 해결)
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

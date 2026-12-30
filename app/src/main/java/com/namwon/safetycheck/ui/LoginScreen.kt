@@ -45,7 +45,12 @@ import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.ui.theme.BrandLightBlue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** 연속 로그인 실패 허용 횟수와 쿨다운(초) — 클라이언트 측 기본 방어 */
+private const val MAX_LOGIN_FAILS = 3
+private const val LOGIN_COOLDOWN_SECONDS = 30
 
 private enum class LoginTab(val label: String) {
     ADMIN("관리자 로그인"),
@@ -98,6 +103,30 @@ fun LoginScreen(
     var busy by remember { mutableStateOf(false) }
     var hqInitialized by remember { mutableStateOf<Boolean?>(null) }
     var showBootstrap by remember { mutableStateOf(false) }
+    var maintenanceOn by remember { mutableStateOf(false) }
+
+    // 마스터 전용 잠금 모드(점검 중) 안내 — 마스터만 로그인 가능
+    LaunchedEffect(Unit) {
+        runCatching { repo.ensureSignedIn() }
+        runCatching { repo.observeSecurityPolicy().collect { maintenanceOn = it?.maintenanceMode == true } }
+    }
+
+    // 연속 로그인 실패 쿨다운 (3회 연속 실패 → 30초 동안 버튼 잠금)
+    var failStreak by remember { mutableStateOf(0) }
+    var cooldownLeft by remember { mutableStateOf(0) }
+    LaunchedEffect(cooldownLeft) {
+        if (cooldownLeft > 0) {
+            delay(1000)
+            cooldownLeft -= 1
+        }
+    }
+    fun noteLoginFailure() {
+        failStreak += 1
+        if (failStreak >= MAX_LOGIN_FAILS) {
+            failStreak = 0
+            cooldownLeft = LOGIN_COOLDOWN_SECONDS
+        }
+    }
 
     LaunchedEffect(Unit) {
         hqInitialized = runCatching {
@@ -125,16 +154,17 @@ fun LoginScreen(
     }
 
     fun submitAdmin() {
-        if (busy) return
+        if (busy || cooldownLeft > 0) return
         busy = true
         message = null
         pinRequired = false
         scope.launch {
             when (val r = repo.loginAdmin(name, phone, pin, adminTeam)) {
-                is LoginOutcome.Success -> onLoggedIn(r.session)
+                is LoginOutcome.Success -> { failStreak = 0; onLoggedIn(r.session) }
                 is LoginOutcome.Failure -> {
                     message = r.message
                     pinRequired = r.pinRequired
+                    noteLoginFailure()
                 }
             }
             busy = false
@@ -142,16 +172,17 @@ fun LoginScreen(
     }
 
     fun submitVehicle() {
-        if (busy) return
+        if (busy || cooldownLeft > 0) return
         busy = true
         message = null
         pinRequired = false
         scope.launch {
             when (val r = repo.joinVehicle(callSign, vehiclePhone, vehiclePin, vehicleTeam)) {
-                is LoginOutcome.Success -> onLoggedIn(r.session)
+                is LoginOutcome.Success -> { failStreak = 0; onLoggedIn(r.session) }
                 is LoginOutcome.Failure -> {
                     message = r.message
                     pinRequired = r.pinRequired
+                    noteLoginFailure()
                 }
             }
             busy = false
@@ -159,14 +190,18 @@ fun LoginScreen(
     }
 
     fun submitMaster() {
-        if (busy) return
+        if (busy || cooldownLeft > 0) return
         busy = true
         message = null
         pinRequired = false
         scope.launch {
             when (val r = repo.loginMaster(masterName, masterPhone, masterPassword)) {
-                is LoginOutcome.Success -> onLoggedIn(r.session)
-                is LoginOutcome.Failure -> message = r.message
+                is LoginOutcome.Success -> { failStreak = 0; onLoggedIn(r.session) }
+                is LoginOutcome.Failure -> {
+                    // 계정 존재 여부를 드러내지 않는 일반 메시지 유지
+                    message = r.message
+                    noteLoginFailure()
+                }
             }
             busy = false
         }
@@ -223,6 +258,7 @@ fun LoginScreen(
                                     tab = t
                                     message = null
                                     pinRequired = false
+                                    failStreak = 0
                                 },
                                 text = { Text(t.label, fontWeight = FontWeight.SemiBold, maxLines = 1) },
                             )
@@ -233,7 +269,14 @@ fun LoginScreen(
                         MessageBanner(banner, isError = false)
                         Spacer(Modifier.height(6.dp))
                     }
+                    if (maintenanceOn) {
+                        MessageBanner("현재 마스터 관리자 점검 중이라 접근이 제한됩니다.\n마스터만 로그인할 수 있습니다.")
+                        Spacer(Modifier.height(6.dp))
+                    }
                     MessageBanner(message)
+                    if (cooldownLeft > 0) {
+                        MessageBanner("로그인 시도가 많아 ${cooldownLeft}초 후 다시 시도할 수 있습니다.")
+                    }
                     if (message != null) Spacer(Modifier.height(8.dp))
 
                     when (tab) {
@@ -272,9 +315,9 @@ fun LoginScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = { submitAdmin() },
-                                enabled = !busy,
+                                enabled = !busy && cooldownLeft == 0,
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                            ) { Text(if (busy) "확인 중…" else "관리자 로그인", fontWeight = FontWeight.Bold) }
+                            ) { Text(if (busy) "확인 중…" else if (cooldownLeft > 0) "잠시 후 다시 시도 (${cooldownLeft}초)" else "관리자 로그인", fontWeight = FontWeight.Bold) }
 
                             Spacer(Modifier.height(10.dp))
                             Text(
@@ -343,9 +386,9 @@ fun LoginScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = { submitVehicle() },
-                                enabled = !busy,
+                                enabled = !busy && cooldownLeft == 0,
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                            ) { Text(if (busy) "확인 중…" else "가입 / 입장", fontWeight = FontWeight.Bold) }
+                            ) { Text(if (busy) "확인 중…" else if (cooldownLeft > 0) "잠시 후 다시 시도 (${cooldownLeft}초)" else "가입 / 입장", fontWeight = FontWeight.Bold) }
 
                             Spacer(Modifier.height(10.dp))
                             Text(
@@ -384,9 +427,9 @@ fun LoginScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = { submitMaster() },
-                                enabled = !busy,
+                                enabled = !busy && cooldownLeft == 0,
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
-                            ) { Text(if (busy) "확인 중…" else "마스터 로그인", fontWeight = FontWeight.Bold) }
+                            ) { Text(if (busy) "확인 중…" else if (cooldownLeft > 0) "잠시 후 다시 시도 (${cooldownLeft}초)" else "마스터 로그인", fontWeight = FontWeight.Bold) }
 
                             Spacer(Modifier.height(10.dp))
                             Text(

@@ -1,10 +1,13 @@
 package com.namwon.safetycheck.data
 
+import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.Timestamp
+import java.util.Date
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -31,7 +34,11 @@ val DEFAULT_CHECKLIST: List<String> = listOf(
  *    일치할 때만 가입(registered=true, registeredAt, fcmToken 저장) → 자동으로 해당 지사에 연결.
  *    일치하지 않으면 즉시 차단합니다.
  */
-class SafetyRepository {
+private const val MAX_LOGIN_FAILS_BEFORE_BLOCK = 5
+private const val AUTO_LOCK_MINUTES = 15L
+private const val SECURITY_PREFS = "safety_security_prefs"
+
+class SafetyRepository(private val appContext: Context? = null) {
 
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance()
@@ -41,6 +48,10 @@ class SafetyRepository {
     private fun bindingRef(uid: String) = col("bindings").document(uid)
     private fun scheduleId(branchId: String, date: String) = "${branchId}_$date"
     private fun submissionId(branchId: String, date: String, vehicleId: String) = "${branchId}_${date}_$vehicleId"
+
+    // 마지막 로그인 시도에서 추정된 대상 역할·지사 (자동 차단 기록용, 개인정보 없음)
+    private var lastAttemptRole: String = "unknown"
+    private var lastAttemptBranchId: String = ""
 
     // ======================= 인증 / 세션 =======================
 
@@ -118,19 +129,42 @@ class SafetyRepository {
 
     // ----------------------- ① 관리자 로그인 (본부 / 지사팀장) -----------------------
 
+    /**
+     * 관리자(본부/지사팀장) 로그인 공개 래퍼.
+     * - 로컬·원격 자동 잠금 확인 → 내부 로그인 → 실패 시 연속 실패 누적(5회에 15분 자동 잠금)
+     */
     suspend fun loginAdmin(
         nameInput: String,
         phoneInput: String,
         pinInput: String,
         teamInput: String = "",
     ): LoginOutcome {
+        checkLocalBlock("admin")?.let { return LoginOutcome.Failure(it) }
+        val outcome = loginAdminInternal(nameInput, phoneInput, pinInput, teamInput)
+        when (outcome) {
+            is LoginOutcome.Success -> clearLocalFailures("admin")
+            is LoginOutcome.Failure -> if (outcome.credentialFailure) {
+                recordLoginFailure("admin", lastAttemptRole, lastAttemptBranchId)
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun loginAdminInternal(
+        nameInput: String,
+        phoneInput: String,
+        pinInput: String,
+        teamInput: String = "",
+    ): LoginOutcome {
+        lastAttemptRole = "hq"
+        lastAttemptBranchId = ""
         val name = nameInput.trim()
         val phone = PhoneUtils.normalize(phoneInput)
         val pin = pinInput.trim()
-        if (name.isEmpty()) return LoginOutcome.Failure("이름(또는 소팀장 명칭)을 입력하세요.")
-        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)")
+        if (name.isEmpty()) return LoginOutcome.Failure("이름(또는 소팀장 명칭)을 입력하세요.", credentialFailure = false)
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)", credentialFailure = false)
         if (pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) {
-            return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 계정은 비워두세요)")
+            return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 계정은 비워두세요)", credentialFailure = false)
         }
         val uid = try {
             ensureSignedIn()
@@ -168,7 +202,7 @@ class SafetyRepository {
             if (titled.isNotEmpty()) {
                 // 소팀명은 가입하는 사람이 직접 입력한 값과 등록된 소팀명(displayTeamName)을 정규화 비교
                 if (teamInput.isBlank()) {
-                    return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)")
+                    return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)", credentialFailure = false)
                 }
                 val normalizedTeam = toTeamName(teamInput)
                 val sameTeam = titled.filter { it.displayTeamName == normalizedTeam }
@@ -179,6 +213,8 @@ class SafetyRepository {
                 val branch = sameTeam.firstOrNull { it.managerPhone == phone }
                     ?: sameTeam.firstOrNull { it.approvalStatus == "PENDING" || it.approvalStatus == "REJECTED" }
                     ?: return LoginOutcome.Failure("소팀장으로 등록된 핸드폰 번호와 다릅니다.\n번호를 확인하거나 마스터에게 문의하세요.")
+                lastAttemptRole = "branch_manager"
+                lastAttemptBranchId = branch.id
                 if (branch.approvalStatus == "REJECTED") {
                     return LoginOutcome.Failure("지사팀장 권한 신청이 거절되었습니다.\n핸드폰 번호를 확인하거나 마스터·본부에 문의하세요.")
                 }
@@ -227,13 +263,32 @@ class SafetyRepository {
         pinInput: String,
         teamInput: String = "",
     ): LoginOutcome {
+        checkLocalBlock("vehicle")?.let { return LoginOutcome.Failure(it) }
+        val outcome = joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInput)
+        when (outcome) {
+            is LoginOutcome.Success -> clearLocalFailures("vehicle")
+            is LoginOutcome.Failure -> if (outcome.credentialFailure) {
+                recordLoginFailure("vehicle", lastAttemptRole, lastAttemptBranchId)
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun joinVehicleInternal(
+        callSignInput: String,
+        phoneInput: String,
+        pinInput: String,
+        teamInput: String = "",
+    ): LoginOutcome {
+        lastAttemptRole = "vehicle"
+        lastAttemptBranchId = ""
         val callsign = callSignInput.trim()
         val phone = PhoneUtils.normalize(phoneInput)
         val pin = pinInput.trim()
-        if (callsign.isEmpty()) return LoginOutcome.Failure("호출부호를 입력하세요. (예: 592호)")
-        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)")
+        if (callsign.isEmpty()) return LoginOutcome.Failure("호출부호를 입력하세요. (예: 592호)", credentialFailure = false)
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)", credentialFailure = false)
         if (pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) {
-            return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 차량은 비워두세요)")
+            return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 차량은 비워두세요)", credentialFailure = false)
         }
         val uid = try {
             ensureSignedIn()
@@ -251,8 +306,9 @@ class SafetyRepository {
                     "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n팀장님께 확인해 주세요.",
                 )
             }
+            lastAttemptBranchId = matched.branchId
             // 1-2) 소팀명 대조 (가입자가 직접 입력한 소팀명을 displayTeamName 기준으로 정규화 비교)
-            if (teamInput.isBlank()) return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)")
+            if (teamInput.isBlank()) return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)", credentialFailure = false)
             val branchObj = Branch.fromDoc(col("branches").document(matched.branchId).get().await())
             val expectedTeam = branchObj?.displayTeamName ?: toTeamName(branchObj?.name ?: "")
             if (toTeamName(teamInput) != expectedTeam) {
@@ -297,12 +353,26 @@ class SafetyRepository {
      * (config 문서는 클라이언트가 읽지 않습니다)
      */
     suspend fun loginMaster(nameInput: String, phoneInput: String, passwordInput: String): LoginOutcome {
+        checkLocalBlock("master")?.let { return LoginOutcome.Failure(it) }
+        val outcome = loginMasterInternal(nameInput, phoneInput, passwordInput)
+        when (outcome) {
+            is LoginOutcome.Success -> clearLocalFailures("master")
+            is LoginOutcome.Failure -> if (outcome.credentialFailure) {
+                recordLoginFailure("master", lastAttemptRole, lastAttemptBranchId)
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun loginMasterInternal(nameInput: String, phoneInput: String, passwordInput: String): LoginOutcome {
+        lastAttemptRole = "master"
+        lastAttemptBranchId = ""
         val name = nameInput.trim()
         val phone = PhoneUtils.normalize(phoneInput)
         val password = passwordInput.trim()
-        if (name.isEmpty()) return LoginOutcome.Failure("마스터 이름을 입력하세요.")
-        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요.")
-        if (password.isEmpty()) return LoginOutcome.Failure("비밀번호를 입력하세요.")
+        if (name.isEmpty()) return LoginOutcome.Failure("마스터 이름을 입력하세요.", credentialFailure = false)
+        if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요.", credentialFailure = false)
+        if (password.isEmpty()) return LoginOutcome.Failure("비밀번호를 입력하세요.", credentialFailure = false)
         val uid = try {
             ensureSignedIn()
         } catch (e: Exception) {
@@ -324,10 +394,8 @@ class SafetyRepository {
             ).await()
             LoginOutcome.Success(Session(uid, Role.MASTER, name, phone))
         } catch (e: Exception) {
-            LoginOutcome.Failure(
-                "마스터 정보가 일치하지 않거나 아직 등록되지 않았습니다.\n" +
-                    "Firebase 콘솔의 system_config/master_admin 설정(이름·전화해시·비밀번호해시)을 확인하세요."
-            )
+            // 계정·설정 존재 여부를 드러내지 않는 일반 메시지
+            LoginOutcome.Failure("이름, 핸드폰 번호 또는 비밀번호가 일치하지 않습니다. 다시 확인해 주세요.")
         }
     }
 
@@ -1083,4 +1151,288 @@ class SafetyRepository {
     suspend fun listPushLogs(limit: Int = 30): List<PushLog> =
         col("push_logs").orderBy("sentAtMs", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
             .documents.mapNotNull { PushLog.fromDoc(it) }
+
+    // ======================= 앱 업데이트 / 배포 정보 (system_config/app_release) =======================
+
+    private fun appReleaseRef() = col("system_config").document("app_release")
+
+    suspend fun getAppRelease(): AppReleaseInfo? =
+        AppReleaseInfo.fromDoc(appReleaseRef().get().await())
+
+    /** 앱 업데이트 정보 실시간 구독 (마스터가 배포 정보를 바꾸면 열려 있는 모든 폰에 즉시 반영) */
+    fun observeLatestRelease(): Flow<AppReleaseInfo?> = callbackFlow {
+        val registration = appReleaseRef().addSnapshotListener { snap, _ ->
+            trySend(snap?.let { AppReleaseInfo.fromDoc(it) })
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * 마스터가 새 버전 배포 정보를 저장 (system_config/app_release).
+     * 규칙상 수정은 isActiveMaster() 만 허용하며, 아래 형식을 저장 전에 한 번 더 검사합니다.
+     */
+    suspend fun saveAppRelease(
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minRequiredVersionCode: Int,
+        apkDownloadUrl: String,
+        sha256Hex: String,
+        forceUpdate: Boolean,
+        releaseNotes: String,
+    ): Result<Unit> = runCatching {
+        if (latestVersionCode < 1) error("새 버전 번호(versionCode)는 1 이상이어야 합니다.")
+        if (latestVersionCode > 1_000_000) error("versionCode 가 너무 큽니다.")
+        val versionName = latestVersionName.trim()
+        if (versionName.isEmpty()) error("새 버전 이름을 입력하세요. (예: 1.0.1)")
+        if (versionName.length > 30) error("버전 이름이 너무 깁니다.")
+        if (minRequiredVersionCode < 1) error("최소 요구 버전은 1 이상이어야 합니다.")
+        if (minRequiredVersionCode > latestVersionCode) error("최소 요구 버전은 새 버전 번호보다 클 수 없습니다.")
+        val url = apkDownloadUrl.trim()
+        if (!url.startsWith("https://") || url.length < 12) error("다운로드 링크는 https:// 로 시작해야 합니다.")
+        if (url.length > 500) error("다운로드 링크가 너무 깁니다.")
+        val sha = sha256Hex.trim().lowercase()
+        if (sha.isNotEmpty() && !sha.matches(Regex("^[0-9a-f]{64}$"))) {
+            error("SHA-256 은 64자리 16진수 값이어야 합니다. (모르면 비워두세요)")
+        }
+        val notes = releaseNotes.trim()
+        if (notes.length > 1000) error("변경 사항은 1000자 이내로 적어주세요.")
+        appReleaseRef().set(
+            hashMapOf(
+                "latestVersionCode" to latestVersionCode,
+                "latestVersionName" to versionName,
+                "minRequiredVersionCode" to minRequiredVersionCode,
+                "apkDownloadUrl" to url,
+                "sha256" to sha,
+                "forceUpdate" to forceUpdate,
+                "releaseNotes" to notes,
+                "updatedAt" to System.currentTimeMillis(),
+            )
+        ).await()
+    }
+
+    // ======================= 보안: 연속 실패 자동 차단 / 점검 모드 / 감사 로그 =======================
+
+    private fun securityPrefs() = appContext?.getSharedPreferences(SECURITY_PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * 로컬(SharedPreferences) 잠금 상태 확인.
+     * - 잠겨 있으면 남은 시간 안내 문구를, 아니면 null 을 돌려줍니다.
+     * - 원격(security_blocks)에서 관리자가 해제(active=false)했거나 기간이 지났으면 로컬 잠금도 풀립니다.
+     */
+    private suspend fun checkLocalBlock(kind: String): String? {
+        val p = securityPrefs() ?: return null
+        val perm = p.getBoolean("block_perm_$kind", false)
+        val until = p.getLong("block_until_$kind", 0L)
+        val now = System.currentTimeMillis()
+        if (!perm && until <= now) return null
+        // 관리자가 원격에서 해제했는지 확인
+        val uid = auth.currentUser?.uid
+        if (uid != null) {
+            val doc = runCatching { col("security_blocks").document(uid).get().await() }.getOrNull()
+            val remote = doc?.let { SecurityBlock.fromDoc(it) }
+            if (remote != null && !remote.isCurrentlyBlocking) {
+                p.edit().remove("block_until_$kind").remove("block_perm_$kind")
+                    .putInt("block_count_$kind", 0).apply()
+                return null
+            }
+        }
+        if (perm) {
+            return "보안 정책으로 이 기기의 로그인이 차단되었습니다.\n마스터 또는 관리자에게 잠금 해제를 요청하세요."
+        }
+        val leftSec = ((until - now) / 1000 + 1).coerceAtLeast(1)
+        val m = leftSec / 60
+        val sec = leftSec % 60
+        return "연속 ${MAX_LOGIN_FAILS_BEFORE_BLOCK}회 로그인 실패로 자동 잠금되었습니다.\n${m}분 ${sec}초 후에 다시 시도할 수 있습니다."
+    }
+
+    private fun clearLocalFailures(kind: String) {
+        securityPrefs()?.edit()?.putInt("fail_$kind", 0)?.apply()
+    }
+
+    /** 연속 실패 누적 → 5회째에 15분 자동 잠금(반복되면 영구 잠금 플래그), 감사 로그·차단 문서 기록 */
+    private suspend fun recordLoginFailure(kind: String, targetRole: String, branchId: String) {
+        val uid = auth.currentUser?.uid ?: ""
+        val p = securityPrefs()
+        var count = 1
+        var blockedNow = false
+        var permanent = false
+        var until = 0L
+        if (p != null) {
+            count = p.getInt("fail_$kind", 0) + 1
+            if (count >= MAX_LOGIN_FAILS_BEFORE_BLOCK) {
+                val prevBlocks = p.getInt("block_count_$kind", 0)
+                permanent = prevBlocks >= 2
+                until = System.currentTimeMillis() + AUTO_LOCK_MINUTES * 60_000L
+                p.edit().putInt("fail_$kind", 0)
+                    .putInt("block_count_$kind", prevBlocks + 1)
+                    .putLong("block_until_$kind", until)
+                    .putBoolean("block_perm_$kind", permanent)
+                    .apply()
+                blockedNow = true
+            } else {
+                p.edit().putInt("fail_$kind", count).apply()
+            }
+        }
+        val roleForLog = targetRole.ifEmpty { "unknown" }
+        runCatching {
+            writeAuditLog(
+                eventType = if (blockedNow) "auto_lock" else "login_failed",
+                targetRole = roleForLog,
+                detail = if (blockedNow) {
+                    if (permanent) "반복 차단으로 영구 잠금 ($kind)"
+                    else "연속 ${MAX_LOGIN_FAILS_BEFORE_BLOCK}회 실패로 ${AUTO_LOCK_MINUTES}분 자동 잠금 ($kind)"
+                } else {
+                    "$kind 로그인 실패 ${count}회"
+                },
+            )
+        }
+        if (blockedNow) {
+            runCatching {
+                if (uid.isNotEmpty()) {
+                    col("security_blocks").document(uid).set(
+                        hashMapOf(
+                            "blockedAt" to System.currentTimeMillis(),
+                            "reason" to "연속 로그인 실패 ${MAX_LOGIN_FAILS_BEFORE_BLOCK}회 ($kind)",
+                            "lockedUntil" to Timestamp(Date(until)),
+                            "permanent" to permanent,
+                            "active" to true,
+                            "targetRole" to roleForLog,
+                            "branchId" to branchId,
+                        )
+                    ).await()
+                }
+            }
+        }
+    }
+
+    /** 보안 감사 로그 1건 추가 (비밀번호·전화번호 원문 절대 금지 — 역할·사유만) */
+    private suspend fun writeAuditLog(eventType: String, targetRole: String, detail: String) {
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            col("security_audit_logs").document().set(
+                hashMapOf(
+                    "createdAt" to System.currentTimeMillis(),
+                    "uid" to uid,
+                    "eventType" to eventType.take(40),
+                    "targetRole" to targetRole.ifEmpty { "unknown" }.take(30),
+                    "detail" to detail.take(300),
+                    "masterRead" to false,
+                )
+            ).await()
+        }
+    }
+
+    /** 점검 모드 차단 / 차단 상태 접근 시도 기록 (화면에서 호출) */
+    suspend fun logSecurityEvent(eventType: String, targetRole: String, detail: String) {
+        writeAuditLog(eventType, targetRole, detail)
+    }
+
+    // -------- system_config/security_policy --------
+
+    private fun securityPolicyRef() = col("system_config").document("security_policy")
+
+    suspend fun getSecurityPolicy(): SecurityPolicy? =
+        SecurityPolicy.fromDoc(securityPolicyRef().get().await())
+
+    /** 마스터 전용 잠금 모드·마지막 읽음 시각 실시간 구독 */
+    fun observeSecurityPolicy(): Flow<SecurityPolicy?> = callbackFlow {
+        val registration = securityPolicyRef().addSnapshotListener { snap, _ ->
+            trySend(snap?.let { SecurityPolicy.fromDoc(it) })
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /** 마스터 전용 잠금 모드 켜기/끄기 (system_config/security_policy) */
+    suspend fun setMaintenanceMode(enabled: Boolean): Result<Unit> = runCatching {
+        val prev = runCatching { getSecurityPolicy() }.getOrNull()
+        securityPolicyRef().set(
+            hashMapOf(
+                "maintenanceMode" to enabled,
+                "lastReadAt" to (prev?.lastReadAt ?: 0L),
+                "updatedAt" to System.currentTimeMillis(),
+            )
+        ).await()
+        runCatching {
+            writeAuditLog(
+                eventType = "maintenance_mode",
+                targetRole = "master",
+                detail = if (enabled) "마스터 전용 잠금 모드 켬" else "마스터 전용 잠금 모드 끔",
+            )
+        }
+    }
+
+    /** 마스터가 보안 알림을 모두 확인 처리 (lastReadAt = 지금) */
+    suspend fun markSecurityLogsRead(): Result<Unit> = runCatching {
+        val prev = runCatching { getSecurityPolicy() }.getOrNull()
+        securityPolicyRef().set(
+            hashMapOf(
+                "maintenanceMode" to (prev?.maintenanceMode ?: false),
+                "lastReadAt" to System.currentTimeMillis(),
+                "updatedAt" to System.currentTimeMillis(),
+            )
+        ).await()
+    }
+
+    // -------- security_audit_logs (마스터 전용 조회) --------
+
+    suspend fun listSecurityAuditLogs(limit: Int = 50): List<SecurityAuditLog> =
+        col("security_audit_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
+            .documents.mapNotNull { SecurityAuditLog.fromDoc(it) }
+
+    /** 마스터 화면 실시간 보안 알림 구독 (최신 20건) */
+    fun observeSecurityAuditLogs(limit: Int = 20): Flow<List<SecurityAuditLog>> = callbackFlow {
+        val registration = col("security_audit_logs")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(limit.toLong())
+            .addSnapshotListener { snap, _ ->
+                trySend(snap?.documents?.mapNotNull { SecurityAuditLog.fromDoc(it) } ?: emptyList())
+            }
+        awaitClose { registration.remove() }
+    }
+
+    // -------- security_blocks (역할별 해제 권한 분리) --------
+
+    /**
+     * 차단 목록 조회.
+     * - 마스터·본부: 전체
+     * - 지사팀장: 자기 지사(branchId) 차량 차단만 (규칙의 list 조건과 같은 where 필터)
+     */
+    suspend fun listSecurityBlocks(session: Session): List<SecurityBlock> {
+        val query = when (session.role) {
+            Role.MASTER, Role.HQ -> col("security_blocks")
+            Role.BRANCH_MANAGER -> col("security_blocks").whereEqualTo("branchId", session.branchId ?: "")
+            else -> return emptyList()
+        }
+        return query.get().await().documents.mapNotNull { SecurityBlock.fromDoc(it) }
+            .sortedByDescending { it.blockedAt }
+    }
+
+    /**
+     * 자동 잠금 해제 (active=false, unlockedAt, unlockedByRole 기록).
+     * - 마스터: 모든 차단 해제 가능 (master/unknown 포함)
+     * - 본부: hq/branch_manager/vehicle 차단 해제 가능
+     * - 지사팀장: 자기 지사 vehicle 차단 해제 가능
+     */
+    suspend fun unlockSecurityBlock(block: SecurityBlock, session: Session): Result<Unit> = runCatching {
+        val allowed = when (session.role) {
+            Role.MASTER -> true
+            Role.HQ -> block.targetRole in listOf("hq", "branch_manager", "vehicle")
+            Role.BRANCH_MANAGER -> block.targetRole == "vehicle" && block.branchId.isNotEmpty() && block.branchId == session.branchId
+            else -> false
+        }
+        if (!allowed) error("이 차단은 해제할 권한이 없습니다. 마스터에게 요청하세요.")
+        col("security_blocks").document(block.uid).update(
+            mapOf<String, Any>(
+                "active" to false,
+                "unlockedAt" to System.currentTimeMillis(),
+                "unlockedByRole" to session.role.wire,
+            )
+        ).await()
+        // 해제 이력은 마스터가 볼 수 있게 감사 로그에 남깁니다(대상 UID 앞 8자만).
+        writeAuditLog(
+            eventType = "unlocked_by_admin",
+            targetRole = block.targetRole,
+            detail = "${session.role.label}(${session.name})가 자동 잠금 해제 · 대상 UID ${block.uid.take(8)}… · 사유 ${block.reason}",
+        )
+    }
 }

@@ -1,5 +1,6 @@
 package com.namwon.safetycheck.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,8 @@ import com.namwon.safetycheck.data.HqAdmin
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PushLog
 import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SecurityAuditLog
+import com.namwon.safetycheck.data.SecurityPolicy
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
@@ -87,12 +90,25 @@ fun MasterDashboardScreen(
 
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
     var hqAdmins by remember { mutableStateOf<List<HqAdmin>>(emptyList()) }
+    // 보안 알림(감사 로그·점검 모드·차단 UID) 실시간 상태
+    var securityLogs by remember { mutableStateOf<List<SecurityAuditLog>>(emptyList()) }
+    var securityPolicy by remember { mutableStateOf<SecurityPolicy?>(null) }
+    var securityBlockedCount by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         runCatching { repo.observeBranches().collect { branches = it } }
     }
     LaunchedEffect(Unit) {
         runCatching { repo.observeHqAdmins().collect { hqAdmins = it } }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeSecurityAuditLogs(20).collect { securityLogs = it } }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeSecurityPolicy().collect { securityPolicy = it } }
+    }
+    LaunchedEffect(Unit) {
+        securityBlockedCount = runCatching { repo.listSecurityBlocks(session).count { it.isCurrentlyBlocking } }.getOrDefault(0)
     }
 
     // 미리보기 모드: 선택한 역할 화면을 실제 데이터로 렌더링 (상단 오른쪽 '미리보기 종료'로 복귀)
@@ -164,7 +180,11 @@ fun MasterDashboardScreen(
         }
     }
 
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "발송 로그", "미리보기")
+    // 보안 관리 탭 인덱스 (알림 배지에서 바로 이동)
+    val securityTabIndex = 6
+    val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
+    val maintenanceOn = securityPolicy?.maintenanceMode == true
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {
@@ -183,6 +203,30 @@ fun MasterDashboardScreen(
                 }
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                // ---- 보안 알림 배지 (미확인 보안 기록 / 차단 중 UID / 잠금 모드) ----
+                if (unreadSecurityCount > 0 || securityBlockedCount > 0 || maintenanceOn) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Surface(
+                            color = if (unreadSecurityCount > 0 || securityBlockedCount > 0) PillRedBg else PillAmberBg,
+                            contentColor = if (unreadSecurityCount > 0 || securityBlockedCount > 0) PillRedFg else PillAmberFg,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { tab = securityTabIndex },
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    "🔔 보안 알림 — 미확인 ${unreadSecurityCount}건 · 차단 중 UID ${securityBlockedCount}건" +
+                                        if (maintenanceOn) " · 잠금 모드 ON" else "",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "눌러서 [보안 관리] 탭에서 기록·차단 해제·잠금 모드를 확인하세요.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // ---- 승인 대기 요청 (본부 관리자 + 지사팀장 통합) ----
                 if (pending.isNotEmpty() || actionMessage != null || actionInfo != null) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -269,6 +313,8 @@ fun MasterDashboardScreen(
                     2 -> HqAdminsTab(repo, session, canManage = true)
                     3 -> ChecklistTemplateEditor(repo)
                     4 -> PushLogsTab(repo)
+                    5 -> AppReleaseTab(repo)
+                    6 -> SecurityAdminTab(repo, session)
                     else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
                 }
             }

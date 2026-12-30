@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  호남안전ON 네트워크 보안 설정
+  - 모든 통신은 HTTPS(TLS)만 허용합니다. (평문 HTTP 차단)
+  - 시스템 CA 인증서만 신뢰합니다. (사용자 추가 CA 신뢰 안 함 → 중간자 공격 완화)
+  - Firebase Firestore / Auth / FCM 모두 HTTPS 로 동작하므로 앱 기능에는 영향이 없습니다.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

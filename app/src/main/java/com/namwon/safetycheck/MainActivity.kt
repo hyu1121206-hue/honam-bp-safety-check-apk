@@ -21,15 +21,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.google.firebase.FirebaseApp
+import com.namwon.safetycheck.data.AppReleaseInfo
 import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.service.NotificationHelper
+import com.namwon.safetycheck.ui.AppUpdateDialog
 import com.namwon.safetycheck.ui.BranchManagerScreen
 import com.namwon.safetycheck.ui.HqDashboardScreen
 import com.namwon.safetycheck.ui.LoadingBox
 import com.namwon.safetycheck.ui.LoginScreen
+import com.namwon.safetycheck.ui.MaintenanceScreen
 import com.namwon.safetycheck.ui.MasterDashboardScreen
 import com.namwon.safetycheck.ui.VehicleChecklistScreen
 import com.namwon.safetycheck.ui.theme.SafetyCheckTheme
@@ -71,11 +74,16 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SafetyCheckTheme {
-                val repo = remember { SafetyRepository() }
+                val repo = remember { SafetyRepository(applicationContext) }
                 val scope = rememberCoroutineScope()
                 var session by remember { mutableStateOf<Session?>(null) }
                 var loading by remember { mutableStateOf(true) }
                 var pendingOpenToday by remember { mutableStateOf(false) }
+                // 인앱 업데이트: system_config/app_release 실시간 구독 (로그인 전 익명 세션부터)
+                var latestRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+                var dismissedReleaseCode by remember { mutableStateOf(0) }
+                // 마스터 전용 잠금 모드(maintenanceMode) 실시간 상태
+                var maintenanceOn by remember { mutableStateOf(false) }
 
                 val checkAlert = checkAlertState.value
                 val inviteTab = inviteTabState.value
@@ -83,6 +91,21 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     session = repo.restoreSession()
                     loading = false
+                }
+
+                LaunchedEffect(Unit) {
+                    // 익명 인증이 준비되면 배포 정보(app_release)를 실시간으로 받아옵니다.
+                    val uid = runCatching { repo.ensureSignedIn() }.getOrNull()
+                    if (uid != null) {
+                        runCatching { repo.observeLatestRelease().collect { latestRelease = it } }
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    // 마스터 전용 잠금 모드(security_policy)도 실시간 구독
+                    val uid = runCatching { repo.ensureSignedIn() }.getOrNull()
+                    if (uid != null) {
+                        runCatching { repo.observeSecurityPolicy().collect { maintenanceOn = it?.maintenanceMode == true } }
+                    }
                 }
 
                 LaunchedEffect(session) {
@@ -107,6 +130,17 @@ class MainActivity : ComponentActivity() {
                             onLoggedIn = { s ->
                                 inviteTabState.value = null
                                 session = s
+                            },
+                        )
+                        // 마스터 전용 잠금 모드: 마스터를 제외한 모든 역할은 점검 안내 화면만 표시
+                        maintenanceOn && current.role != Role.MASTER -> MaintenanceScreen(
+                            session = current,
+                            repo = repo,
+                            onLogout = {
+                                scope.launch {
+                                    repo.logout()
+                                    session = null
+                                }
                             },
                         )
                         else -> when (current.role) {
@@ -156,6 +190,22 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                         }
+                    }
+
+                    // ---- 인앱 업데이트 안내 ----
+                    // 현재 BuildConfig.VERSION_CODE < latestVersionCode 이면 자동으로 표시.
+                    // forceUpdate 또는 현재 버전 < minRequiredVersionCode 이면 닫기 불가.
+                    val release = latestRelease
+                    if (release != null &&
+                        BuildConfig.VERSION_CODE < release.latestVersionCode &&
+                        dismissedReleaseCode != release.latestVersionCode
+                    ) {
+                        AppUpdateDialog(
+                            info = release,
+                            currentVersionCode = BuildConfig.VERSION_CODE,
+                            currentVersionName = BuildConfig.VERSION_NAME,
+                            onDismiss = { dismissedReleaseCode = release.latestVersionCode },
+                        )
                     }
                 }
             }

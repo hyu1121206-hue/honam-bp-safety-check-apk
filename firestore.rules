@@ -68,6 +68,44 @@ service cloud.firestore {
         && get(masterCfgPath()).data.get('passwordHash', '') == bind().get('passwordHash', '');
     }
 
+    // ---------------- 보안: 차단 UID / 마스터 전용 잠금 모드 / 감사 로그 ----------------
+    function blockDocPath(uid) {
+      return /databases/$(database)/documents/security_blocks/$(uid);
+    }
+
+    // 차단된 UID: active == true 이고 (영구 차단이거나 잠금 시간이 아직 지나지 않음)
+    function isBlocked() {
+      return isSignedIn()
+        && exists(blockDocPath(request.auth.uid))
+        && get(blockDocPath(request.auth.uid)).data.get('active', false) == true
+        && (
+          get(blockDocPath(request.auth.uid)).data.get('permanent', false) == true
+          || (
+            get(blockDocPath(request.auth.uid)).data.get('lockedUntil', null) is timestamp
+            && request.time < get(blockDocPath(request.auth.uid)).data.get('lockedUntil')
+          )
+        );
+    }
+
+    function securityPolicyPath() {
+      return /databases/$(database)/documents/system_config/security_policy;
+    }
+
+    // 마스터 전용 잠금 모드(maintenanceMode) — 켜져 있으면 마스터 외 접근을 서버에서 차단
+    function maintenanceOn() {
+      return exists(securityPolicyPath())
+        && get(securityPolicyPath()).data.get('maintenanceMode', false) == true;
+    }
+
+    function maintenanceLocked() {
+      return maintenanceOn() && !isActiveMaster();
+    }
+
+    // 업무 데이터 접근 공통 가드: 활성 마스터는 항상 허용, 그 외에는 차단 UID·점검 모드 차단
+    function dataAccessAllowed() {
+      return isSignedIn() && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
+    }
+
     function hqDoc(p) {
       return get(/databases/$(database)/documents/hq_admins/$(p)).data;
     }
@@ -181,10 +219,16 @@ service cloud.firestore {
         );
     }
 
+    // 마스터는 잠금 모드·자동 차단 중에도 로그인(바인딩 생성) 가능, 차단된 다른 UID 는 새 바인딩 불가
+    function bindingAccessAllowed() {
+      return isSignedIn() && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
+    }
+
     match /bindings/{uid} {
-      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow get: if isSignedIn() && request.auth.uid == uid && bindingAccessAllowed();
       allow list: if false;
-      allow create, update: if isSignedIn() && request.auth.uid == uid && validBinding(request.resource.data);
+      allow create, update: if isSignedIn() && request.auth.uid == uid && validBinding(request.resource.data)
+        && (bindingAccessAllowed() || request.resource.data.role == 'master');
       allow delete: if isSignedIn() && request.auth.uid == uid;
     }
 
@@ -192,22 +236,46 @@ service cloud.firestore {
     // master_admin: Firebase 콘솔에서만 작성(규칙으로 클라이언트 쓰기 전면 차단).
     //   마스터 클라이언트는 이 문서를 직접 읽지 않고, 바인딩 생성 시 규칙이 서버측에서 비교합니다.
     // app_distribution: APK 다운로드 링크 (마스터/본부가 수정, 로그인한 사용자는 읽기)
+    // app_release: 인앱 업데이트 정보 (인증 사용자 읽기, 마스터만 쓰기)
+    // security_policy: 마스터 전용 잠금 모드 (인증 사용자 읽기, 마스터만 쓰기)
+    function validAppRelease(data) {
+      return data.latestVersionCode is int && data.latestVersionCode >= 1
+        && data.latestVersionName is string && data.latestVersionName.size() > 0 && data.latestVersionName.size() <= 30
+        && data.get('minRequiredVersionCode', 1) is int && data.get('minRequiredVersionCode', 1) >= 1
+        && data.get('minRequiredVersionCode', 1) <= data.latestVersionCode
+        && data.apkDownloadUrl is string && data.apkDownloadUrl.matches('^https://.+$') && data.apkDownloadUrl.size() <= 500
+        && data.get('sha256', '') is string && data.get('sha256', '').size() <= 64
+        && data.get('forceUpdate', false) is bool
+        && data.get('releaseNotes', '') is string && data.get('releaseNotes', '').size() <= 1000;
+    }
+
+    function validSecurityPolicy(data) {
+      return data.maintenanceMode is bool
+        && (data.get('lastReadAt', 0) is number);
+    }
+
     match /system_config/{docId} {
-      allow get: if (docId == 'app_distribution' && isSignedIn())
-        || (docId == 'master_admin' && isActiveMaster());
+      // master_admin: isActiveMaster() 외 접근 전면 차단(클라이언트 쓰기 불가)
+      // app_release / security_policy: 인증(비차단) 사용자 읽기 허용 — 업데이트 안내·점검 화면용
+      allow get: if (docId == 'master_admin' && isActiveMaster())
+        || (docId == 'app_distribution' && dataAccessAllowed())
+        || (docId == 'app_release' && isSignedIn() && !isBlocked())
+        || (docId == 'security_policy' && isSignedIn());
       allow list: if isActiveMaster();
-      allow create, update: if docId != 'master_admin' && (isActiveMaster() || isActiveHq());
+      allow create, update: if (docId == 'app_distribution' && (isActiveMaster() || (isActiveHq() && !isBlocked() && !maintenanceLocked())))
+        || (docId == 'app_release' && isActiveMaster() && validAppRelease(request.resource.data))
+        || (docId == 'security_policy' && isActiveMaster() && validSecurityPolicy(request.resource.data));
       allow delete: if false;
     }
 
     // ---------------- 본부 계정 (최대 3명): 마스터 사전 등록 → 초대 → 신청 → 마스터 승인 ----------------
     // approvalStatus: "PENDING" | "APPROVED" | "REJECTED"
     match /hq_admins/{phone} {
-      // 이름+핸드폰번호 로그인 조회와 본부 관리자 목록에 필요 (로그인한 사용자만)
-      allow get, list: if isSignedIn();
+      // 이름+핸드폰번호 로그인 조회와 본부 관리자 목록에 필요 (차단·점검 중이 아닌 로그인 사용자만)
+      allow get, list: if dataAccessAllowed();
 
       // 생성: 첫 본부 관리자 부트스트랩(카운터 없음 → approvalStatus=APPROVED) 또는 마스터만
-      allow create: if isSignedIn()
+      allow create: if dataAccessAllowed()
         && phone.matches('^0[0-9]{9,10}$')
         && request.resource.data.keys().hasAll(['name', 'phone', 'pinHash', 'createdAt', 'approvalStatus'])
         && request.resource.data.phone == phone
@@ -230,12 +298,12 @@ service cloud.firestore {
             || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64));
 
       // 승인된 본부 관리자 본인: FCM 토큰만 갱신 가능
-      allow update: if isActiveHq()
+      allow update: if dataAccessAllowed() && isActiveHq()
         && phoneOf() == phone
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fcmToken', 'updatedAt']);
 
       // 승인 대기 중인 본부 관리자 후보: 승인 요청 기록 + FCM 토큰만 갱신 가능
-      allow update: if roleOf() == 'hq'
+      allow update: if dataAccessAllowed() && roleOf() == 'hq'
         && phoneOf() == phone
         && resource.data.get('name', '') == bind().get('name', '')
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -250,10 +318,10 @@ service cloud.firestore {
 
     // 본부 3명 상한 카운터 문서
     match /meta/{docId} {
-      allow read: if isSignedIn() && docId == 'hq_counter';
+      allow read: if dataAccessAllowed() && docId == 'hq_counter';
 
       allow create: if docId == 'hq_counter'
-        && isSignedIn()
+        && dataAccessAllowed()
         && request.resource.data.count == 1
         && hqCountBefore() == 0
         && hqCountAfter() == 1;
@@ -275,27 +343,27 @@ service cloud.firestore {
     //   소팀장이 앱에서 명칭+번호로 신청 → requestedAt/requestedPhone 기록 (여전히 PENDING)
     //   마스터가 승인 → APPROVED → 그때부터 isActiveManager() 가 true
     match /branches/{branchId} {
-      // 로그인 매칭(명칭·번호)과 소속 정보 표시에 필요 (로그인한 사용자만)
-      allow get, list: if isSignedIn();
+      // 로그인 매칭(명칭·번호)과 소속 정보 표시에 필요 (차단·점검 중이 아닌 로그인 사용자만)
+      allow get, list: if dataAccessAllowed();
 
-      allow create: if (isActiveMaster() || isActiveHq())
+      allow create: if (isActiveMaster() || (isActiveHq() && !isBlocked() && !maintenanceLocked()))
         && request.resource.data.name is string && request.resource.data.name.size() > 0;
 
       // 마스터: 모든 필드 수정 + 승인/거절/번호변경 가능
       allow update: if isActiveMaster();
 
       // 본부 관리자: 승인(APPROVED)/거절(REJECTED) 변경은 불가. 새 소팀장 등록(PENDING)·권한 회수(NONE)는 가능
-      allow update: if isActiveHq()
+      allow update: if dataAccessAllowed() && isActiveHq()
         && (request.resource.data.get('approvalStatus', '') == resource.data.get('approvalStatus', '')
             || request.resource.data.get('approvalStatus', '') in ['PENDING', 'NONE']);
 
       // 승인된 지사팀장 본인: FCM 토큰 필드만 갱신 가능
-      allow update: if isActiveManager()
+      allow update: if isActiveManager() && !isBlocked() && !maintenanceLocked()
         && branchId == branchOf()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['managerFcmToken', 'updatedAt']);
 
       // 승인 대기 중인 지사팀장(신청자): 승인 요청 기록 + FCM 토큰만 (본인이 입력한 번호 그대로 유지)
-      allow update: if roleOf() == 'branch_manager'
+      allow update: if dataAccessAllowed() && roleOf() == 'branch_manager'
         && branchOf() == branchId
         && resource.data.get('managerActive', false) == true
         && (resource.data.get('managerTitle', '') == bind().get('name', '')
@@ -309,8 +377,8 @@ service cloud.firestore {
 
     // ---------------- 차량 (사전 등록 화이트리스트) ----------------
     match /vehicles/{vehicleId} {
-      // 차량 가입 매칭(phone 조회)과 지사별 목록에 필요 (로그인한 사용자만)
-      allow get, list: if isSignedIn();
+      // 차량 가입 매칭(phone 조회)과 지사별 목록에 필요 (차단·점검 중이 아닌 로그인 사용자만)
+      allow get, list: if dataAccessAllowed();
 
       allow create: if canManageBranch(request.resource.data.branchId)
         && request.resource.data.keys().hasAll(['branchId', 'callsign', 'phone', 'active'])
@@ -319,33 +387,33 @@ service cloud.firestore {
         && (request.resource.data.get('pinHash', null) == null
             || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64));
 
-      allow update: if (canManageBranch(resource.data.branchId))
-        || (isActiveVehicle()
+      allow update: if (canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked())))
+        || (!isBlocked() && !maintenanceLocked() && isActiveVehicle()
             && vehicleId == vehicleOf()
             && request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName']));
 
-      allow delete: if canManageBranch(resource.data.branchId);
+      allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
     }
 
     // ---------------- 체크리스트 템플릿 (공통) ----------------
     match /checklist_templates/{itemId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isActiveMaster() || isActiveHq() || isActiveManager();
-      allow delete: if isActiveMaster() || isActiveHq();
+      allow get, list: if dataAccessAllowed();
+      allow create, update: if dataAccessAllowed() && (isActiveMaster() || isActiveHq() || isActiveManager());
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 
     // ---------------- 날짜별 알림 일정 + 안전 문구 ----------------
     // 문서 ID = {branchId}_{YYYY-MM-DD}
     match /daily_schedules/{docId} {
-      allow get: if isActiveMaster() || isActiveHq()
+      allow get: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
         || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
-        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf());
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()));
 
-      allow list: if isActiveMaster() || isActiveHq()
-        || (isActiveManager() && resource.data.get('branchId', '') == branchOf());
+      allow list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf()));
 
-      allow create: if canManageBranch(request.resource.data.get('branchId', ''))
+      allow create: if dataAccessAllowed() && canManageBranch(request.resource.data.get('branchId', ''))
         && docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '')
         && request.resource.data.status == 'scheduled'
         && request.resource.data.time is string
@@ -354,7 +422,7 @@ service cloud.firestore {
         && request.resource.data.safetyMessages.size() >= 1
         && request.resource.data.safetyMessages.size() <= 5;
 
-      allow update: if canManageBranch(resource.data.get('branchId', ''))
+      allow update: if dataAccessAllowed() && canManageBranch(resource.data.get('branchId', ''))
         && resource.data.get('status', '') != 'sent'
         && request.resource.data.get('branchId', '') == resource.data.get('branchId', '')
         && request.resource.data.get('date', '') == resource.data.get('date', '')
@@ -364,24 +432,24 @@ service cloud.firestore {
         && request.resource.data.safetyMessages.size() >= 1
         && request.resource.data.safetyMessages.size() <= 5;
 
-      allow delete: if isActiveMaster() || isActiveHq();
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 
     // ---------------- 제출 결과 ----------------
     // 문서 ID = {branchId}_{YYYY-MM-DD}_{vehicleId}
     match /submissions/{docId} {
-      allow get: if isActiveMaster() || isActiveHq()
+      allow get: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
         || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
         || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
-            && resource.data.get('vehicleId', '') == vehicleOf());
+            && resource.data.get('vehicleId', '') == vehicleOf()));
 
-      allow list: if isActiveMaster() || isActiveHq()
+      allow list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
         || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
         || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
-            && resource.data.get('vehicleId', '') == vehicleOf());
+            && resource.data.get('vehicleId', '') == vehicleOf()));
 
       // 제출: 서버에서도 이중 확인(모든 안전 문구 체크 + '확인완료' 입력)을 강제
-      allow create: if (
+      allow create: if dataAccessAllowed() && (
             (isActiveVehicle()
               && request.resource.data.get('branchId', '') == branchOf()
               && request.resource.data.get('vehicleId', '') == vehicleOf()
@@ -406,7 +474,7 @@ service cloud.firestore {
             || (request.resource.data.get('photoBase64', null) != null && request.resource.data.photoBase64.size() > 0));
 
       // 수정(당일 재제출): 같은 이중 확인 조건을 다시 강제
-      allow update: if (
+      allow update: if dataAccessAllowed() && (
             (isActiveVehicle()
               && resource.data.get('branchId', '') == branchOf()
               && resource.data.get('vehicleId', '') == vehicleOf()
@@ -433,19 +501,96 @@ service cloud.firestore {
         && (!(request.resource.data.weather in ['폭설', '결빙/빙판'])
             || (request.resource.data.get('photoBase64', null) != null && request.resource.data.photoBase64.size() > 0));
 
-      allow delete: if isActiveMaster() || isActiveHq();
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 
     // ---------------- 안전 문구 템플릿 (내장 5종 + 사용자 저장 safety_templates) ----------------
     match /safety_templates/{templateId} {
-      allow get, list: if isSignedIn();
-      allow create, update, delete: if isActiveMaster() || isActiveHq() || isActiveManager();
+      allow get, list: if dataAccessAllowed();
+      allow create, update, delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq() || isActiveManager());
     }
 
     // ---------------- 푸시 발송 로그 (스케줄러가 Admin SDK 로 기록) ----------------
     match /push_logs/{logId} {
-      allow get, list: if isActiveMaster() || isActiveHq();
+      allow get, list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
       allow write: if false;
+    }
+
+    // ---------------- 보안: 자동 차단 기록 (security_blocks/{uid}) ----------------
+    // - 본인(익명 UID)은 "자신을 차단"(active == true, 15분 잠금)만 생성·유지 가능
+    // - 해제(active == false) 권한 분리:
+    //     targetRole == 'master' | 'unknown'  → isActiveMaster() 만
+    //     targetRole == 'hq' | 'branch_manager' | 'vehicle' → isActiveMaster() 또는 isActiveHq()
+    //     targetRole == 'vehicle' & 같은 branchId → 해당 지사의 활성 BRANCH_MANAGER 도 가능
+    // - 차단된 UID 는 isBlocked() 로 모든 업무 데이터 접근이 서버에서 차단됩니다.
+    function validSelfBlock(data) {
+      return data.keys().hasAll(['blockedAt', 'reason', 'lockedUntil', 'permanent', 'active', 'targetRole', 'branchId'])
+        && data.keys().hasOnly(['blockedAt', 'reason', 'lockedUntil', 'permanent', 'active', 'targetRole', 'branchId'])
+        && data.blockedAt is number
+        && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 200
+        && data.permanent is bool
+        && data.active == true
+        && data.targetRole in ['master', 'hq', 'branch_manager', 'vehicle', 'unknown']
+        && data.branchId is string && data.branchId.size() <= 60
+        && data.lockedUntil is timestamp
+        && data.lockedUntil > request.time
+        && data.lockedUntil < request.time + duration.value(24, 'h');
+    }
+
+    function validUnlock(data, prev) {
+      return data.get('active', true) == false
+        && data.get('unlockedAt', null) is number
+        && data.get('unlockedByRole', '') is string && data.get('unlockedByRole', '').size() > 0
+        && data.get('unlockedByRole', '').size() <= 20
+        && data.diff(prev).affectedKeys().hasOnly(['active', 'unlockedAt', 'unlockedByRole']);
+    }
+
+    function adminMayUnlockBlock(block) {
+      return isActiveMaster()
+        || (isActiveHq() && block.get('targetRole', 'unknown') in ['hq', 'branch_manager', 'vehicle'])
+        || (isActiveManager()
+            && block.get('targetRole', 'unknown') == 'vehicle'
+            && block.get('branchId', '') != ''
+            && block.get('branchId', '') == branchOf());
+    }
+
+    match /security_blocks/{uid} {
+      allow get: if isSignedIn() && (
+          request.auth.uid == uid
+          || isActiveMaster()
+          || (isActiveHq() && resource.data.get('targetRole', 'unknown') in ['hq', 'branch_manager', 'vehicle'])
+          || (isActiveManager() && resource.data.get('targetRole', 'unknown') == 'vehicle'
+              && resource.data.get('branchId', '') != ''
+              && resource.data.get('branchId', '') == branchOf())
+        );
+      allow list: if isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') != '' && resource.data.get('branchId', '') == branchOf());
+      allow create: if isSignedIn() && request.auth.uid == uid && validSelfBlock(request.resource.data);
+      allow update: if (isActiveMaster() && (request.resource.data.get('active', true) == false || validSelfBlock(request.resource.data)))
+        || (isSignedIn() && request.auth.uid == uid && validSelfBlock(request.resource.data))
+        || (adminMayUnlockBlock(resource.data) && validUnlock(request.resource.data, resource.data));
+      allow delete: if isActiveMaster();
+    }
+
+    // ---------------- 보안: 감사 로그 (security_audit_logs/{logId}) ----------------
+    // - 인증 사용자는 "자신의" 실패·비인가 시도 기록만 추가(create) 가능
+    // - 비밀번호·전화번호 원문은 절대 기록하지 않음(역할·사유·UID만)
+    // - 읽기·삭제는 isActiveMaster() 만, 수정은 전면 차단(위변조 방지)
+    // - 쌓인 기록은 영구 보관하며, 마스터의 미확인 알림 기준은 system_config/security_policy.lastReadAt
+    match /security_audit_logs/{logId} {
+      allow get, list: if isActiveMaster();
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['createdAt', 'uid', 'eventType', 'targetRole', 'detail', 'masterRead'])
+        && request.resource.data.keys().hasOnly(['createdAt', 'uid', 'eventType', 'targetRole', 'detail', 'masterRead'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt is number
+        && request.resource.data.masterRead == false
+        && request.resource.data.eventType is string && request.resource.data.eventType.size() > 0
+        && request.resource.data.eventType.size() <= 40
+        && request.resource.data.targetRole is string && request.resource.data.targetRole.size() <= 30
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 300;
+      allow update: if false;
+      allow delete: if isActiveMaster();
     }
   }
 }

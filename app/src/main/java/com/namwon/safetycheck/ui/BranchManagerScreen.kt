@@ -129,7 +129,7 @@ fun BranchManagerScreen(
         return
     }
 
-    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "체크리스트")
+    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "체크리스트", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -151,7 +151,8 @@ fun BranchManagerScreen(
                 0 -> BranchTodayTab(repo, branchId, b)
                 1 -> BranchScheduleTab(repo, branchId)
                 2 -> BranchVehiclesTab(repo, branchId)
-                else -> ChecklistTemplateEditor(repo)
+                3 -> ChecklistTemplateEditor(repo)
+                else -> SecurityBlocksTab(repo, session)
             }
         }
     }

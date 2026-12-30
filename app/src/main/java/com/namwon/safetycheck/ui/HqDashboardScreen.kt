@@ -71,7 +71,7 @@ fun HqDashboardScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트")
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "보안 잠금")
 
     Scaffold(
         topBar = {
@@ -94,7 +94,8 @@ fun HqDashboardScreen(
                 0 -> HqOverviewTab(repo)
                 1 -> HqBranchesTab(repo)
                 2 -> HqAdminsTab(repo, session, canManage = false)
-                else -> ChecklistTemplateEditor(repo)
+                3 -> ChecklistTemplateEditor(repo)
+                else -> SecurityBlocksTab(repo, session)
             }
         }
     }
