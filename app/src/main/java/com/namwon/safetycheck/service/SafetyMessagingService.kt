@@ -5,7 +5,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
 /**
- * 호남BP안전체크 FCM 수신 서비스.
+ * 호남안전ON FCM 수신 서비스.
  * - 백그라운드: 스케줄러가 보낸 notification+data 메시지를 시스템이 자동 표시하고,
  *   탭하면 MainActivity 가 data(type=daily_check, date, time, branchId)를 받아 오늘 체크리스트로 진입합니다.
  * - 포그라운드: onMessageReceived 가 호출되므로 같은 채널로 로컬 알림을 직접 띄웁니다.
@@ -35,7 +35,7 @@ class SafetyMessagingService : FirebaseMessagingService() {
     }
 
     private fun defaultTitle(time: String?): String =
-        "🚨 호남BP안전체크 — 오늘의 안전점검" + if (!time.isNullOrBlank()) " ($time)" else ""
+        "🚨 호남안전ON — 오늘의 안전점검" + if (!time.isNullOrBlank()) " ($time)" else ""
 
     private fun defaultBody(): String =
         "알림을 눌러 오늘의 안전 문구를 모두 체크하고 '확인완료'를 입력해 주세요."

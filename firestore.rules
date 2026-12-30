@@ -1,6 +1,6 @@
 rules_version = '2';
 // =====================================================================
-// 호남BP안전체크 - Cloud Firestore 보안 규칙
+// 호남안전ON - Cloud Firestore 보안 규칙
 //
 // 역할(4단계):
 //   master          개발자 마스터 1명 (system_config/master_admin 해시와 일치)

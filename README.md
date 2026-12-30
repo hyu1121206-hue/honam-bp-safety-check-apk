@@ -1,10 +1,10 @@
-# 호남BP안전체크 (HonamBPSafetyCheck)
+# 호남안전ON (HonamBPSafetyCheck)
 
 ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프로젝트입니다.
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남BP안전체크** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26)
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26)
 
 ---
 
@@ -25,7 +25,7 @@ Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud
 - **안전 문구 템플릿**: 내장 5종(폭설/결빙·빙판/한파/비·미끄럼/야간·심야운행) + 직접 저장한 템플릿 불러오기/저장
 - **날씨·환경 + 현장 사진**: 맑음/흐림/비/폭설/결빙·빙판/한파/안개/강풍 선택, **폭설·결빙/빙판은 현장 사진 필수**(카메라/갤러리, 800px·JPEG 자동 압축)
 - **BP근무자 이름**: 근무자가 매일 달라지므로 알림을 열 때마다 빈칸 → 그날 직접 입력해야 제출
-- **엑셀(CSV) 다운로드**: UTF-8 BOM(한글 안 깨짐), 권한 범위대로(소팀장=내 소팀 / 본부·마스터=전체). 파일명 `호남BP안전체크_남원BP소팀_2026-12-31.csv` 또는 `호남BP안전체크_전체BP소팀_2026-12-31.csv`. 열: 날짜, **BP소팀**, 호출부호 [담당지역], 전화번호, 설정 알림시각, 제출시각, 확인상태, **BP근무자**, 안전문구 체크 수, 확인완료 입력, 날씨, 특이사항, 사진첨부
+- **엑셀(CSV) 다운로드**: UTF-8 BOM(한글 안 깨짐), 권한 범위대로(소팀장=내 소팀 / 본부·마스터=전체). 파일명 `호남안전ON_남원BP소팀_2026-12-31.csv` 또는 `호남안전ON_전체BP소팀_2026-12-31.csv`. 열: 날짜, **BP소팀**, 호출부호 [담당지역], 전화번호, 설정 알림시각, 제출시각, 확인상태, **BP근무자**, 안전문구 체크 수, 확인완료 입력, 날씨, 특이사항, 사진첨부
 - **사용설명 내장**: 마스터/본부/소팀장 앱바의 `[? 사용설명]` (역할별 단계 카드 + FAQ)
 - **화면 미리보기(마스터)**: 본부 / 소팀장 / 차량 체크리스트 화면을 실제 데이터로 미리보기
 - **발송 로그(마스터/본부)**: 스케줄러 푸시 발송 기록(성공/대상/실패, 안전 문구, 재알림)
@@ -52,7 +52,7 @@ android-safety-app/
 │       ├── res/
 │       │   ├── drawable/  adt_logo.png, adt_logo_white.png, login_bg.png, ic_notification.xml
 │       │   ├── mipmap-{mdpi..xxxhdpi}/ ic_launcher.png, ic_launcher_round.png
-│       │   ├── values/    strings.xml(app_name=호남BP안전체크), colors.xml, themes.xml
+│       │   ├── values/    strings.xml(app_name=호남안전ON), colors.xml, themes.xml
 │       │   └── xml/       file_paths.xml (FileProvider)
 │       └── java/com/namwon/safetycheck/
 │           ├── MainActivity.kt                  ← 권한 요청, 역할별 라우팅, 딥링크/알림 처리
@@ -123,7 +123,7 @@ android-safety-app/
 1. https://console.firebase.google.com → **프로젝트 추가** → 이름 자유(예: `honam-bp-safety`) → Google 애널리틱스는 꺼도 됩니다. → 만들기
 2. 프로젝트 홈에서 **앱 추가 → Android**
    - Android 패키지 이름: `com.namwon.safetycheck` (정확히 이 값!)
-   - 앱 닉네임: 호남BP안전체크
+   - 앱 닉네임: 호남안전ON
    - **google-services.json 다운로드** → 이 파일은 나중에 GitHub Secret에 넣습니다. (메신저/타인에게 공유 금지, GitHub에 커밋 금지)
 3. 왼쪽 메뉴 **Build → Firestore Database → 데이터베이스 만들기**
    - 위치: `asia-northeast3 (서울)` 권장
@@ -207,7 +207,7 @@ Firestore Database → **규칙** 탭 → 내용을 모두 지우고 이 저장�
 
 ## 5단계. APK 만들기 + 다운로드 링크 만들기
 
-1. 저장소 **Actions** 탭 → **호남BP안전체크 APK 빌드** → **Run workflow** → `build_type` = `debug` → 실행
+1. 저장소 **Actions** 탭 → **호남안전ON APK 빌드** → **Run workflow** → `build_type` = `debug` → 실행
 2. 3~5분 뒤 완료 → 실행 결과 화면 맨 아래 **Artifacts → `honam-bp-safety-check-apk`** 다운로드 (zip 안에 `app-debug.apk`)
 3. **APK 다운로드 링크 만들기 (무료 호스팅: GitHub Releases)**
    - 방법 A(자동): 저장소에서 태그 `v1.0` 을 만들면(`git tag v1.0 && git push origin v1.0`) 같은 워크플로가 **Releases에 APK를 자동 첨부**합니다.

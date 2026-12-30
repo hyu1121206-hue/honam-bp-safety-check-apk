@@ -36,7 +36,7 @@ import com.namwon.safetycheck.ui.theme.SafetyCheckTheme
 import kotlinx.coroutines.launch
 
 /**
- * 호남BP안전체크 메인 액티비티.
+ * 호남안전ON 메인 액티비티.
  *
  * - 앱 시작: FCM 채널 생성, 알림 권한(POST_NOTIFICATIONS) 요청, 세션 복원 후 역할별 화면 라우팅
  *   · MASTER → MasterDashboardScreen (승인 대기 배너·본부 3명·지사/소팀장·발송 로그·미리보기)

@@ -196,7 +196,7 @@ fun LoginScreen(
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                "호남BP안전체크",
+                "호남안전ON",
                 color = Color.White,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
@@ -402,7 +402,7 @@ fun LoginScreen(
 
             Spacer(Modifier.height(14.dp))
             Text(
-                "ADT캡스 남원지사 안전관리 · 호남BP안전체크",
+                "ADT캡스 남원지사 안전관리 · 호남안전ON",
                 color = Color.White.copy(alpha = 0.75f),
                 style = MaterialTheme.typography.labelMedium,
             )

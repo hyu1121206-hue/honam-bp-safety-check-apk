@@ -21,7 +21,7 @@ val DEFAULT_CHECKLIST: List<String> = listOf(
 )
 
 /**
- * 호남BP안전체크 Firestore 저장소.
+ * 호남안전ON Firestore 저장소.
  *
  * 로그인/가입 흐름 요약:
  *  - 모든 사용자는 Firebase 익명 인증으로 uid 를 받고, 이름+핸드폰번호(+선택 PIN)가

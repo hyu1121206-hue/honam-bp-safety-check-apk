@@ -169,7 +169,7 @@ fun MasterDashboardScreen(
     Scaffold(
         topBar = {
             AppTopBar(
-                title = "호남BP안전체크 · 마스터",
+                title = "호남안전ON · 마스터",
                 subtitle = "${session.name} · 개발자 마스터 (최고 권한)",
                 onLogout = onLogout,
                 onHelp = { showGuide = true },

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">호남BP안전체크</string>
+    <string name="app_name">호남안전ON</string>
     <string name="notification_channel_name">매일 안전점검 알림</string>
     <string name="notification_channel_desc">매일 정해진 시간에 오늘의 안전 문구와 체크리스트를 알려주는 알림</string>
 </resources>

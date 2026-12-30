@@ -1,4 +1,4 @@
-# 호남BP안전체크 — 구조·데이터·보안·무료 한도 설계서
+# 호남안전ON — 구조·데이터·보안·무료 한도 설계서
 
 이 문서는 앱 내부 구조와 Firestore 스키마, 권한/승인 흐름, 알림 발송 설계, 보안 한계, 무료 한도를 정리한 기술 문서입니다.
 처음 설정하는 방법은 [README.md](README.md)를 보세요.
@@ -223,7 +223,7 @@
 1. 오늘(KST) `daily_schedules` 중 `status == "scheduled"` 조회
 2. `time` 이 지금 시각 ~ (시각 + `--grace-minutes`, 기본 180분) 사이면 발송. 아직 전이면 건너뜀. 허용 창을 넘겼으면 `missed`
 3. 대상: `vehicles where branchId == X && active == true && fcmToken != null`
-4. 제목 `🚨 호남BP안전체크 — 오늘의 안전점검`, 본문 = **첫 안전 문구 (+ `외 N건`)** + "알림을 눌러 문구를 모두 확인 체크하고 '확인완료'를 입력해 주세요."
+4. 제목 `🚨 호남안전ON — 오늘의 안전점검`, 본문 = **첫 안전 문구 (+ `외 N건`)** + "알림을 눌러 문구를 모두 확인 체크하고 '확인완료'를 입력해 주세요."
 5. `data`: `type=daily_check, date, time, branchId` → 알림 탭 시 앱이 그 extras를 받아 차량 체크리스트 화면을 새로고침
 6. 스케줄 `status=sent, sentAt, sentCount, repeatCount=0` + `push_logs/{date}_{branchId}` 저장. 만료 토큰(`UnregisteredError`)은 `fcmToken` 삭제
 
@@ -262,7 +262,7 @@ if due_round > repeatCount  →  지금 due_round 차 재알림 발송
 
 ### 5-6. 엑셀(CSV) 내보내기 (`util/CsvExporter.kt`)
 - 호출 위치: 소팀장 [오늘 현황] (자기 소팀만), 본부·마스터 [현황] (전체 소팀)
-- 파일명: `호남BP안전체크_{BP소팀}_{날짜}.csv` (예: `호남BP안전체크_남원BP소팀_2026-12-31.csv`) / 전체 `호남BP안전체크_전체BP소팀_{날짜}.csv`
+- 파일명: `호남안전ON_{BP소팀}_{날짜}.csv` (예: `호남안전ON_남원BP소팀_2026-12-31.csv`) / 전체 `호남안전ON_전체BP소팀_{날짜}.csv`
 - 소팀명은 `Branch.displayTeamName` 사용(`남원지사`/`남원소팀장` → `남원BP소팀`, 이미 `BP소팀`이면 그대로)
 - 본문: 메타 행(`BP소팀`, `출력 기준일`) + 헤더(날짜, BP소팀, 호출부호 [담당지역], 전화번호, 설정 알림시각, 제출시각, 확인상태, BP근무자, 안전문구 체크 수, 확인완료 입력, 날씨, 특이사항, 사진첨부) + 미제출 차량까지 포함한 행
 - UTF-8 BOM(`\uFEFF`)을 붙여 `cache/exports/` 에 저장 → FileProvider + `ACTION_SEND`(공유/저장 시트)
@@ -348,6 +348,6 @@ if due_round > repeatCount  →  지금 due_round 차 재알림 발송
 | 소팀장이 승인 대기에서 안 넘어감 | 마스터 화면 맨 위 '승인 대기 요청'에서 [승인] 했는지, 신청 번호가 등록 번호와 같은지 확인 |
 | 소팀장 로그인 "소팀명 불일치" | 입력한 소팀명을 `toTeamName` 으로 정규화한 값이 `branch.displayTeamName` 과 같은지 확인(예: `남원BP소팀`) |
 | 차량 가입이 차단됨 | 소팀장 [차량 관리]의 호출부호·핸드폰번호·소팀명과 정확히 같은지 확인(호출부호는 `592`/`592호` 모두 허용) |
-| 푸시가 안 옴 | ① Actions > 호남BP안전체크 매일 푸시 스케줄러 실행 기록 ② Secret `FIREBASE_SERVICE_ACCOUNT` ③ 차량 카드 '가입 완료 · 앱 연결됨' ④ 폰 알림 권한·배터리 최적화 ⑤ 오늘 스케줄 시각이 지났는지 |
+| 푸시가 안 옴 | ① Actions > 호남안전ON 매일 푸시 스케줄러 실행 기록 ② Secret `FIREBASE_SERVICE_ACCOUNT` ③ 차량 카드 '가입 완료 · 앱 연결됨' ④ 폰 알림 권한·배터리 최적화 ⑤ 오늘 스케줄 시각이 지났는지 |
 | 스케줄러가 60일 뒤 멈춤 | Actions 탭에서 워크플로 `Enable workflow` (또는 keepalive 커밋 확인) |
 | CSV 한글 깨짐 | UTF-8 BOM 을 붙였는지(앱은 자동). 엑셀에서 "구분 기호로 분리" 대신 바로 열기 |

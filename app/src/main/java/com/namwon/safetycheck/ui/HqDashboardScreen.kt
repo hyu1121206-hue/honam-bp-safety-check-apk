@@ -76,7 +76,7 @@ fun HqDashboardScreen(
     Scaffold(
         topBar = {
             AppTopBar(
-                title = "호남BP안전체크 · 본부",
+                title = "호남안전ON · 본부",
                 subtitle = "${session.name} · 본부 관리자(최종관리자)",
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,

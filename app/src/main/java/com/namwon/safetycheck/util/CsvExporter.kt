@@ -34,10 +34,10 @@ object CsvExporter {
     fun sanitizeFileName(raw: String): String =
         raw.replace(Regex("[\\\\/:*?\"<>|\\s]"), "_").trim('_')
 
-    /** 소팀장(내 소팀) 파일명: 호남BP안전체크_남원BP소팀_{날짜}.csv / 전체: 호남BP안전체크_전체BP소팀_{날짜}.csv */
+    /** 소팀장(내 소팀) 파일명: 호남안전ON_남원BP소팀_{날짜}.csv / 전체: 호남안전ON_전체BP소팀_{날짜}.csv */
     fun dailyFileName(branch: Branch?, date: String): String {
         val scope = if (branch == null) "전체BP소팀" else sanitizeFileName(branchDisplayName(branch))
-        return "호남BP안전체크_${scope}_${date}.csv"
+        return "호남안전ON_${scope}_${date}.csv"
     }
 
     /** 하루치(선택 날짜) 전체 차량 행 — 미제출 차량도 포함. 지사명은 실제 지역/지사명으로 표기 */
@@ -53,7 +53,7 @@ object CsvExporter {
 
         val sb = StringBuilder()
         // 메타 헤더: 소팀명과 출력 날짜
-        sb.append(csvRow(listOf("호남BP안전체크 안전점검 결과", "BP소팀: $scopeLabel", "출력 기준일: $date")))
+        sb.append(csvRow(listOf("호남안전ON 안전점검 결과", "BP소팀: $scopeLabel", "출력 기준일: $date")))
         sb.append(csvRow(HEADERS))
         vehicles.filter { it.active }
             .sortedWith(compareBy({ branchName[it.branchId] ?: it.branchId }, { it.callsign }))

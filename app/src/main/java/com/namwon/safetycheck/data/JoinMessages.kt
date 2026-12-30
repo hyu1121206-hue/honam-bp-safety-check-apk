@@ -4,7 +4,7 @@ import android.net.Uri
 
 /**
  * 가입/배포/초대 링크 문자 문구를 만드는 유틸.
- * 앱 이름(호남BP안전체크), 소팀명(예: 남원BP소팀), 호출부호(예: 592호 [무주]), 다운로드 링크를 자동으로 넣습니다.
+ * 앱 이름(호남안전ON), 소팀명(예: 남원BP소팀), 호출부호(예: 592호 [무주]), 다운로드 링크를 자동으로 넣습니다.
  *
  * 초대 딥링크는 개인정보(핸드폰번호·호출부호 등)를 파라미터에 넣지 않는 깨끗한 '탭 열기' 링크입니다:
  *  - 차량 가입   : honambpsafety://join?tab=vehicle
@@ -13,7 +13,7 @@ import android.net.Uri
  * 가입하는 사람이 소팀명·호출부호/이름·핸드폰번호를 직접 입력해 사전 등록 데이터와 일치할 때만 가입됩니다.
  */
 object JoinMessages {
-    const val APP_NAME = "호남BP안전체크"
+    const val APP_NAME = "호남안전ON"
     const val DEEP_LINK_SCHEME = "honambpsafety"
     const val DEEP_LINK_HOST = "join"
     const val DEEP_LINK_ADMIN_HOST = "join-admin"

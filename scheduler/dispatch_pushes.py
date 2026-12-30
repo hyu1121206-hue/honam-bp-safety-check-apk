@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""호남BP안전체크 - 매일 다른 시각 안전점검 푸시 스케줄러 (+ 미제출 차량 5분 단위 재알림).
+"""호남안전ON - 매일 다른 시각 안전점검 푸시 스케줄러 (+ 미제출 차량 5분 단위 재알림).
 
 GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다 실행합니다.
 (무료 원칙 유지: 결제/유료 전환 없음. GitHub Actions Cron 은 최소 5분 주기이며
@@ -22,7 +22,7 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
   - 미제출 차량이 없거나 maxRepeatCount 에 도달하면 재알림 종료
 
 푸시 내용:
-  제목: "🚨 호남BP안전체크 — 오늘의 안전점검" / "[재알림 N차] ..."
+  제목: "🚨 호남안전ON — 오늘의 안전점검" / "[재알림 N차] ..."
   본문: 지사팀장이 설정한 안전 문구(최대 5개) 중 첫 문구(+ "외 N건") + 확인 안내
   데이터: type=daily_check, date, time, branchId → 알림 탭 시 앱 체크리스트 화면으로 바로 진입
 
@@ -46,7 +46,7 @@ from zoneinfo import ZoneInfo
 KST = ZoneInfo("Asia/Seoul")
 CHANNEL_ID = "safety_daily_check"
 DEFAULT_GRACE_MINUTES = 180
-APP_NAME = "호남BP안전체크"
+APP_NAME = "호남안전ON"
 DEFAULT_SAFETY_MESSAGE = "심야 지연출발 금지 · 출발 전 차량 점검 후 안전운행 하세요."
 MAX_SAFETY_MESSAGES = 5
 

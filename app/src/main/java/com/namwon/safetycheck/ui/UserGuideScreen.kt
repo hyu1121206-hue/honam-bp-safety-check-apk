@@ -37,7 +37,7 @@ fun UserGuideDialog(role: Role, onDismiss: () -> Unit) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize()) {
                 AppTopBar(
-                    title = "사용설명 · 호남BP안전체크",
+                    title = "사용설명 · 호남안전ON",
                     subtitle = when (role) {
                         Role.MASTER -> "개발자 마스터 가이드"
                         Role.HQ -> "본부 관리자 가이드"
@@ -268,7 +268,7 @@ private fun VehicleGuide() {
 private fun FaqList() {
     val items = listOf(
         "알림이 안 울릴 때" to listOf(
-            "① 휴대폰 설정 > 애플리케이션 > 호남BP안전체크 > 알림이 허용되어 있는지 확인하세요(첫 실행 때 '허용' 선택).",
+            "① 휴대폰 설정 > 애플리케이션 > 호남안전ON > 알림이 허용되어 있는지 확인하세요(첫 실행 때 '허용' 선택).",
             "② 같은 화면 > 배터리 > '제한 없음'(배터리 최적화 예외)으로 바꿔 주세요. 절전 모드에서 알림이 늦거나 막힐 수 있습니다.",
             "③ 앱을 한 번 열어 로그인 상태인지, 오늘 알림 시각이 설정되어 있는지 확인하세요.",
             "④ 문자(SMS)가 우선이고, 앱은 푸시가 늦거나 누락됐을 때를 대비해 로컬 백업 알람을 함께 울립니다.",

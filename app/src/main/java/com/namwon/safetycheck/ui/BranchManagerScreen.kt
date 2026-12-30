@@ -95,7 +95,7 @@ fun BranchManagerScreen(
 
     if (branchId == null) {
         Column(Modifier.fillMaxSize()) {
-            AppTopBar(title = "호남BP안전체크 · 지사팀장", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
+            AppTopBar(title = "호남안전ON · 지사팀장", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요.")
                 Spacer(Modifier.height(12.dp))
@@ -108,7 +108,7 @@ fun BranchManagerScreen(
     val b = branch
     if (b == null) {
         Column(Modifier.fillMaxSize()) {
-            AppTopBar(title = "호남BP안전체크 · 지사팀장", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
+            AppTopBar(title = "호남안전ON · 지사팀장", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
             LoadingBox()
         }
         return

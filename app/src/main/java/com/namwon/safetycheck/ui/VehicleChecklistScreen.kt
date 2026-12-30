@@ -189,7 +189,7 @@ fun VehicleChecklistScreen(
 
     if (branchId == null || vehicleId == null) {
         Column(Modifier.fillMaxSize()) {
-            AppTopBar(title = "호남BP안전체크", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
+            AppTopBar(title = "호남안전ON", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("차량 정보가 연결되어 있지 않습니다. [차량 가입/입장]에서 다시 가입해 주세요.")
                 Spacer(Modifier.height(12.dp))
@@ -209,7 +209,7 @@ fun VehicleChecklistScreen(
     Scaffold(
         topBar = {
             AppTopBar(
-                title = "호남BP안전체크",
+                title = "호남안전ON",
                 subtitle = "$vehicleTitle 차량 · ${TimeUtils.dayLabel(today)}",
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,

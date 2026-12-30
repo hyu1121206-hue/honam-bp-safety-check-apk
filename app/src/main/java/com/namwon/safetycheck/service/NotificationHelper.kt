@@ -15,7 +15,7 @@ import com.namwon.safetycheck.MainActivity
 import com.namwon.safetycheck.R
 
 /**
- * 호남BP안전체크 알림 채널/로컬 알림 도우미.
+ * 호남안전ON 알림 채널/로컬 알림 도우미.
  * 알림을 누르면 MainActivity 로 [type=daily_check, date, time] extras 가 전달되어
  * 차량 사용자는 오늘의 안전 문구·체크리스트·"확인완료" 입력 화면으로 바로 들어갑니다.
  */
