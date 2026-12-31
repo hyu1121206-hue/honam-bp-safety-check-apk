@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "639ab850fa5357b2d755ee346d49e869b1bd7c598c7a829dac692a810c568100"
+APK_SHA256 = "6b7bc81dce117dd8b9f9f065644483c05f0b452ce9148cba3880c16982dde65c"
 RELEASE_NOTES = "현황 아코디언·차량 카드 항목별 구역 정리 · 회차 날짜+시각/제출 시각 초까지 · 상태 배지 모순 수정"
 
 

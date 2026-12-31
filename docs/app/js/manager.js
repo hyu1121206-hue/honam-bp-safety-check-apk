@@ -197,8 +197,8 @@ export async function renderManager(root, { session, onLogout }) {
         core.listSchedulesOnDate(branchId, t0).catch(() => []),
         core.listNewsViewsOnDate(t0, branchId).catch(() => []),
         core.listInspectionsForOverview(branchId).catch(() => []),
-        // v1.2.8: 확인(앱 열기)/수신 시각을 안전메시지 체크 구역 서브 정보로 표시
-        core.listPushReceiptsOnDate(t0).then((list) => (list || []).filter((r) => r.branchId === branchId)).catch(() => []),
+        // v1.2.8: 확인(앱 열기)/수신 시각을 안전메시지 체크 구역 서브 정보로 표시(지사 범위 조회 — 규칙상 같은 지사만 허용)
+        core.listPushReceiptsOfBranchOnDate(branchId, t0).catch(() => []),
       ]);
     } catch (e) { message = routeError(e); }
     if (token !== tabToken) return;
@@ -361,10 +361,10 @@ export async function renderManager(root, { session, onLogout }) {
       updateSummary();
       drawCards();
     });
-    // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신
-    const unsubReceipts = core.observePushReceiptsOnDate(t0, (list) => {
+    // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신 (지사 범위)
+    const unsubReceipts = core.observePushReceiptsOfBranchOnDate(branchId, t0, (list) => {
       if (token !== tabToken) { try { unsubReceipts(); } catch {} return; }
-      receipts = (list || []).filter((r) => r.branchId === branchId);
+      receipts = list || [];
       drawCards();
     });
     return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} };

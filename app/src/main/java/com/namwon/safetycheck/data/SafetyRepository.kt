@@ -1899,6 +1899,23 @@ class SafetyRepository(private val appContext: Context? = null) {
     suspend fun getPushReceipt(date: String, branchId: String, vehicleId: String): PushReceipt? =
         PushReceipt.fromDoc(col("push_receipts").document(receiptId(date, branchId, vehicleId)).get().await())
 
+    /** v1.2.8: 지사 범위 푸시 수신 기록 — 소팀장 오늘 현황(규칙상 같은 지사만 목록 조회 허용) */
+    suspend fun listPushReceiptsOfBranchOnDate(branchId: String, date: String): List<PushReceipt> =
+        col("push_receipts").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
+            .documents.mapNotNull { PushReceipt.fromDoc(it) }
+
+    /** v1.2.8: 지사 범위 푸시 수신 기록 실시간 구독 — 소팀장 오늘 현황 */
+    fun observePushReceiptsOfBranchOnDate(branchId: String, date: String): Flow<List<PushReceipt>> = callbackFlow {
+        val registration = col("push_receipts").whereEqualTo("branchId", branchId).whereEqualTo("date", date)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { PushReceipt.fromDoc(it) } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
     /**
      * CSV 내보내기(일별·월별)용 하루치 데이터 묶음.
      * - onlyBranchId 가 null 이면 마스터·본부(전체 지사), 값이 있으면 지사팀장(해당 지사만) 범위로 조회합니다.

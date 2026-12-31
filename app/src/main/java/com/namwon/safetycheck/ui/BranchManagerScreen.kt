@@ -525,7 +525,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             val scs = repo.listSchedulesOnDate(branchId, today)
             val nvs = runCatching { repo.listNewsViewsOnDate(today, onlyBranchId = branchId) }.getOrDefault(emptyList())
             val insps = runCatching { repo.listInspectionsForOverview(branchId) }.getOrDefault(emptyList())
-            val rcs = runCatching { repo.listPushReceiptsOnDate(today).filter { it.branchId == branchId } }.getOrDefault(emptyList())
+            val rcs = runCatching { repo.listPushReceiptsOfBranchOnDate(branchId, today) }.getOrDefault(emptyList())
             BranchTodayLoad(v, s, scs, nvs, insps, rcs)
         }.onSuccess { load ->
             vehicles = load.vehicles
@@ -560,11 +560,11 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             }
         }
     }
-    // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신
+    // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신 (지사 범위)
     LaunchedEffect(today) {
         runCatching {
-            repo.observePushReceiptsOnDate(today).collect { list ->
-                receipts = list.filter { it.branchId == branchId }
+            repo.observePushReceiptsOfBranchOnDate(branchId, today).collect { list ->
+                receipts = list
             }
         }
     }

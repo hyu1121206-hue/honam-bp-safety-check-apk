@@ -1699,6 +1699,20 @@ export function observePushReceiptsOnDate(date, cb, onError) {
     (err) => { console.warn("observePushReceiptsOnDate", err && err.code); if (onError) onError(err); }
   );
 }
+/** v1.2.8: 지사 범위 푸시 수신 기록 — 소팀장 오늘 현황(규칙상 같은 지사만 목록 조회 허용) */
+export async function listPushReceiptsOfBranchOnDate(branchId, date) {
+  const snap = await getDocs(query(collection(db, "push_receipts"), where("branchId", "==", branchId), where("date", "==", date)));
+  return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+}
+/** v1.2.8: 지사 범위 푸시 수신 기록 실시간 구독 — 소팀장 오늘 현황 */
+export function observePushReceiptsOfBranchOnDate(branchId, date, cb, onError) {
+  if (!branchId || !date) return () => {};
+  return onSnapshot(
+    query(collection(db, "push_receipts"), where("branchId", "==", branchId), where("date", "==", date)),
+    (snap) => cb(snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean)),
+    (err) => { console.warn("observePushReceiptsOfBranchOnDate", err && err.code); if (onError) onError(err); }
+  );
+}
 export async function getPushReceipt(date, branchId, vehicleId) {
   const snap = await getDoc(doc(db, "push_receipts", receiptId(date, branchId, vehicleId)));
   return snap.exists() ? parsePushReceipt(snap.id, snap.data()) : null;
