@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.DailySchedule
@@ -39,11 +40,123 @@ import com.namwon.safetycheck.data.Vehicle
 /**
  * v1.2.4: 관리자(소팀장·본부·마스터) 현황 탭 — 차량 카드용 회차 요약 + 회차별 상태 배지.
  *  - 요약: "안전메시지 체크: X / N회 완료" (완료 초록 · 일부 주황/빨강 · 발송 회차 없음 회색)
- *  - 배지: ✅ HH:mm 완료 (제출시각) / ❌ HH:mm 미제출 / ⚠ HH:mm 놓침 / ⏳ HH:mm 예정
+ *  - 배지: ✅ MM-DD HH:mm 완료 (MM-DD HH:mm:ss) / ❌ MM-DD HH:mm 미제출 / ⚠ MM-DD HH:mm 놓침 / ⏳ MM-DD HH:mm 예정
  *  - 배지를 누르면 해당 회차 제출 상세 팝업
  * v1.2.6: 카드 하단 별도 구역(전체 폭) · 작고 컴팩트한 칩 · 항상 시간순(HH:mm 오름차순) ·
  *  삭제된 daily_schedules 문서에 남은 예전 제출 흔적은 제외(현재 존재하는 회차 기준)
+ * v1.2.8: 별도 박스형 구역 · 회차 칩에 날짜+시각(MM-DD HH:mm) · 제출 시각은 초까지(MM-DD HH:mm:ss) ·
+ *  예정/발송/확인(앱 열기) 시각 한 줄 서브 정보 · 실제 회차 기준 상태 배지(웹 rounds.js 와 동일 규칙)
  */
+
+data class StatusBadge(val text: String, val bg: Color, val fg: Color)
+
+data class RoundStatusSummary(
+    val total: Int = 0,
+    val done: Int = 0,
+    val unsubmitted: Int = 0,
+    val missed: Int = 0,
+    val pending: Int = 0,
+    val submittedAny: Int = 0,
+)
+
+data class BranchRoundSummary(
+    val targetVehicles: Int = 0,
+    val unsubmittedVehicles: Int = 0,
+    val submittedVehicles: Int = 0,
+    val sentSlots: Int = 0,
+    val doneSlots: Int = 0,
+    val pendingSlots: Int = 0,
+    val missedSlots: Int = 0,
+)
+
+/** 차량의 현재 존재하는 스케줄 회차 목록(시간순) — 웹 roundsOfVehicle 과 동일 */
+fun vehicleRoundsOf(
+    repo: SafetyRepository,
+    branchId: String,
+    date: String,
+    vehicleId: String,
+    schedules: List<DailySchedule>,
+    submissions: List<CheckSubmission>,
+): List<SafetyRound> =
+    repo.buildVehicleRounds(branchId, date, vehicleId, schedules, submissions)
+        .filter { it.schedule != null }
+        .sortedBy { TimeUtils.parseMinutes(it.time) ?: Int.MAX_VALUE }
+
+/** 회차 날짜 라벨 "MM-DD" — 스케줄/제출 날짜, 없으면 보고 있는 날짜 */
+fun roundDateLabel(round: SafetyRound, fallbackDate: String): String {
+    val raw = round.schedule?.date?.takeIf { it.isNotBlank() }
+        ?: round.submission?.date?.takeIf { it.isNotBlank() }
+        ?: fallbackDate
+    return if (raw.length >= 10) raw.substring(5, 10) else raw
+}
+
+/** v1.2.8: 회차별 상태 집계 — 발송 완료(status "sent") 회차만 total/done/unsubmitted 에 반영 */
+fun roundStatusSummary(rounds: List<SafetyRound>): RoundStatusSummary {
+    var total = 0; var done = 0; var unsubmitted = 0; var missed = 0; var pending = 0; var submittedAny = 0
+    for (r in rounds) {
+        if (r.isSubmitted) submittedAny += 1
+        val sc = r.schedule ?: continue
+        when {
+            sc.status == "sent" -> {
+                total += 1
+                if (r.isSubmitted) done += 1 else unsubmitted += 1
+            }
+            sc.isMissed -> missed += 1
+            else -> pending += 1
+        }
+    }
+    return RoundStatusSummary(total, done, unsubmitted, missed, pending, submittedAny)
+}
+
+/** v1.2.8: 차량 상태 배지 — 실제 회차별 미제출이 있으면 '제출 완료'가 아니라 '미제출 N회' */
+fun vehicleStatusBadge(
+    rounds: List<SafetyRound>,
+    submissions: List<CheckSubmission>,
+    hasReceipt: Boolean = false,
+): StatusBadge {
+    val st = roundStatusSummary(rounds)
+    return when {
+        st.unsubmitted > 0 -> StatusBadge("미제출 ${st.unsubmitted}회", PillRedBg, PillRedFg)
+        st.total > 0 && st.done == st.total -> StatusBadge("제출 완료", PillGreenBg, PillGreenFg)
+        st.total == 0 && submissions.isNotEmpty() -> StatusBadge("제출 완료", PillGreenBg, PillGreenFg)
+        st.missed > 0 -> StatusBadge("발송 놓침", PillRedBg, PillRedFg)
+        hasReceipt -> StatusBadge("수신됨(미제출)", PillBlueBg, PillBlueFg)
+        st.pending > 0 -> StatusBadge("발송 전", PillGrayBg, PillGrayFg)
+        else -> StatusBadge("미발송", PillGrayBg, PillGrayFg)
+    }
+}
+
+/** v1.2.8: 소팀 전체의 회차 기준 집계 (대상 차량 = 그날 발송 대상 스케줄이 있는 차량) */
+fun branchRoundSummary(
+    repo: SafetyRepository,
+    branchId: String,
+    date: String,
+    vehicles: List<Vehicle>,
+    schedules: List<DailySchedule>,
+    submissionsByVehicle: Map<String, List<CheckSubmission>>,
+): BranchRoundSummary {
+    var targetVehicles = 0; var unsubmittedVehicles = 0; var submittedVehicles = 0
+    var sentSlots = 0; var doneSlots = 0; var pendingSlots = 0; var missedSlots = 0
+    for (v in vehicles) {
+        val rounds = vehicleRoundsOf(repo, branchId, date, v.id, schedules, submissionsByVehicle[v.id] ?: emptyList())
+        val st = roundStatusSummary(rounds)
+        if (rounds.isNotEmpty()) targetVehicles += 1
+        sentSlots += st.total; doneSlots += st.done; pendingSlots += st.pending; missedSlots += st.missed
+        if (st.unsubmitted > 0) unsubmittedVehicles += 1
+        else if (st.submittedAny > 0) submittedVehicles += 1
+    }
+    return BranchRoundSummary(targetVehicles, unsubmittedVehicles, submittedVehicles, sentSlots, doneSlots, pendingSlots, missedSlots)
+}
+
+/** v1.2.8: 소팀 헤더 우측 상태 배지 — 실제 회차별 미제출이 있으면 '전원 제출' 대신 '미제출 N대' / '진행중' */
+fun branchStatusBadge(sum: BranchRoundSummary, hasSchedule: Boolean): StatusBadge = when {
+    sum.unsubmittedVehicles > 0 -> StatusBadge("미제출 ${sum.unsubmittedVehicles}대", PillRedBg, PillRedFg)
+    sum.sentSlots == 0 -> if (hasSchedule) StatusBadge("발송 전", PillBlueBg, PillBlueFg) else StatusBadge("일정 없음", PillGrayBg, PillGrayFg)
+    sum.pendingSlots > 0 || sum.missedSlots > 0 -> StatusBadge("진행중", PillAmberBg, PillAmberFg)
+    sum.targetVehicles > 0 && sum.submittedVehicles >= sum.targetVehicles -> StatusBadge("전원 제출", PillGreenBg, PillGreenFg)
+    else -> StatusBadge("진행중", PillAmberBg, PillAmberFg)
+}
+
 @Composable
 fun VehicleRoundBadges(
     repo: SafetyRepository,
@@ -53,21 +166,15 @@ fun VehicleRoundBadges(
     schedules: List<DailySchedule>,
     submissions: List<CheckSubmission>,
     branchName: String = "",
+    subInfo: String = "",
 ) {
     val rounds = remember(schedules, submissions, date, branchId, vehicle.id) {
-        repo.buildVehicleRounds(branchId, date, vehicle.id, schedules, submissions)
-            .filter { it.schedule != null }
-            .sortedBy { TimeUtils.parseMinutes(it.time) ?: Int.MAX_VALUE }
+        vehicleRoundsOf(repo, branchId, date, vehicle.id, schedules, submissions)
     }
     var detailRound by remember { mutableStateOf<SafetyRound?>(null) }
-
-    var total = 0
-    var done = 0
-    for (r in rounds) {
-        if (r.schedule?.status != "sent") continue
-        total += 1
-        if (r.isSubmitted) done += 1
-    }
+    val summary = roundStatusSummary(rounds)
+    val total = summary.total
+    val done = summary.done
     val summaryText = if (total == 0) "안전메시지 체크: 발송 회차 없음" else "안전메시지 체크: $done / ${total}회 완료"
     val (sumBg, sumFg) = when {
         total == 0 -> PillGrayBg to PillGrayFg
@@ -75,50 +182,49 @@ fun VehicleRoundBadges(
         done == 0 -> PillRedBg to PillRedFg
         else -> PillAmberBg to PillAmberFg
     }
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        )
-        Spacer(Modifier.height(6.dp))
-        Surface(color = sumBg, contentColor = sumFg, shape = RoundedCornerShape(50)) {
-            Text(
-                summaryText,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        if (rounds.isEmpty()) {
-            Text(
-                "이 날짜에는 알림 회차가 없습니다.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        // 회차 칩 — 작고 컴팩트하게 한 줄에 2개씩, 항상 시간순
-        rounds.chunked(2).forEach { pair ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                pair.forEach { r ->
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(11.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp)) {
+            Surface(color = sumBg, contentColor = sumFg, shape = RoundedCornerShape(50)) {
+                Text(
+                    summaryText,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            if (rounds.isEmpty()) {
+                Text(
+                    "이 날짜에는 알림 회차가 없습니다.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // 회차 칩 — 날짜+시각(MM-DD HH:mm) · 제출 시각은 초까지 · 한 줄에 하나씩 시간순
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                rounds.forEach { r ->
                     val sub = r.submission
                     val timeTxt = r.time.ifBlank { sub?.scheduledTime?.takeIf { it.isNotBlank() } ?: "-" }
+                    val whenTxt = "${roundDateLabel(r, date)} $timeTxt".trim()
                     val text: String
                     val bg: Color
                     val fg: Color
                     if (sub != null) {
-                        text = "✅ $timeTxt 완료 (${TimeUtils.formatClock(sub.submittedAt)})"
+                        text = "✅ $whenTxt 완료 (${TimeUtils.formatStampSec(sub.submittedAt)})"
                         bg = PillGreenBg; fg = PillGreenFg
                     } else if (r.schedule?.status == "sent") {
-                        text = "❌ $timeTxt 미제출"
+                        text = "❌ $whenTxt 미제출"
                         bg = PillRedBg; fg = PillRedFg
                     } else if (r.schedule?.isMissed == true) {
-                        text = "⚠ $timeTxt 놓침"
+                        text = "⚠ $whenTxt 놓침"
                         bg = PillRedBg; fg = PillRedFg
                     } else {
-                        text = "⏳ $timeTxt 예정"
+                        text = "⏳ $whenTxt 예정"
                         bg = PillGrayBg; fg = PillGrayFg
                     }
                     Surface(
@@ -127,7 +233,7 @@ fun VehicleRoundBadges(
                     ) {
                         Text(
                             text,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -135,7 +241,16 @@ fun VehicleRoundBadges(
                     }
                 }
             }
-            Spacer(Modifier.height(3.dp))
+            if (subInfo.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    subInfo,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 
@@ -161,7 +276,8 @@ private fun RoundSubmissionDetailDialog(
 ) {
     val sub = round.submission
     val timeTxt = round.time.ifBlank { sub?.scheduledTime?.takeIf { it.isNotBlank() } ?: "" }
-    val title = (if (timeTxt.isNotBlank()) "$timeTxt " else "") + "회차 제출 상세"
+    val whenTxt = "${roundDateLabel(round, date)} $timeTxt".trim()
+    val title = (if (whenTxt.isNotBlank()) "$whenTxt " else "") + "회차 제출 상세"
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -185,7 +301,7 @@ private fun RoundSubmissionDetailDialog(
                         else -> "아직 알림 발송 전입니다 (예정)."
                     }
                     StatusPill(
-                        "${timeTxt.ifBlank { "-" }} ${if (isSent) "미제출" else if (isMissed) "놓침" else "예정"}",
+                        "${whenTxt.ifBlank { "-" }} ${if (isSent) "미제출" else if (isMissed) "놓침" else "예정"}",
                         if (isSent || isMissed) PillRedBg else PillGrayBg,
                         if (isSent || isMissed) PillRedFg else PillGrayFg,
                     )
@@ -201,7 +317,7 @@ private fun RoundSubmissionDetailDialog(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill("✅ 제출 완료", PillGreenBg, PillGreenFg)
-                        StatusPill("제출 ${TimeUtils.formatStamp(sub.submittedAt)}", PillBlueBg, PillBlueFg)
+                        StatusPill("제출 ${TimeUtils.formatStampSec(sub.submittedAt)}", PillBlueBg, PillBlueFg)
                         StatusPill("BP근무자 ${sub.workerName.ifBlank { "-" }}", PillGrayBg, PillGrayFg)
                     }
                     val msgs = sub.safetyMessages

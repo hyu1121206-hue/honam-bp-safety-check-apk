@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -161,6 +162,9 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
     var csvBusy by remember { mutableStateOf(false) }
     var csvError by remember { mutableStateOf<String?>(null) }
+    // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
+    var collapsedBranches by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var accordionInit by remember { mutableStateOf(false) }
 
     LaunchedEffect(date, reloadKey) {
         loading = true
@@ -185,6 +189,12 @@ fun HqOverviewTab(repo: SafetyRepository) {
             receipts = load.receipts
             newsViews = load.newsViews
             inspections = load.inspections
+            // v1.2.8: 첫 로드 시 아코디언 기본 상태 — 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
+            if (!accordionInit) {
+                val activeIds = load.branches.filter { it.active }.map { it.id }
+                collapsedBranches = if (activeIds.size > 1) activeIds.drop(1).toSet() else emptySet()
+                accordionInit = true
+            }
         }.onFailure { message = it.message ?: "데이터를 불러오지 못했습니다." }
         loading = false
     }
@@ -215,8 +225,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
     // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/3건 (Y회) 배지)
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
+    val submissionsByVehicle = submissions.groupBy { it.vehicleId }
     val total = activeVehicles.size
-    val done = submittedIds.size
+    // v1.2.8: 상단 전체 제출 현황도 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다(모순 수정)
+    val done = activeVehicles.count { v ->
+        val vSubs = submissionsByVehicle[v.id] ?: emptyList()
+        val vst = roundStatusSummary(vehicleRoundsOf(repo, v.branchId, date, v.id, schedules[v.branchId] ?: emptyList(), vSubs))
+        vst.unsubmitted == 0 && vSubs.isNotEmpty()
+    }
     val receivedCount = activeVehicles.count { it.id in receiptByVehicle }
     val sentVehicleIds = activeVehicles.filter { v -> (schedules[v.branchId] ?: emptyList()).any { it.isSent } }.map { it.id }.toSet()
     val notReceivedCount = sentVehicleIds.count { it !in receiptByVehicle && it !in submittedIds }
@@ -244,6 +260,22 @@ fun HqOverviewTab(repo: SafetyRepository) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HqFilterChip("전체", branchFilter == "all") { branchFilter = "all" }
                 allActiveBranches.forEach { b -> HqFilterChip(b.displayTeamName, branchFilter == b.id) { branchFilter = b.id } }
+            }
+        }
+        // v1.2.8: 전체 펼치기 / 전체 접기 토글 (소팀이 2곳 이상이고 '전체' 볼 때)
+        if (allActiveBranches.size > 1 && branchFilter == "all") {
+            val allCollapsed = allActiveBranches.all { it.id in collapsedBranches }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "소팀 ${allActiveBranches.size}곳 · 소팀 머리글을 눌러 접기/펼치기",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = {
+                    collapsedBranches = if (allCollapsed) emptySet() else allActiveBranches.map { it.id }.toSet()
+                }) { Text(if (allCollapsed) "전체 펼치기" else "전체 접기") }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -354,11 +386,22 @@ fun HqOverviewTab(repo: SafetyRepository) {
             val vehicles = (vehiclesByBranch[branch.id] ?: emptyList()).filter { it.active }
             val branchSubs = submissions.filter { it.branchId == branch.id }
             val subsByVehicle = branchSubs.groupBy { it.vehicleId }
-            val subMap = SafetyRepository.latestByVehicle(branchSubs)
-            val bDone = vehicles.count { it.id in subMap }
+            val dayScheds = schedules[branch.id] ?: emptyList()
+            val branchSchedule = repo.pickScheduleOnDate(dayScheds) ?: dayScheds.firstOrNull()
+            // v1.2.8: 실제 회차 기준 상태 배지 — '전원 제출'과 '미제출 1' 모순 수정
+            val brSum = branchRoundSummary(repo, branch.id, date, vehicles, dayScheds, subsByVehicle)
+            val brBadge = branchStatusBadge(brSum, hasSchedule = dayScheds.isNotEmpty())
+            val collapsed = branchFilter == "all" && branch.id in collapsedBranches
+            val (iDone, iIssue, iNone) = inspectionStatusCounts(vehicles, inspections)
             Spacer(Modifier.height(10.dp))
             SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // ---- 소팀 카드 헤더 (누르면 접기/펼치기) ----
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
+                        collapsedBranches = if (branch.id in collapsedBranches) collapsedBranches - branch.id else collapsedBranches + branch.id
+                    },
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text(branch.displayTeamName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
@@ -367,167 +410,96 @@ fun HqOverviewTab(repo: SafetyRepository) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                    StatusPill(
-                        if (bDone == vehicles.size && vehicles.isNotEmpty()) "전원 제출" else "$bDone/${vehicles.size} 제출",
-                        if (bDone == vehicles.size && vehicles.isNotEmpty()) PillGreenBg else PillBlueBg,
-                        if (bDone == vehicles.size && vehicles.isNotEmpty()) PillGreenFg else PillBlueFg,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                val dayScheds = schedules[branch.id] ?: emptyList()
-                val branchSchedule = repo.pickScheduleOnDate(dayScheds) ?: dayScheds.firstOrNull()
-                Text(
-                    when {
-                        branchSchedule == null -> "알림 일정 없음 (미발송)"
-                        branchSchedule.isSent -> "알림 ${branchSchedule.time} 발송 완료" + (branchSchedule.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: "")
-                        branchSchedule.isMissed -> "알림 ${branchSchedule.time} 놓침"
-                        else -> "알림 ${branchSchedule.time} 예정 (아직 발송 전)"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when {
-                        branchSchedule?.isSent == true -> PillGreenFg
-                        branchSchedule?.isMissed == true -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                )
-                // v1.2.0: 소팀별 정기점검 요약 — 남원BP소팀 · 대상 N대 · 완료 X · 불량 Y · 미제출 Z
-                val (iDone, iIssue, iNone) = inspectionStatusCounts(vehicles, inspections)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(branch.displayTeamName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(6.dp))
-                    Text("· 대상 ${vehicles.size}대 · 완료 $iDone · 불량 $iIssue · 미제출 $iNone", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                }
-                Text("정기점검(블랙박스·사다리 이번 달 · 소화기 이번 분기) 3종 모두 제출 시 '완료', 불량 1건 이상은 '불량'", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { if (vehicles.isEmpty()) 0f else bDone.toFloat() / vehicles.size },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                if (vehicles.isEmpty()) {
-                    EmptyHint("등록된 차량이 없습니다.")
-                }
-                vehicles.sortedBy { it.callsign }.forEach { v ->
-                    val sub = subMap[v.id]
-                    val receipt = receiptByVehicle[v.id]
-                    val sent = branchSchedule?.isSent == true
-                    val badgeText: String
-                    val badgeBg: androidx.compose.ui.graphics.Color
-                    val badgeFg: androidx.compose.ui.graphics.Color
-                    when {
-                        sub != null -> { badgeText = "제출 완료"; badgeBg = PillGreenBg; badgeFg = PillGreenFg }
-                        receipt != null -> { badgeText = "수신됨(미제출)"; badgeBg = PillBlueBg; badgeFg = PillBlueFg }
-                        sent -> { badgeText = "발송됨(수신 대기)"; badgeBg = PillAmberBg; badgeFg = PillAmberFg }
-                        else -> { badgeText = "미발송"; badgeBg = PillGrayBg; badgeFg = PillGrayFg }
-                    }
-                    val schedText = when {
-                        branchSchedule == null -> "알림 일정 없음"
-                        branchSchedule.isMissed -> "예정 ${branchSchedule.time} · 발송 놓침"
-                        sent -> "예정 ${branchSchedule.time} · 발송 " + (branchSchedule.sentAt?.let { TimeUtils.formatClock(it) } ?: "완료")
-                        else -> "예정 ${branchSchedule.time} · 발송 전"
-                    }
-                    val recvText = when {
-                        receipt != null && receipt.receivedAtMs > 0L -> {
-                            val how = if (receipt.source == "app_open") "확인(앱 열기)" else "수신"
-                            val opened = receipt.openedAtMs?.takeIf { it > 0L && it != receipt.receivedAtMs }
-                            "$how ${TimeUtils.formatClock(receipt.receivedAtMs)}" +
-                                (opened?.let { " · 열람 ${TimeUtils.formatClock(it)}" } ?: "")
-                        }
-                        sent -> "수신 기록 없음(대기)"
-                        else -> "수신 전"
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
+                        Spacer(Modifier.height(4.dp))
+                        // v1.2.0/v1.2.8: 소팀별 정기점검 요약 배지 — 대상 N대 · 완료 X · 불량 Y · 미제출 Z
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(50),
+                        ) {
                             Text(
-                                v.displayTitle,
-                                fontWeight = FontWeight.SemiBold,
+                                "정기점검 · 대상 ${vehicles.size}대 · 완료 $iDone · 불량 $iIssue · 미제출 $iNone",
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
-                            // v1.2.2: 가입 완료 · 로그인 상태 배지 (차량 관리 탭과 동일한 판정 · 실시간)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                VehicleJoinPill(v)
-                                VehicleLoginPill(v.isLoggedIn)
-                            }
-                            val loginMeta = vehicleLoginMeta(v)
-                            if (loginMeta.isNotEmpty()) {
-                                Text(loginMeta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            TextButton(onClick = { logTarget = v }) { Text("로그인 기록") }
-                            Text(
-                                "$schedText · $recvText",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (receipt != null) PillBlueFg else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            // v1.1.1: 안전 뉴스 시청 배지 — 안전뉴스 X/3건 (Y회) / 미시청
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val nv = newsViewByVehicle[v.id]
-                                NewsViewBadge(nv)
-                                newsViewRecentText(nv)?.let { recent ->
-                                    Text(
-                                        recent,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            // v1.2.0: 3종 점검 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
-                            VehicleInspectionBadges(
-                                vehicle = v,
-                                vehicleInspections = inspections.filter { it.vehicleId == v.id },
-                                branchName = branch.displayTeamName,
-                            )
-                            if (sub != null) {
-                                Text(
-                                    "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 ${sub.checkedMessageIndices.size}/${sub.safetyMessages.size} 체크 · ${sub.confirmText}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = PillGreenFg,
-                                )
-                                if (sub.weather.isNotBlank() || sub.hasPhoto) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    ) {
-                                        if (sub.weather.isNotBlank()) StatusPill(sub.weather, PillBlueBg, PillBlueFg)
-                                        if (sub.hasPhoto && sub.photoBase64 != null) {
-                                            PhotoThumbnail(photoBase64 = sub.photoBase64, size = 48, onClick = { zoomPhoto = sub.photoBase64 })
-                                        }
-                                    }
-                                }
-                                if (sub.memo.isNotBlank()) {
-                                    Text("메모: ${sub.memo}", style = MaterialTheme.typography.bodySmall)
-                                }
-                            } else {
-                                Text(
-                                    "미제출 · ${PhoneUtils.pretty(v.phone)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
                         }
-                        StatusPill(badgeText, badgeBg, badgeFg)
-                        Spacer(Modifier.width(4.dp))
-                        IconButton(onClick = { dialPhone(context, v.phone) }) {
-                            Icon(Icons.Default.Phone, contentDescription = "전화", tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            when {
+                                branchSchedule == null -> "알림 일정 없음 (미발송)"
+                                branchSchedule.isSent -> "알림 ${branchSchedule.time} 발송 완료" + (branchSchedule.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: "")
+                                branchSchedule.isMissed -> "알림 ${branchSchedule.time} 놓침"
+                                else -> "알림 ${branchSchedule.time} 예정 (아직 발송 전)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                branchSchedule?.isSent == true -> PillGreenFg
+                                branchSchedule?.isMissed == true -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (collapsed) {
+                            Text(
+                                "안전메시지 체크 ${brSum.doneSlots} / ${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대 · 예정 ${brSum.pendingSlots}회",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
-                    // v1.2.6: 안전메시지 체크 X / N회 완료 요약 + 회차별 칩 — 카드 하단 별도 구역(전체 폭) · 작고 컴팩트 · 항상 시간순
-                    VehicleRoundBadges(
-                        repo = repo,
-                        branchId = branch.id,
-                        date = date,
-                        vehicle = v,
-                        schedules = dayScheds,
-                        submissions = subsByVehicle[v.id] ?: emptyList(),
-                        branchName = branch.displayTeamName,
+                    Column(horizontalAlignment = Alignment.End) {
+                        StatusPill(brBadge.text, brBadge.bg, brBadge.fg)
+                        Spacer(Modifier.height(4.dp))
+                        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+                            Text(
+                                if (collapsed) "▼" else "▲",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+                if (!collapsed) {
+                    Text(
+                        "정기점검(블랙박스·사다리 이번 달 · 소화기 이번 분기) 3종 모두 제출 시 '완료', 불량 1건 이상은 '불량'",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { if (brSum.targetVehicles == 0) 0f else brSum.submittedVehicles.toFloat() / brSum.targetVehicles },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (vehicles.isEmpty()) {
+                        EmptyHint("등록된 차량이 없습니다.")
+                    }
+                    vehicles.sortedBy { it.callsign }.forEachIndexed { idx, v ->
+                        if (idx > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
+                        VehicleCardSections(
+                            repo = repo,
+                            branchId = branch.id,
+                            date = date,
+                            branchName = branch.displayTeamName,
+                            vehicle = v,
+                            schedules = dayScheds,
+                            submissions = subsByVehicle[v.id] ?: emptyList(),
+                            receipt = receiptByVehicle[v.id],
+                            newsView = newsViewByVehicle[v.id],
+                            inspections = inspections.filter { it.vehicleId == v.id },
+                            onLoginLog = { logTarget = v },
+                            onPhotoZoom = { zoomPhoto = it },
+                        )
+                    }
                 }
             }
         }

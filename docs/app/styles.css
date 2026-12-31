@@ -247,3 +247,36 @@ select.input { padding-right: 30px; }
 .round-block .round-summary { font-size: 11.5px; padding: 2px 8px; align-self: flex-start; }
 .round-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .round-block .round-chip { font-size: 11px; padding: 2px 7px; border: 0; cursor: pointer; font-family: inherit; line-height: 1.35; }
+
+/* v1.2.8: 소팀 카드 아코디언 + 차량 카드 항목별 구역 분리 */
+.branch-head { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; border-radius: 8px; }
+.branch-head:focus-visible { outline: 3px solid var(--royal); outline-offset: 3px; }
+.branch-head-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.branch-arrow { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 7px; border-radius: 9px; background: var(--surface2); border: 1px solid var(--line); color: var(--royal); font-weight: 800; font-size: 12px; }
+.branch-summary-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 5px; margin-bottom: 2px; }
+.summary-badge { display: inline-block; padding: 3px 9px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line); font-size: 11.5px; font-weight: 800; color: var(--royal); white-space: nowrap; }
+
+.v-card { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.v-head { display: flex; align-items: flex-start; gap: 8px; }
+.v-head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.v-title { font-size: 16px; font-weight: 800; color: var(--text); line-height: 1.25; word-break: break-word; }
+.v-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.v-meta { font-size: 11.5px; color: var(--muted); }
+.v-head-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.v-actions { display: flex; align-items: center; gap: 5px; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 34px; border-radius: 9px; border: 1.5px solid var(--line); background: #fff; color: var(--royal); text-decoration: none; font-size: 16px; line-height: 1; }
+.icon-btn:active { opacity: 0.75; }
+
+.v-section { margin-top: 8px; padding: 8px 10px; border-radius: 11px; background: var(--surface2); border: 1px solid var(--line); min-width: 0; }
+.v-section-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.v-section-label { font-size: 11.5px; font-weight: 800; color: var(--muted); letter-spacing: -0.1px; }
+.v-subline { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.v-ellipsis { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.v-section .round-block { margin-top: 0; padding-top: 0; border-top: 0; gap: 5px; }
+.v-section .round-summary { font-size: 12px; padding: 2px 9px; }
+.v-section .round-chip { font-size: 11.5px; padding: 3px 8px; }
+.v-grid3 { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+.v-grid3 .pill { display: block; width: 100%; text-align: center; padding: 6px 4px; font-size: 11.5px; border-radius: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-last-line { font-size: 12.5px; color: var(--green); font-weight: 800; margin-top: 4px; word-break: break-word; }
+.v-last-empty { font-size: 12.5px; color: var(--red); font-weight: 800; margin-top: 4px; }
+.v-last-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }

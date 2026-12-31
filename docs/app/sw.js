@@ -32,8 +32,11 @@
            '01시 이후 심야 지연출발은 휴게시간 사용 외 소명 불가.' 포함 · 세트마다 다른 마지막 당부 문구.
    v127-2: v1.2.7 — 안전 점검스케줄 맨 위 상단 [① 발송 대상 차량 선택] 체크박스(기본 0대 미선택 · 직접 체크 · 전체 선택/해제 ·
            1대 이상 필수) → daily_schedules.targetVehicleIds 저장 · 체크된 차량에만 발송(dispatch_pushes)·표시(vehicle)·
-           집계(manager·admin·RoundBadges) · 요청 리스트 '대상: 전체/선택 N대' 배지 · 7일치 랜덤 생성도 대상 차량 적용. */
-const CACHE = 'honam-safety-on-pwa-v127-2';
+           집계(manager·admin·RoundBadges) · 요청 리스트 '대상: 전체/선택 N대' 배지 · 7일치 랜덤 생성도 대상 차량 적용.
+   v128-1: v1.2.8 — 마스터·본부 [현황] 소팀 카드 접기/펼치기(아코디언 · 첫 소팀만 펼침 · 전체 펼치기/전체 접기 · ▼/▲) ·
+           차량 카드 항목별 구역 분리(① 헤더 ② 안전메시지 체크 ③ 정기점검 3종 그리드 ④ 안전뉴스 말줄임 ⑤ 마지막 제출) ·
+           회차 칩 날짜+시각(MM-DD HH:mm) · 제출 시각 초까지(MM-DD HH:mm:ss) · 실제 회차 기준 상태 배지(미제출 N대/진행중) 모순 수정. */
+const CACHE = 'honam-safety-on-pwa-v128-1';
 const SHELL = [
   './',
   './index.html',
@@ -50,6 +53,7 @@ const SHELL = [
   './js/manager.js',
   './js/admin.js',
   './js/rounds.js',
+  './js/vehiclecard.js',
   './js/app.js',
   '../assets/icon-192.png',
   '../assets/icon-512.png',

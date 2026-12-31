@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -889,9 +890,15 @@ fun VehicleInspectionBadges(
     vehicleInspections: List<MonthlyInspection>,
     branchName: String,
     onOpenDetail: ((String) -> Unit)? = null,
+    // v1.2.8: 현황 카드 정기점검 구역 — 3등분 그리드(가로 꽉 채움)
+    fillWidth: Boolean = false,
 ) {
     var detailType by remember { mutableStateOf<String?>(null) }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = if (fillWidth) Modifier.fillMaxWidth().padding(top = 6.dp) else Modifier.padding(top = 4.dp),
+    ) {
         INSPECTION_TYPES.forEach { t ->
             val list = vehicleInspections.inCurrentPeriod(t.key)
             val status = inspectionStatusOf(list)
@@ -899,14 +906,16 @@ fun VehicleInspectionBadges(
             val fg = when (status) { "done" -> PillGreenFg; "issue" -> PillRedFg; else -> PillGrayFg }
             Surface(
                 color = bg, contentColor = fg, shape = RoundedCornerShape(50),
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                modifier = (if (fillWidth) Modifier.weight(1f) else Modifier).clip(RoundedCornerShape(50)).clickable {
                     if (onOpenDetail != null) onOpenDetail(t.key) else detailType = t.key
                 },
             ) {
                 Text(
                     "${t.label}: ${inspectionStatusLabel(status)}",
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = if (fillWidth) 4.dp else 10.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    textAlign = if (fillWidth) TextAlign.Center else TextAlign.Start,
                 )
             }
         }

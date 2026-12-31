@@ -193,6 +193,12 @@ export function formatClock(ms) {
   const d = new Date(v);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+/** v1.2.8: 제출 시각 표시용 — "MM-DD HH:mm:ss" (예: 12-31 18:33:14) */
+export function formatStampSec(ms) {
+  const v = safeLong(ms); if (!v || v <= 0) return "";
+  const d = new Date(v);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
 export function fullDateTime(ms) {
   const v = safeLong(ms); if (!v || v <= 0) return "";
   const d = new Date(v);

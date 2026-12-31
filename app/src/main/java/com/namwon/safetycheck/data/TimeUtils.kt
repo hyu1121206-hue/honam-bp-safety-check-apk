@@ -12,6 +12,7 @@ object TimeUtils {
     private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
     private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     private val STAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+    private val STAMP_SEC_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
     private val FULL_STAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     private val CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -80,6 +81,10 @@ object TimeUtils {
     /** 예: "12-30 04:23" */
     fun formatStamp(ms: Long): String =
         LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()).format(STAMP_FMT)
+
+    /** v1.2.8: 제출 시각 표시용 — 예: "12-31 18:33:14" (초까지) */
+    fun formatStampSec(ms: Long): String =
+        LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()).format(STAMP_SEC_FMT)
 
     /** v1.2.2: 로그인 기록용 — 예: "2026-12-31 17:54:12" */
     fun formatFullDateTime(ms: Long): String =

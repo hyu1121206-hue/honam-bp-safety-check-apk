@@ -71,6 +71,7 @@ import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGES
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.MonthlyInspection
 import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.SafetyTemplate
@@ -486,6 +487,8 @@ private data class BranchTodayLoad(
     val schedules: List<DailySchedule>,
     val newsViews: List<NewsView>,
     val inspections: List<MonthlyInspection> = emptyList(),
+    // v1.2.8: 확인(앱 열기)/수신 시각을 안전메시지 체크 구역 서브 정보로 표시
+    val receipts: List<PushReceipt> = emptyList(),
 )
 
 @Composable
@@ -500,6 +503,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
     // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 기록 — 차량 카드 배지 + 상세 모달
     var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
+    // v1.2.8: 푸시 수신 기록 — 예정/발송/확인(앱 열기) 시각 서브 정보
+    var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -520,13 +525,15 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             val scs = repo.listSchedulesOnDate(branchId, today)
             val nvs = runCatching { repo.listNewsViewsOnDate(today, onlyBranchId = branchId) }.getOrDefault(emptyList())
             val insps = runCatching { repo.listInspectionsForOverview(branchId) }.getOrDefault(emptyList())
-            BranchTodayLoad(v, s, scs, nvs, insps)
+            val rcs = runCatching { repo.listPushReceiptsOnDate(today).filter { it.branchId == branchId } }.getOrDefault(emptyList())
+            BranchTodayLoad(v, s, scs, nvs, insps, rcs)
         }.onSuccess { load ->
             vehicles = load.vehicles
             submissions = load.submissions
             schedules = load.schedules
             newsViews = load.newsViews
             inspections = load.inspections
+            receipts = load.receipts
             message = null
         }.onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
@@ -553,11 +560,24 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             }
         }
     }
+    // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신
+    LaunchedEffect(today) {
+        runCatching {
+            repo.observePushReceiptsOnDate(today).collect { list ->
+                receipts = list.filter { it.branchId == branchId }
+            }
+        }
+    }
 
     val subsByVehicle = submissions.groupBy { it.vehicleId }
-    val subMap = SafetyRepository.latestByVehicle(submissions)
+    val receiptByVehicle = receipts.associateBy { it.vehicleId }
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
-    val done = vehicles.count { it.id in subMap }
+    // v1.2.8: 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다
+    val done = vehicles.count { v ->
+        val vSubs = subsByVehicle[v.id] ?: emptyList()
+        val vst = roundStatusSummary(vehicleRoundsOf(repo, branchId, today, v.id, schedules, vSubs))
+        vst.unsubmitted == 0 && vSubs.isNotEmpty()
+    }
     val scs = schedules
     val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
     // 가입 완료(앱 연결됨) 차량 우선, 그 다음 호출부호 순
@@ -727,88 +747,22 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         }
 
         sortedVehicles.forEach { v ->
-            val sub = subMap[v.id]
             Spacer(Modifier.height(8.dp))
             SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(v.displayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            VehicleJoinPill(v)
-                            VehicleLoginPill(v.isLoggedIn)
-                        }
-                        val loginMeta = vehicleLoginMeta(v)
-                        if (loginMeta.isNotEmpty()) {
-                            Text(loginMeta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { logTarget = v }) { Text("로그인 기록") }
-                        // v1.1.1: 안전 뉴스 시청 배지 — 안전뉴스 X/3건 (Y회) / 미시청
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val nv = newsViewByVehicle[v.id]
-                            NewsViewBadge(nv)
-                            newsViewRecentText(nv)?.let { recent ->
-                                Text(
-                                    recent,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        // v1.2.0: 블랙박스·사다리·소화기 3종 점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
-                        VehicleInspectionBadges(
-                            vehicle = v,
-                            vehicleInspections = inspections.filter { it.vehicleId == v.id },
-                            branchName = branch.displayTeamName,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        if (sub != null) {
-                            val totalMsgs = sub.safetyMessages.size
-                            val checkedMsgs = sub.checkedMessageIndices.count { it in 0 until totalMsgs }
-                            Text(
-                                "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 $checkedMsgs/$totalMsgs 체크 · ${sub.confirmText}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = PillGreenFg,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (sub.weather.isNotBlank() || sub.hasPhoto) {
-                                Spacer(Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (sub.weather.isNotBlank()) StatusPill(sub.weather, PillBlueBg, PillBlueFg)
-                                    if (sub.hasPhoto && sub.photoBase64 != null) {
-                                        PhotoThumbnail(photoBase64 = sub.photoBase64, size = 56, onClick = { zoomPhoto = sub.photoBase64 })
-                                    }
-                                }
-                            }
-                            if (sub.memo.isNotBlank()) {
-                                Text("특이사항: ${sub.memo}", style = MaterialTheme.typography.bodySmall)
-                            }
-                        } else {
-                            Text(
-                                "미제출 — 확인이 필요합니다.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    FilledTonalButton(onClick = { dialPhone(context, v.phone) }) {
-                        Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.width(18.dp).height(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("전화")
-                    }
-                }
-                // v1.2.6: 안전메시지 체크 X / N회 완료 요약 + 회차별 칩 — 카드 하단 별도 구역(전체 폭) · 작고 컴팩트 · 항상 시간순
-                VehicleRoundBadges(
+                // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
+                VehicleCardSections(
                     repo = repo,
                     branchId = branchId,
                     date = today,
+                    branchName = branch.displayTeamName,
                     vehicle = v,
                     schedules = scs,
                     submissions = subsByVehicle[v.id] ?: emptyList(),
-                    branchName = branch.displayTeamName,
+                    receipt = receiptByVehicle[v.id],
+                    newsView = newsViewByVehicle[v.id],
+                    inspections = inspections.filter { it.vehicleId == v.id },
+                    onLoginLog = { logTarget = v },
+                    onPhotoZoom = { zoomPhoto = it },
                 )
             }
         }
