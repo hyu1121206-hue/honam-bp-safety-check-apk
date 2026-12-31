@@ -218,9 +218,7 @@ async function renderBranchesTab(host, { token, session, isMaster }) {
   let alive = true;
 
   const loadApk = async () => { state.apkUrl = await core.getApkDownloadUrl().catch(() => ""); };
-  const unsub = core.observeBranches((list) => { state.branches = list; state.loading = false; render(); });
   await loadApk();
-  render();
 
   const render = () => {
     if (!alive || token !== state.token) return;
@@ -334,6 +332,7 @@ async function renderBranchesTab(host, { token, session, isMaster }) {
     });
   }
 
+  const unsub = core.observeBranches((list) => { state.branches = list; state.loading = false; render(); });
   render();
   return () => { alive = false; try { unsub(); } catch {} };
 }
@@ -344,8 +343,7 @@ async function renderHqAdminsTab(host, { token, session, isMaster }) {
   const rootEl = el("div", {});
   host.appendChild(rootEl);
   let alive = true;
-
-  const unsub = core.observeHqAdmins((list) => { state.admins = list; state.loading = false; render(); });
+  let unsub = null;
 
   function openHqDialog(admin) {
     let name = admin ? admin.name : "", phone = admin ? prettyPhone(admin.phone) : "", pin = "";
@@ -433,8 +431,9 @@ async function renderHqAdminsTab(host, { token, session, isMaster }) {
     }
     rootEl.appendChild(el("div", { class: "small muted mt10", text: isMaster ? "개발자 마스터 계정은 Firebase 콘솔의 system_config/master_admin 문서에서 관리합니다." : "본부 관리자 등록·초대·승인은 마스터만 할 수 있습니다." }));
   };
+  unsub = core.observeHqAdmins((list) => { state.admins = list; state.loading = false; render(); });
   render();
-  return () => { alive = false; try { unsub(); } catch {} };
+  return () => { alive = false; try { if (unsub) unsub(); } catch {} };
 }
 
 /* ================= 발송 로그 (마스터) ================= */
