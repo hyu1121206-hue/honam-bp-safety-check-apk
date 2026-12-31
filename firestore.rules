@@ -373,7 +373,11 @@ service cloud.firestore {
 
       // v1.0.6: 승인된 지사팀장 본인의 [내 PIN 변경] — managerPinHash(SHA-256 64자리 hex)만 변경 가능
       //  (managerPhone · approvalStatus 등 다른 필드는 변조할 수 없음)
-      allow update: if isActiveManager() && branchId == branchOf();
+      allow update: if isActiveManager() && !isBlocked() && !maintenanceLocked()
+        && branchId == branchOf()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['managerPinHash', 'updatedAt'])
+        && request.resource.data.managerPinHash is string
+        && request.resource.data.managerPinHash.matches('^[0-9a-f]{64}$');
 
       // 승인 대기 중인 지사팀장(신청자): 승인 요청 기록 + FCM 토큰만 (본인이 입력한 번호 그대로 유지)
       allow update: if dataAccessAllowed() && roleOf() == 'branch_manager'
@@ -385,10 +389,18 @@ service cloud.firestore {
              .hasOnly(['requestedAt', 'requestedPhone', 'phoneMatched', 'managerFcmToken', 'updatedAt'])
         && request.resource.data.get('requestedPhone', '') == phoneOf();
 
-      // PROBE-TEMP
+      // v1.0.6: 승인 해제/거절/대기 상태인 소팀장 본인의 [재승인 요청하기]
+      //  approvalStatus 를 PENDING 으로 올리고 신청 기록만 갱신할 수 있습니다.
+      //  (승인 자체는 기존처럼 마스터만 가능)
       allow update: if dataAccessAllowed() && roleOf() == 'branch_manager'
         && branchOf() == branchId
-        && request.resource.data.get('approvalStatus', '') == 'PENDING';
+        && resource.data.get('managerActive', false) == true
+        && (resource.data.get('managerTitle', '') == bind().get('name', '')
+            || resource.data.get('managerName', '') == bind().get('name', ''))
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['approvalStatus', 'requestedAt', 'requestedPhone', 'phoneMatched', 'updatedAt'])
+        && request.resource.data.get('approvalStatus', '') == 'PENDING'
+        && request.resource.data.get('requestedPhone', '') == phoneOf();
 
       // 지사 삭제: 마스터·본부 관리자만 가능 (소팀장 권한·지사 접근이 함께 끊김)
       allow delete: if dataAccessAllowed() && (isActiveMaster() || (isActiveHq() && !isBlocked() && !maintenanceLocked()));
@@ -647,6 +659,11 @@ service cloud.firestore {
         && request.resource.data.detail is string && request.resource.data.detail.size() <= 300;
       allow update: if false;
       allow delete: if isActiveMaster();
+    }
+
+    // PROBE-TEMP-DEPLOY-TEST (삭제 예정)
+    match /probe_test/{id} {
+      allow read, write: if true;
     }
   }
 }
