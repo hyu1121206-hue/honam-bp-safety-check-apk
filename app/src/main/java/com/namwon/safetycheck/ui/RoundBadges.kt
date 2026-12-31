@@ -122,7 +122,8 @@ fun vehicleStatusBadge(
     return when {
         st.unsubmitted > 0 -> StatusBadge("미제출 ${st.unsubmitted}회", PillRedBg, PillRedFg)
         st.total > 0 && st.done == st.total -> StatusBadge("제출 완료", PillGreenBg, PillGreenFg)
-        st.total == 0 && submissions.isNotEmpty() -> StatusBadge("제출 완료", PillGreenBg, PillGreenFg)
+        // v1.2.11: 삭제된 스케줄에 남은 제출 흔적이 아니라 현재 살아 있는 회차에 짝지어진 제출만 인정
+        st.total == 0 && rounds.any { it.submission != null } -> StatusBadge("제출 완료", PillGreenBg, PillGreenFg)
         st.missed > 0 -> StatusBadge("발송 놓침", PillRedBg, PillRedFg)
         hasReceipt -> StatusBadge("수신됨(미제출)", PillBlueBg, PillBlueFg)
         st.pending > 0 -> StatusBadge("발송 전", PillGrayBg, PillGrayFg)

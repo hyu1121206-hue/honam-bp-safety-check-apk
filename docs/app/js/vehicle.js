@@ -48,6 +48,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     inspections: [], expandedInsp: new Set(), branchName: "", loading: true, message: null, info: null, tab: "home",
     // v1.2.4: 차량 안전체크 — 최근 24시간 기본(checkDate = null) + 날짜별 넘김(checkDate = "YYYY-MM-DD")
     allSchedules: [], allSubmissions: [], checkDate: null,
+    // v1.2.11: 차량 안전체크 회차 카드 아코디언 펼침 상태
+    checkExpanded: new Map(),
   };
   let dialogOpen = false;
   // v1.2.5: 현재 열려 있는 회차 모달 { modal, scheduleId, close } — 관리자가 해당 알림을 삭제하면 안전하게 닫습니다.
@@ -380,31 +382,63 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         ? "오늘 발송된 안전 알림이 없습니다. 소팀장이 안전 알림을 등록하면 이 화면에 표시됩니다."
         : `${dayLabel(viewDate)}에는 발송된 안전 알림이 없습니다.` }));
     }
+    // v1.2.11: 회차별 알림 카드 아코디언 — 헤더(시각·주야·상태·▼/▲)를 누르면 접힘/펼침.
+    //   기본값: 이미 제출한 회차는 접힘, 아직 제출 전(예정·미제출)인 회차는 펼침.
+    const roundKey = (r, rDate) => r.key || r.docId || (r.schedule && r.schedule.id) || `${rDate || todayStr}|${r.time || ""}`;
+    const isRoundOpen = (r, rDate) => {
+      const k = roundKey(r, rDate);
+      if (!state.checkExpanded.has(k)) state.checkExpanded.set(k, !r.isSubmitted);
+      return state.checkExpanded.get(k);
+    };
+    if (rs.length) {
+      bodyEl.appendChild(el("div", { class: "row row-wrap mt6" }, [
+        button("전체 펼치기", () => { rs.forEach((r) => state.checkExpanded.set(roundKey(r, r.roundDate || todayStr), true)); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
+        button("전체 접기", () => { rs.forEach((r) => state.checkExpanded.set(roundKey(r, r.roundDate || todayStr), false)); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      ]));
+    }
     for (const r of rs) {
       const sub = r.submission;
       const rDate = r.roundDate || todayStr;
-      const c = card();
-      c.appendChild(el("div", { class: "row row-between" }, [
-        el("div", { class: "row row-wrap" }, [
+      const open = isRoundOpen(r, rDate);
+      const toggle = () => { state.checkExpanded.set(roundKey(r, rDate), !isRoundOpen(r, rDate)); render(); };
+      const c = card(el("div", {
+        class: "row row-between acc-head", role: "button", tabindex: "0", "aria-expanded": String(open),
+        on: {
+          click: toggle,
+          keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } },
+        },
+      }, [
+        el("div", { class: "row row-wrap grow" }, [
           timeBadge(r.time),
           el("strong", { style: { fontSize: "16px" }, text: r.time ? `${r.time} 알림` : "안전 알림" }),
+          roundStatusPill(r),
         ]),
-        roundStatusPill(r),
+        el("span", { class: "acc-arrow", text: open ? "▲" : "▼", "aria-hidden": "true" }),
       ]));
-      if (rDate !== todayStr) {
-        c.appendChild(el("div", { class: "small muted mt6", text: `알림 날짜 · ${dayLabel(rDate)} (${rDate})` }));
+      if (open) {
+        const body = el("div", { class: "acc-body" });
+        if (rDate !== todayStr) {
+          body.appendChild(el("div", { class: "small muted mb6", text: `알림 날짜 · ${dayLabel(rDate)} (${rDate})` }));
+        }
+        const msgs = (r.messages && r.messages.length) ? r.messages : null;
+        if (msgs) {
+          body.appendChild(el("div", { class: "field-label", text: `안전 문구 ${msgs.length}개` }));
+          msgs.forEach((m, i) => body.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
+        } else {
+          body.appendChild(el("div", { class: "small", text: r.summary || "안전 문구를 불러오는 중입니다." }));
+        }
+        if (sub) {
+          body.appendChild(el("div", { class: "small muted mt6", text: `BP근무자 ${sub.workerName || "-"} · 제출 ${formatStamp(sub.submittedAt)}` }));
+        } else if (r.schedule && !r.schedule.isSent && !r.schedule.isMissed) {
+          body.appendChild(el("div", { class: "small muted mt6", text: "알림 예정 · 알림이 오면 이 카드에서 바로 작성합니다." }));
+        }
+        body.appendChild(el("div", { class: "mt10" }, [
+          r.isSubmitted
+            ? button("보기 / 수정", () => openCheckDialog(r, false, rDate), "outline", { class: "btn btn-outline btn-block" })
+            : button("▶ 안전체크 작성하기", () => openCheckDialog(r, true, rDate), "primary", { class: "btn btn-primary btn-block", disabled: !r.schedule }),
+        ]));
+        c.appendChild(body);
       }
-      c.appendChild(el("div", { class: "small mt6", text: r.summary || "안전 문구를 불러오는 중입니다." }));
-      if (sub) {
-        c.appendChild(el("div", { class: "small muted mt6", text: `BP근무자 ${sub.workerName || "-"} · 제출 ${formatStamp(sub.submittedAt)}` }));
-      } else if (r.schedule && !r.schedule.isSent && !r.schedule.isMissed) {
-        c.appendChild(el("div", { class: "small muted mt6", text: "알림 예정 · 알림이 오면 이 카드에서 바로 작성합니다." }));
-      }
-      c.appendChild(el("div", { class: "mt10" }, [
-        r.isSubmitted
-          ? button("보기 / 수정", () => openCheckDialog(r, false, rDate), "outline", { class: "btn btn-outline btn-block" })
-          : button("▶ 안전체크 작성하기", () => openCheckDialog(r, true, rDate), "primary", { class: "btn btn-primary btn-block", disabled: !r.schedule }),
-      ]));
       bodyEl.appendChild(c);
     }
     bodyEl.appendChild(el("div", { class: "small muted mt6", text: "회차마다 따로 제출합니다. BP근무자 이름은 작성할 때마다 새로 입력합니다." }));

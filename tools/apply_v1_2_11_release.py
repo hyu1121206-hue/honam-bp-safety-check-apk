@@ -20,8 +20,8 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "2408821bc81ac1692ef66fef8b6563e8e3fc996f841094a13b9a665a7ffb2331"
-RELEASE_NOTES = "회차 제출 상세 배지 세로 줄바꿈 수정(배지 항상 가로 한 줄·폭 부족 시 배지 단위 줄바꿈) · 차량 등록 [📇 주소록에서 불러오기] 추가(핸드폰번호·이름 자동 입력) · 호출부호 라벨 한 줄 정리"
+APK_SHA256 = "ff1edac3a8ca3bca4e0cc9e6e1c3d84acdbbe85e433d69203a420a2468508191"
+RELEASE_NOTES = "배지 세로 줄바꿈 수정 · 요청 리스트·차량 안전체크 카드 접기/펼치기(아코디언) · 삭제한 회차 제출 흔적 제거(마지막 제출) · 차량 등록 [📇 주소록에서 불러오기] · 호출부호 라벨 한 줄 정리"
 
 
 def s(v): return {"stringValue": v}

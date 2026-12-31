@@ -617,17 +617,49 @@ export async function renderManager(root, { session, onLogout }) {
     const byDateTimeAsc = (a, b) => String(a.date).localeCompare(String(b.date)) || timeKey(a.time) - timeKey(b.time);
     const byDateTimeDesc = (a, b) => String(b.date).localeCompare(String(a.date)) || timeKey(b.time) - timeKey(a.time);
 
+    // v1.2.11: 발송/예약 알림 카드 아코디언 — 헤더(시각·주야·상태·대상·▼/▲)를 누르면 접힘/펼침.
+    //   기본값: 발송 완료·놓침은 접힘, 알림 예정(발송 전)은 펼침.
+    const expandedMap = new Map();
+    const isExpanded = (s) => {
+      if (!expandedMap.has(s.id)) expandedMap.set(s.id, s.status === "scheduled");
+      return expandedMap.get(s.id);
+    };
+    const targetShort = (s) => core.scheduleTargetsAll(s) ? "대상: 전체" : `대상: ${(s.targetVehicleIds || []).length}대`;
+
     const scheduleCard = (s) => {
-      const c = card(el("div", { class: "row row-between" }, [
-        el("div", {}, [el("strong", { text: dayLabel(s.date) }), el("div", { class: "small muted", text: s.date })]),
-        dayNightPill(s.time),
-      ]));
+      const open = isExpanded(s);
+      const toggle = () => { expandedMap.set(s.id, !isExpanded(s)); render(); };
+      const isPlanned = s.status === "scheduled";
       const pillEl = s.isSent ? Pill.green("발송 완료" + (s.sentAt ? " " + formatClock(s.sentAt) : "")) : s.isMissed ? Pill.red("놓침") : Pill.blue("예정");
-      c.appendChild(el("div", { class: "row row-between mt6" }, [
-        el("strong", { style: { fontSize: "22px", color: "var(--royal)" }, text: s.time }),
-        el("div", { class: "row row-wrap" }, [
-          pillEl,
-          s.status === "scheduled" ? button("취소", async () => {
+      const c = card(
+        el("div", { class: "small muted", text: `${dayLabel(s.date)} (${s.date})` }),
+        el("div", {
+          class: "row row-between acc-head", role: "button", tabindex: "0", "aria-expanded": String(open),
+          on: {
+            click: toggle,
+            keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } },
+          },
+        }, [
+          el("div", { class: "row row-wrap grow" }, [
+            el("strong", { style: { fontSize: "20px", color: "var(--royal)" }, text: s.time }),
+            dayNightPill(s.time),
+            pillEl,
+            core.scheduleTargetsAll(s) ? Pill.gray(targetShort(s)) : Pill.blue(targetShort(s)),
+          ]),
+          el("span", { class: "acc-arrow", text: open ? "▲" : "▼", "aria-hidden": "true" }),
+        ]),
+      );
+      if (open) {
+        const body = el("div", { class: "acc-body" });
+        body.appendChild(el("div", { class: "field-label", text: `안전 문구 ${s.safetyMessages.length}개` }));
+        (s.safetyMessages || []).forEach((m, i) => body.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
+        // v1.2.7: 발송 대상 배지 — "대상: 전체" 또는 "대상: 선택 N대 (999호, 998호)"
+        const targetLabel = `대상: ${core.scheduleTargetLabel(s, state.vehicles)}`;
+        body.appendChild(el("div", { class: "row row-wrap mt6" }, [
+          core.scheduleTargetsAll(s) ? Pill.gray(targetLabel) : Pill.blue(targetLabel),
+        ]));
+        body.appendChild(el("div", { class: "row row-wrap mt6" }, [
+          isPlanned ? button("취소", async () => {
             const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.`, { okLabel: "예약 취소", danger: true });
             if (!ok) return;
             const r = await core.deleteSchedule(s);
@@ -646,15 +678,9 @@ export async function renderManager(root, { session, onLogout }) {
             state.info = `${dayLabel(s.date)} ${s.time} 알림을 삭제했습니다.`;
             render();
           }, "outline", { class: "btn btn-outline btn-sm" }),
-        ]),
-      ]));
-      c.appendChild(el("div", { class: "small mt6", text: `안전 문구 ${s.safetyMessages.length}개 · ${s.messageSummary}` }));
-      // v1.2.7: 발송 대상 배지 — "대상: 전체" 또는 "대상: 선택 N대 (999호, 998호)"
-      const targetIsAll = core.scheduleTargetsAll(s);
-      const targetLabel = `대상: ${core.scheduleTargetLabel(s, state.vehicles)}`;
-      c.appendChild(el("div", { class: "row row-wrap mt6" }, [
-        targetIsAll ? Pill.gray(targetLabel) : Pill.blue(targetLabel),
-      ]));
+        ]));
+        c.appendChild(body);
+      }
       return c;
     };
 
@@ -668,6 +694,11 @@ export async function renderManager(root, { session, onLogout }) {
       if (state.loading) return rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"]));
       const list = state.schedules.filter((s) => s.id);
       if (!list.length) { rootEl.appendChild(el("div", { class: "empty", text: "등록된 예약이 없습니다. [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요." })); return; }
+      // v1.2.11: 아코디언 전체 펼치기 / 전체 접기
+      rootEl.appendChild(el("div", { class: "row row-wrap mb6" }, [
+        button("전체 펼치기", () => { list.forEach((s) => expandedMap.set(s.id, true)); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
+        button("전체 접기", () => { list.forEach((s) => expandedMap.set(s.id, false)); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      ]));
       const upcoming = list.filter((s) => s.status === "scheduled").sort(byDateTimeAsc);
       const sent = list.filter((s) => s.status === "sent").sort(byDateTimeDesc);
       const missed = list.filter((s) => s.status !== "scheduled" && s.status !== "sent" && s.isMissed).sort(byDateTimeDesc);

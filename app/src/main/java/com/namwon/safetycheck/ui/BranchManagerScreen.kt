@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1272,6 +1273,9 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var cancelTarget by remember { mutableStateOf<DailySchedule?>(null) }
+    // v1.2.11: 요청 리스트 카드 아코디언 — 카드별 펼침 상태(기본: 예정=펼침, 발송 완료·놓침=접힘)
+    var expandedById by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val isExpanded: (DailySchedule) -> Boolean = { s -> expandedById[s.id] ?: (s.status == "scheduled") }
 
     LaunchedEffect(branchId) {
         runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
@@ -1310,6 +1314,19 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
         Spacer(Modifier.height(8.dp))
         MessageBanner(message)
         MessageBanner(info, isError = false)
+        if (schedules.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { expandedById = schedules.associate { it.id to true } },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("전체 펼치기") }
+                OutlinedButton(
+                    onClick = { expandedById = schedules.associate { it.id to false } },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("전체 접기") }
+            }
+        }
         if (loading) {
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1323,7 +1340,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("예정 (${upcoming.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             upcoming.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
             }
         }
         if (sent.isNotEmpty()) {
@@ -1331,7 +1348,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("발송 완료 (${sent.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             sent.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
             }
         }
         if (missed.isNotEmpty()) {
@@ -1339,7 +1356,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("놓침 (${missed.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             missed.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1389,50 +1406,86 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     }
 }
 
-/** 요청 리스트 카드 하나 — 날짜 · 주간/야간 배지 · 발송 시각 · 문구 요약 · 상태(예정/발송 완료/놓침) · 예약 취소/삭제 */
+/** 요청 리스트 카드 하나 — v1.2.11: 아코디언
+ *  헤더 한 줄(날짜 · 시각 · 주간/야간 · 상태 배지 · 대상 대수 · ▼/▲)을 누르면
+ *  본문(안전 문구 전체 · 발송 대상 · 취소/삭제 버튼)이 접혔다 펼쳐집니다. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleRequestCard(
     repo: SafetyRepository,
     schedule: DailySchedule,
     vehicles: List<Vehicle> = emptyList(),
+    expanded: Boolean,
+    onToggle: () -> Unit,
     onCancel: (DailySchedule) -> Unit,
 ) {
     SectionCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(TimeUtils.dayLabel(schedule.date), fontWeight = FontWeight.SemiBold)
-                Text(schedule.date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onToggle() }
+                .padding(vertical = 2.dp)
+        ) {
+            Text(
+                "${TimeUtils.dayLabel(schedule.date)} (${schedule.date})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        schedule.time,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    DayNightPill(repo.isDaytime(schedule.time))
+                    when {
+                        schedule.isSent -> StatusPill("발송 완료" + (schedule.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                        schedule.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                        else -> StatusPill("예정", PillBlueBg, PillBlueFg)
+                    }
+                    if (schedule.targetsAllVehicles) StatusPill("대상: 전체", PillGrayBg, PillGrayFg)
+                    else StatusPill("대상: ${schedule.targetVehicleIds.size}대", PillBlueBg, PillBlueFg)
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (expanded) "▲" else "▼",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
-            DayNightPill(repo.isDaytime(schedule.time))
         }
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(schedule.time, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(8.dp))
-            when {
-                schedule.isSent -> StatusPill("발송 완료" + (schedule.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                schedule.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
-                else -> StatusPill("예정", PillBlueBg, PillBlueFg)
+        if (expanded) {
+            Spacer(Modifier.height(8.dp))
+            // v1.2.11: 펼친 본문 — 안전 문구 전체 + 발송 대상 + 취소/삭제 버튼
+            schedule.safetyMessages.forEachIndexed { i, m ->
+                Text("${i + 1}. $m", style = MaterialTheme.typography.bodySmall)
             }
-            Spacer(Modifier.weight(1f))
-            if (schedule.status == "scheduled") {
-                OutlinedButton(onClick = { onCancel(schedule) }) { Text("취소") }
+            if (schedule.safetyMessages.isEmpty()) {
+                Text("안전 문구가 없습니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(6.dp))
+            if (schedule.targetsAllVehicles) {
+                StatusPill("대상: 전체", PillGrayBg, PillGrayFg)
             } else {
-                // v1.2.4: 발송 완료·놓침 알림도 관리자가 [삭제] 가능
-                OutlinedButton(onClick = { onCancel(schedule) }) { Text("삭제") }
+                StatusPill("대상: ${schedule.targetLabel(vehicles)}", PillBlueBg, PillBlueFg)
             }
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            "안전 문구 ${schedule.safetyMessages.size}개 · ${schedule.messageSummary}",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Spacer(Modifier.height(4.dp))
-        // v1.2.7: 발송 대상 배지 — "대상: 전체" 또는 "대상: 선택 N대 (999호, 998호)"
-        if (schedule.targetsAllVehicles) {
-            StatusPill("대상: 전체", PillGrayBg, PillGrayFg)
-        } else {
-            StatusPill("대상: ${schedule.targetLabel(vehicles)}", PillBlueBg, PillBlueFg)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (schedule.status == "scheduled") {
+                    OutlinedButton(onClick = { onCancel(schedule) }) { Text("취소") }
+                } else {
+                    // v1.2.4: 발송 완료·놓침 알림도 관리자가 [삭제] 가능
+                    OutlinedButton(onClick = { onCancel(schedule) }) { Text("삭제") }
+                }
+            }
         }
     }
 }

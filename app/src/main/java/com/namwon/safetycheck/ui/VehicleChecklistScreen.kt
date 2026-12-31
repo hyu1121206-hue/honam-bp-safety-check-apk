@@ -16,6 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -921,6 +924,7 @@ private fun HomeTabContent(
 }
 
 /* ======================= 탭 2: 안전체크 (v1.2.4: 최근 24시간 기본 + 이전날/다음날 넘김 · 회차별 카드 목록) ======================= */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CheckListTabContent(
     today: String,
@@ -936,6 +940,10 @@ private fun CheckListTabContent(
     onWrite: (SafetyRound, String) -> Unit,
     onView: (SafetyRound, String) -> Unit,
 ) {
+    // v1.2.11: 회차별 알림 카드 아코디언 — 이미 제출한 회차는 접힘, 아직 제출 전(예정·미제출)인 회차는 펼침
+    var expandedKeys by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val roundKey = { rd: String, r: SafetyRound -> "$rd|${r.key}" }
+    val isOpen = { rd: String, r: SafetyRound -> expandedKeys[roundKey(rd, r)] ?: (r.submission == null) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
@@ -1001,57 +1009,110 @@ private fun CheckListTabContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (rounds.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { expandedKeys = rounds.associate { (rd, r) -> roundKey(rd, r) to true } },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("전체 펼치기") }
+                OutlinedButton(
+                    onClick = { expandedKeys = rounds.associate { (rd, r) -> roundKey(rd, r) to false } },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) { Text("전체 접기") }
+            }
+        }
         Spacer(Modifier.height(10.dp))
 
         rounds.forEach { (roundDate, r) ->
+            val open = isOpen(roundDate, r)
+            val toggle = { expandedKeys = expandedKeys + (roundKey(roundDate, r) to !open) }
             SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    DayNightPill(r.time)
-                    if (r.time.isNotBlank()) Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (r.time.isNotBlank()) "${r.time} 알림" else "안전 알림",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RoundStatusPill(r)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { toggle() }
+                        .padding(vertical = 2.dp)
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DayNightPill(r.time)
+                        Text(
+                            if (r.time.isNotBlank()) "${r.time} 알림" else "안전 알림",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        RoundStatusPill(r)
+                    }
                 }
-                if (roundDate != today) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "알림 날짜 · ${TimeUtils.dayLabel(roundDate)} ($roundDate)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    r.summary.ifBlank { "안전 문구를 불러오는 중입니다." },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (r.submission != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "BP근무자 ${r.submission.workerName.ifBlank { "-" }} · 제출 ${TimeUtils.formatStamp(r.submission.submittedAt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (r.schedule != null && !r.schedule.isSent && !r.schedule.isMissed) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "알림 예정 · 알림이 오면 이 카드에서 바로 작성합니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                if (r.isSubmitted) {
-                    OutlinedButton(onClick = { onView(r, roundDate) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("보기 / 수정")
+                if (open) {
+                    Spacer(Modifier.height(8.dp))
+                    if (roundDate != today) {
+                        Text(
+                            "알림 날짜 · ${TimeUtils.dayLabel(roundDate)} ($roundDate)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    // v1.2.11: 펼친 본문 — 안전 문구 전체 표시
+                    if (r.messages.isNotEmpty()) {
+                        Text(
+                            "안전 문구 ${r.messages.size}개",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        r.messages.forEachIndexed { i, m ->
+                            Text("${i + 1}. $m", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        Text(
+                            r.summary.ifBlank { "안전 문구를 불러오는 중입니다." },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (r.submission != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "BP근무자 ${r.submission.workerName.ifBlank { "-" }} · 제출 ${TimeUtils.formatStamp(r.submission.submittedAt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (r.schedule != null && !r.schedule.isSent && !r.schedule.isMissed) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "알림 예정 · 알림이 오면 이 카드에서 바로 작성합니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (r.isSubmitted) {
+                        OutlinedButton(onClick = { onView(r, roundDate) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("보기 / 수정")
+                        }
+                    } else {
+                        Button(onClick = { onWrite(r, roundDate) }, enabled = r.schedule != null, modifier = Modifier.fillMaxWidth()) {
+                            Text("▶ 안전체크 작성하기")
+                        }
                     }
                 } else {
-                    Button(onClick = { onWrite(r, roundDate) }, enabled = r.schedule != null, modifier = Modifier.fillMaxWidth()) {
-                        Text("▶ 안전체크 작성하기")
+                    // v1.2.11: 접힌 요약 한 줄(제출 시각 또는 안내)
+                    val subInfo = r.submission?.let { "제출 ${TimeUtils.formatStamp(it.submittedAt)} · BP근무자 ${it.workerName.ifBlank { "-" }}" }
+                        ?: (r.schedule?.takeIf { it.isMissed }?.let { "알림 놓침" } ?: r.summary)
+                    if (subInfo.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            subInfo,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

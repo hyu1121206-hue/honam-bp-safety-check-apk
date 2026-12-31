@@ -66,7 +66,8 @@ export function vehicleStatusBadge(vehicle, { branchId, date, schedules, submiss
   if (!rounds.length) return { text: "발송 알림 없음", cls: "pill-gray" };
   if (st.unsubmitted > 0) return { text: `미제출 ${st.unsubmitted}회`, cls: "pill-red" };
   if (st.total > 0 && st.done === st.total) return { text: "제출 완료", cls: "pill-green" };
-  if (st.total === 0 && subs.length > 0) return { text: "제출 완료", cls: "pill-green" };
+  // v1.2.11: 삭제된 스케줄에 남은 제출 흔적이 아니라 현재 살아 있는 회차에 짝지어진 제출만 인정
+  if (st.total === 0 && rounds.some((r) => r.submission)) return { text: "제출 완료", cls: "pill-green" };
   if (st.missed > 0) return { text: "발송 놓침", cls: "pill-red" };
   if (receipt) return { text: "수신됨(미제출)", cls: "pill-blue" };
   if (st.pending > 0) return { text: "발송 전", cls: "pill-gray" };

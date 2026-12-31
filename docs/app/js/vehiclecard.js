@@ -14,15 +14,12 @@ import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } f
 export function buildScheduleSubInfo(schedules, vehicle, receipt) {
   const vScheds = (schedules || []).filter((x) => core.scheduleTargetsVehicle(x, vehicle.id));
   const sc = core.pickScheduleOnDate(vScheds) || vScheds[0] || null;
-  if (!sc && !receipt) return "";
+  // v1.2.11: 살아 있는 스케줄이 없으면 수신 기록만 남아 있어도 서브 정보를 표시하지 않습니다(삭제된 회차 흔적 숨김).
+  if (!sc) return "";
   const parts = [];
-  if (sc) {
-    if (sc.isMissed) parts.push(`예정 ${sc.time} · 발송 놓침`);
-    else if (sc.isSent) parts.push(`예정 ${sc.time} · 발송 ${sc.sentAt ? formatClock(sc.sentAt) : "완료"}`);
-    else parts.push(`예정 ${sc.time} · 발송 전`);
-  } else {
-    parts.push("알림 일정 없음");
-  }
+  if (sc.isMissed) parts.push(`예정 ${sc.time} · 발송 놓침`);
+  else if (sc.isSent) parts.push(`예정 ${sc.time} · 발송 ${sc.sentAt ? formatClock(sc.sentAt) : "완료"}`);
+  else parts.push(`예정 ${sc.time} · 발송 전`);
   if (receipt && receipt.receivedAtMs > 0) {
     const how = receipt.source === "app_open" ? "확인(앱 열기)" : (receipt.sourceLabel || "수신");
     const opened = receipt.openedAtMs && receipt.openedAtMs > 0 && receipt.openedAtMs !== receipt.receivedAtMs ? ` · 열람 ${formatClock(receipt.openedAtMs)}` : "";
@@ -43,8 +40,11 @@ export function buildVehicleCardSections(vehicle, {
   const wrap = el("div", { class: "v-card" });
   const subs = submissions || [];
   const status = vehicleStatusBadge(vehicle, { branchId, date, schedules, submissions: subs, receipt });
+  // v1.2.11: 삭제된 스케줄에 연결된 제출 흔적은 '마지막 제출'에도 표시하지 않습니다 — 현재 살아 있는 회차의 제출만 사용.
+  const liveRounds = roundsOfVehicle(branchId, date, vehicle.id, schedules, subs);
+  const liveSubs = liveRounds.map((r) => r.submission).filter(Boolean);
   // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 마지막 제출 구역도 '미제출' 대신 '발송 알림 없음'으로 안내
-  const hasScheduleToday = roundsOfVehicle(branchId, date, vehicle.id, schedules, subs).length > 0;
+  const hasScheduleToday = liveRounds.length > 0;
 
   // ---- ① 헤더 줄: [호출부호] + 가입·로그인 배지 + 우측 상태 배지 · [로그인 기록] · [전화] ----
   const main = el("div", { class: "v-head-main" }, [
@@ -96,8 +96,8 @@ export function buildVehicleCardSections(vehicle, {
   lastSec.appendChild(el("div", { class: "v-section-head" }, [
     el("span", { class: "v-section-label", text: "마지막 제출" }),
   ]));
-  if (subs.length) {
-    const sub = [...subs].sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0))[0];
+  if (liveSubs.length) {
+    const sub = [...liveSubs].sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0))[0];
     const totalMsgs = sub.safetyMessages ? sub.safetyMessages.length : 0;
     const checked = (sub.checkedMessageIndices || []).filter((i) => i >= 0 && i < totalMsgs).length;
     lastSec.appendChild(el("div", {

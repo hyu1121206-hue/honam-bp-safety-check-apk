@@ -47,23 +47,20 @@ import com.namwon.safetycheck.data.Vehicle
 fun scheduleSubInfo(schedules: List<DailySchedule>, vehicle: Vehicle, receipt: PushReceipt?): String {
     val vScheds = schedules.filter { it.targetsVehicle(vehicle.id) }
     val sc = pickScheduleForSubInfo(vScheds)
-    if (sc == null && receipt == null) return ""
+    // v1.2.11: 살아 있는 스케줄이 없으면 수신 기록만 남아 있어도 서브 정보를 표시하지 않습니다(삭제된 회차 흔적 숨김).
+    if (sc == null) return ""
     val parts = mutableListOf<String>()
-    if (sc == null) {
-        parts += "알림 일정 없음"
-    } else {
-        when {
-            sc.isMissed -> parts += "예정 ${sc.time} · 발송 놓침"
-            sc.isSent -> parts += "예정 ${sc.time} · 발송 " + (sc.sentAt?.let { TimeUtils.formatClock(it) } ?: "완료")
-            else -> parts += "예정 ${sc.time} · 발송 전"
-        }
+    when {
+        sc.isMissed -> parts += "예정 ${sc.time} · 발송 놓침"
+        sc.isSent -> parts += "예정 ${sc.time} · 발송 " + (sc.sentAt?.let { TimeUtils.formatClock(it) } ?: "완료")
+        else -> parts += "예정 ${sc.time} · 발송 전"
     }
     if (receipt != null && receipt.receivedAtMs > 0L) {
         val how = if (receipt.source == "app_open") "확인(앱 열기)" else receipt.sourceLabel
         val opened = receipt.openedAtMs?.takeIf { it > 0L && it != receipt.receivedAtMs }
             ?.let { " · 열람 ${TimeUtils.formatClock(it)}" } ?: ""
         parts += "$how ${TimeUtils.formatClock(receipt.receivedAtMs)}$opened"
-    } else if (sc != null && sc.isSent) {
+    } else if (sc.isSent) {
         parts += "수신 기록 없음(대기)"
     }
     return parts.joinToString(" · ")
@@ -190,7 +187,8 @@ fun VehicleCardSections(
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                val latest = submissions.maxByOrNull { it.submittedAt }
+                // v1.2.11: 삭제된 스케줄에 연결된 제출 흔적은 '마지막 제출'에도 표시하지 않습니다 — 현재 살아 있는 회차의 제출만 사용.
+                val latest = rounds.mapNotNull { it.submission }.maxByOrNull { it.submittedAt }
                 if (latest != null) {
                     val totalMsgs = latest.safetyMessages.size
                     val checked = latest.checkedMessageIndices.count { it in 0 until totalMsgs }
