@@ -4,10 +4,11 @@ package com.namwon.safetycheck.data
  * 가입/배포/초대 링크 문자 문구를 만드는 유틸 (v1.0.6).
  * 앱 이름(호남안전ON), 소팀명(예: 남원BP소팀), 호출부호(예: 592호 [무주]), 다운로드 링크를 자동으로 넣습니다.
  *
- * v1.0.6 부터는 안드로이드/아이폰 선택 다운로드 페이지(무료 GitHub Pages)와
- * 아이폰·모바일키퍼 업무폰용 웹앱(PWA) 주소를 함께 안내합니다.
- *  - 선택 페이지 : https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/
- *  - 웹앱(PWA)  : https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/app/
+ * v1.0.7 부터는 안드로이드/아이폰 선택 다운로드 페이지와 아이폰·모바일키퍼 업무폰용 웹앱(PWA)을
+ * 무료 Firebase Hosting 주소(https://honam-safety-on.web.app/)로 안내합니다.
+ *  - 선택 페이지 : https://honam-safety-on.web.app/
+ *  - 웹앱(PWA)  : https://honam-safety-on.web.app/app/
+ *  - APK 직다운 : https://honam-safety-on.web.app/honam-safety-on.apk
  *  - 차량(호출부)은 업무폰에 모바일키퍼 같은 보안 앱이 깔려 APK 설치가 막힐 수 있어 웹앱을 기본으로 안내합니다.
  *
  * 초대 딥링크는 개인정보(핸드폰번호·호출부호 등)를 파라미터에 넣지 않는 깨끗한 '탭 열기' 링크입니다:
@@ -21,8 +22,8 @@ object JoinMessages {
     const val DEEP_LINK_HOST = "join"
     const val DEEP_LINK_ADMIN_HOST = "join-admin"
 
-    /** 안드로이드/아이폰 선택 다운로드 페이지 (공개 · 개인정보 없음) */
-    const val SELECT_PAGE_URL = "https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/"
+    /** 안드로이드/아이폰 선택 다운로드 페이지 (무료 Firebase Hosting · 공개 · 개인정보 없음) */
+    const val SELECT_PAGE_URL = "https://honam-safety-on.web.app/"
 
     /** 아이폰·모바일키퍼 업무폰용 웹앱(PWA) 바로 열기 주소 */
     const val WEB_APP_URL = SELECT_PAGE_URL + "app/"
@@ -54,7 +55,7 @@ object JoinMessages {
 
     private fun installSection(kind: LinkKind, apkDownloadUrl: String): String {
         val apkUrl = apkDownloadUrl.trim().ifEmpty {
-            "https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk"
+            SELECT_PAGE_URL + "honam-safety-on.apk"
         }
         return when (kind) {
             LinkKind.ANDROID ->

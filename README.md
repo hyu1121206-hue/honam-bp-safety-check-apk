@@ -6,8 +6,9 @@ Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud
 
 > 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.7 (versionCode 8)**
 >
-> 📱 **설치·접속 페이지(무료 GitHub Pages)**: <https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/>
-> 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/app/> (`docs/app/`)
+> 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
+> 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
+> 🤖 **APK 직다운**: <https://honam-safety-on.web.app/honam-safety-on.apk>
 > — 웹앱은 안드로이드 앱과 **같은 Firestore 컬렉션·보안 규칙·해시 규칙(SHA-256)** 을 사용합니다. 아이폰/업무폰 웹푸시는 홈 화면 추가+기기 알림 허용이 필요하며 안드로이드 FCM 푸시와 완전히 같지는 않습니다(실시간 체크리스트 제출·관리 지원).
 
 > 🔐 보안 구조·자동 차단·마스터 잠금 모드·감사 로그·인앱 업데이트는 **[SECURITY.md](SECURITY.md)** 를 참고하세요.
@@ -311,7 +312,8 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
     - `system_config/app_release`: `latestVersionCode = 8`, `latestVersionName = "1.0.7"`, `updatedAt` 은 **숫자(epoch millis, integerValue)** 로 기록.
 - **v1.0.6 (versionCode 7)** — 2026-12-31
     - **로그인 화면 정리(호잇님 요청)**: 관리자 로그인 탭 하단의 `최초 본부 관리자 등록` 안내·버튼과 다이얼로그를 완전히 제거했습니다(본부 관리자(HQ)는 마스터가 `[본부 관리자]` 탭에서 직접 초대·등록만 가능). 로그인 화면 맨 아래에 `호남안전ON v1.0.6` 버전을 작게 표시합니다(웹앱은 `호남안전ON 웹앱 v1.0.6`).
-    - **안드로이드/아이폰·업무폰 선택 다운로드 페이지 + 아이폰 PWA 웹앱 (`docs/`)**: GitHub Pages(`https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/`)에 접속 기기 자동 감지 선택 페이지와 웹앱(`docs/app/`: manifest·service worker·순수 HTML/CSS/ES Module + Firebase Web SDK CDN)을 추가했습니다. 웹앱은 마스터/본부/소팀장(오늘 현황·알림 시간표·차량 관리·체크리스트 일괄 예약·보안 잠금·PIN 변경)/차량(체크리스트·날씨·사진 800px 압축·`확인완료`·최근 제출 기록·`push_receipts` 수신 기록)을 지원합니다.
+    - **Firebase Hosting 전환(무료 Spark · 0원)**: `https://honam-safety-on.web.app/` (선택 페이지) · `https://honam-safety-on.web.app/app/` (웹앱) · `https://honam-safety-on.web.app/honam-safety-on.apk` (APK 직다운). GitHub 아이디가 보이던 `github.io` 주소 대신 깔끔한 호남안전ON 전용 주소로 통일했습니다(`firebase.json` hosting public=`docs`, `JoinMessages.kt`·`config.js`·`docs/index.html` 링크 교체).
+    - **안드로이드/아이폰·업무폰 선택 다운로드 페이지 + 아이폰 PWA 웹앱 (`docs/`)**: 접속 기기 자동 감지 선택 페이지와 웹앱(`docs/app/`: manifest·service worker·순수 HTML/CSS/ES Module + Firebase Web SDK CDN)을 추가했습니다. 웹앱은 마스터/본부/소팀장(오늘 현황·알림 시간표·차량 관리·체크리스트 일괄 예약·보안 잠금·PIN 변경)/차량(체크리스트·날씨·사진 800px 압축·`확인완료`·최근 제출 기록·`push_receipts` 수신 기록)을 지원합니다.
     - **차량 배포 링크 = 웹앱 우선**: 모바일키퍼 등 보안 앱이 업무폰의 APK 설치를 막는 상황을 대응해 `JoinMessages.forVehicle()` 기본 문구를 웹앱(`/app/`) 직행으로 바꿨습니다(안드로이드 개인폰은 선택 페이지에서 APK 가능 안내 한 줄 포함). `SendLinkDialog`에 링크 종류 칩(`차량용 웹앱`/`선택 페이지(전체)`/`안드로이드 APK`, 관리자 초대는 `선택 페이지(전체)`/`안드로이드 APK`/`아이폰 웹앱`)을 추가해 탭하면 문자 본문이 즉시 바뀝니다.
     - **소팀장 재승인 팝업**: 승인이 해제·거절·대기 상태인 소팀장은 로그인/진입 시 **`마스터 재승인이 필요합니다`** 팝업을 보고 **`재승인 요청하기`** 버튼으로 `approvalStatus = PENDING` 재승인을 요청합니다(`SafetyRepository.requestBranchApproval`, `firestore.rules` v1.0.6 허용). 로그인 화면은 거절 상태도 팝업을 볼 수 있도록 통과시킵니다.
     - **소팀장 내 PIN 변경**: 소팀장 화면 상단 **`PIN 변경`** 버튼 → 현재 PIN(해시 비교) 확인 → 새 PIN 4자리·확인 일치 검증 → `branches/{branchId}.managerPinHash` 를 SHA-256 해시로만 갱신(`SafetyRepository.changeManagerPin`, `firestore.rules`에서 `managerPinHash`+`updatedAt`만 변경 허용). 평문 PIN 은 어디에도 저장하지 않습니다.

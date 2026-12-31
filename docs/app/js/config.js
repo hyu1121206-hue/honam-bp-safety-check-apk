@@ -15,11 +15,10 @@ export const APP_VERSION = "1.0.7";
 export const WEB_PUSH_VAPID_PUBLIC_KEY =
   "BK4zvm2xkv9eUsf8M3rtKadiSl2HFIOW4hf0O4GJ_qvH0ULw32yQkNvAVUhX37V0n934yHWvbQO2Q6pzvlLbUAY";
 
-// 배포 주소 (공개 · 개인정보 아님)
-export const SELECT_PAGE_URL = "https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/";
+// 배포 주소 (무료 Firebase Hosting · 공개 · 개인정보 아님)
+export const SELECT_PAGE_URL = "https://honam-safety-on.web.app/";
 export const PWA_URL = SELECT_PAGE_URL + "app/";
-export const DEFAULT_APK_DOWNLOAD_URL =
-  "https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk";
+export const DEFAULT_APK_DOWNLOAD_URL = SELECT_PAGE_URL + "honam-safety-on.apk";
 
 // Android 앱과 100% 동일한 해시 규칙
 export const SALT = "honam-bp-safety-check-v1";

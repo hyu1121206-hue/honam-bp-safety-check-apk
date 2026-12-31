@@ -57,13 +57,13 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     companion object {
         /**
-         * 초대·가입 문자에 들어가는 APK 직다운 링크 기본값(공개 저장소 · 로그인 불필요 · 개인정보 아님).
+         * 초대·가입 문자에 들어가는 APK 직다운 링크 기본값(무료 Firebase Hosting · 로그인 불필요 · 개인정보 없음).
          * Firestore(system_config/app_distribution · app_release)에 링크가 비어 있거나 읽지 못해도
          * 초대 문자가 "(APK 다운로드 링크는 …에게 문의하세요)" 안내 문구로 대체되지 않고
          * 실제 다운로드 링크가 들어가도록 합니다.
          */
         const val DEFAULT_APK_DOWNLOAD_URL =
-            "https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk"
+            "https://honam-safety-on.web.app/honam-safety-on.apk"
 
         /** 푸시 수신 기록 문서 ID = {date}_{branchId}_{vehicleId} (FCM 서비스에서도 사용) */
         fun receiptDocId(date: String, branchId: String, vehicleId: String): String = "${date}_${branchId}_${vehicleId}"
