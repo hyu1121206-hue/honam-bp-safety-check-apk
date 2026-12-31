@@ -47,6 +47,7 @@ import com.namwon.safetycheck.R
 import com.namwon.safetycheck.data.LoginOutcome
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.RememberedLogin
+import com.namwon.safetycheck.BuildConfig
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.ui.theme.BrandLightBlue
@@ -127,8 +128,6 @@ fun LoginScreen(
     // 자동 로그인 체크박스 — 마지막으로 저장해 둔 선택값(기본: 켜짐)을 그대로 보여 줍니다.
     // 비밀번호는 저장하지 않고 이 값만 기기에 남깁니다.
     var autoLogin by remember { mutableStateOf(runCatching { repo.isAutoLoginEnabled() }.getOrDefault(true)) }
-    var hqInitialized by remember { mutableStateOf<Boolean?>(null) }
-    var showBootstrap by remember { mutableStateOf(false) }
     var maintenanceOn by remember { mutableStateOf(false) }
 
     // 마스터 전용 잠금 모드(점검 중) 안내 — 마스터만 로그인 가능
@@ -152,13 +151,6 @@ fun LoginScreen(
             failStreak = 0
             cooldownLeft = LOGIN_COOLDOWN_SECONDS
         }
-    }
-
-    LaunchedEffect(Unit) {
-        hqInitialized = runCatching {
-            repo.ensureSignedIn()
-            repo.hqCounterExists()
-        }.getOrNull()
     }
 
     // 초대 링크로 열린 경우: 해당 가입 탭으로만 이동 (입력칸은 빈칸 유지 — 직접 입력)
@@ -406,27 +398,6 @@ fun LoginScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
-                            if (hqInitialized == false) {
-                                Spacer(Modifier.height(10.dp))
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Column(Modifier.padding(12.dp)) {
-                                        Text("아직 본부 관리자가 없습니다.", fontWeight = FontWeight.Bold)
-                                        Text(
-                                            "처음 한 번만: 첫 본부 관리자(최대 3명 중 1번째)를 등록하세요.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Button(
-                                            onClick = { showBootstrap = true },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) { Text("최초 본부 관리자 등록") }
-                                    }
-                                }
-                            }
                         }
 
                         LoginTab.VEHICLE -> {
@@ -531,23 +502,16 @@ fun LoginScreen(
                 color = Color.White.copy(alpha = 0.75f),
                 style = MaterialTheme.typography.labelMedium,
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "호남안전ON v${BuildConfig.VERSION_NAME}",
+                color = Color.White.copy(alpha = 0.55f),
+                style = MaterialTheme.typography.labelSmall,
+            )
             Spacer(Modifier.height(24.dp))
         }
     }
 
-    if (showBootstrap) {
-        BootstrapDialog(
-            repo = repo,
-            initialName = name,
-            initialPhone = phone,
-            onDismiss = { showBootstrap = false },
-            onDone = { session ->
-                runCatching { repo.setAutoLoginEnabled(autoLogin) }
-                showBootstrap = false
-                onLoggedIn(session)
-            },
-        )
-    }
 }
 
 @Composable
@@ -593,73 +557,5 @@ private fun FormField(
         isError = supportingText != null,
         supportingText = if (supportingText != null) ({ Text(supportingText) }) else null,
         modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-@Composable
-private fun BootstrapDialog(
-    repo: SafetyRepository,
-    initialName: String,
-    initialPhone: String,
-    onDismiss: () -> Unit,
-    onDone: (Session) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(initialName) }
-    var phone by remember { mutableStateOf(initialPhone) }
-    var pin by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("최초 본부 관리자 등록") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "본부 관리자는 최대 3명까지 등록됩니다. 지금 등록하는 분이 1번째 본부 관리자(최종관리자)가 됩니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it },
-                    label = { Text("이름") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = phone, onValueChange = { phone = it },
-                    label = { Text("핸드폰 번호") }, placeholder = { Text("010-1234-5678") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = pin, onValueChange = { pin = it.filter { ch -> ch.isDigit() }.take(4) },
-                    label = { Text("PIN 4자리 (필수)") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                MessageBanner(error)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !busy,
-                onClick = {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        when (val r = repo.bootstrapFirstHq(name, phone, pin)) {
-                            is LoginOutcome.Success -> onDone(r.session)
-                            is LoginOutcome.Failure -> error = r.message
-                        }
-                        busy = false
-                    }
-                },
-            ) { Text("등록하고 시작") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
     )
 }

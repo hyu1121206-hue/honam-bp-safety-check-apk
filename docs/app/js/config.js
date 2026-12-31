@@ -9,7 +9,7 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "웹앱 1.0.6";
+export const APP_VERSION = "1.0.6";
 
 // 배포 주소 (공개 · 개인정보 아님)
 export const SELECT_PAGE_URL = "https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/";

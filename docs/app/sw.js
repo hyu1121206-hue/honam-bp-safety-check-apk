@@ -1,6 +1,6 @@
 /* 호남안전ON PWA 서비스 워커 — 앱 껍데기(HTML/CSS/JS/아이콘)를 캐시해 빠르게 열고 오프라인에서도 화면이 뜨게 합니다.
    Firestore 데이터는 Firebase SDK 가 직접 처리합니다(오프라인 쓰기 대기 미지원). */
-const CACHE = 'honam-safety-on-pwa-v106-3';
+const CACHE = 'honam-safety-on-pwa-v106-4';
 const SHELL = [
   './',
   './index.html',

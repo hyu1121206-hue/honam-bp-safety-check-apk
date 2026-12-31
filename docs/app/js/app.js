@@ -118,7 +118,6 @@ function renderLogin() {
   let autoLogin = core.isAutoLoginEnabled();
   let busy = false, message = null, pinRequired = false;
   let failStreak = 0, cooldownLeft = 0;
-  let hqInit = null; // null=확인중 | true | false
 
   const hero = el("div", { class: "login-hero" }, [
     el("img", { src: "../assets/adt-logo-white.png", alt: "ADT캡스" }),
@@ -170,15 +169,6 @@ function renderLogin() {
       theCard.appendChild(makeAutoLoginRow());
       theCard.appendChild(submitBtn);
       theCard.appendChild(el("div", { class: "small muted mt10 pre", text: "· 본부 관리자(HQ): 마스터가 등록한 이름+핸드폰번호로 자동 판별됩니다.\n· 소팀장: 마스터가 등록한 소팀명+소팀장 이름+핸드폰번호로 입장합니다. 마스터 승인 전에는 [마스터 재승인이 필요합니다] 안내가 뜹니다." }));
-      const bootHost = el("div", {});
-      theCard.appendChild(bootHost);
-      if (hqInit === false) {
-        bootHost.appendChild(el("div", { class: "card card-info mt10" }, [
-          el("strong", { text: "아직 본부 관리자가 없습니다." }),
-          el("div", { class: "small", text: "처음 한 번만: 첫 본부 관리자(최대 3명 중 1번째)를 등록하세요." }),
-          el("div", { class: "mt6" }, [button("최초 본부 관리자 등록", openBootstrap, "primary", { class: "btn btn-primary btn-block" })]),
-        ]));
-      }
       submitBtn.addEventListener("click", async () => {
         busy = true; message = null; pinRequired = false; refreshBtn();
         const r = await core.loginAdmin(adminTeam, adminName, adminPhone, adminPin);
@@ -245,7 +235,7 @@ function renderLogin() {
       });
     }
     wrap.appendChild(theCard);
-    wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "ADT캡스 남원지사 안전관리 · 호남안전ON (" + APP_VERSION + ")" }));
+    wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "호남안전ON 웹앱 v" + APP_VERSION }));
     wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" } }, [
       el("a", { href: SELECT_PAGE_URL, text: "설치·접속 페이지 (안드로이드 앱 · 아이폰/업무폰 웹앱)" }),
       " · 웹앱은 알림(홈 화면 추가 후 기기 설정에서 허용)과 실시간 체크리스트 제출·관리를 지원합니다.",
@@ -273,36 +263,7 @@ function renderLogin() {
     }
   }
 
-  function openBootstrap() {
-    let name = adminName, phone = adminPhone, pin = "";
-    const nameIn = textInput({ placeholder: "예: 홍길동", maxlength: "30" }); nameIn.value = name; nameIn.addEventListener("input", () => { name = nameIn.value; });
-    const phoneIn = el("input", { type: "tel", class: "input", placeholder: "010-1234-5678", inputmode: "tel" }); phoneIn.value = phone; phoneIn.addEventListener("input", () => { phone = phoneIn.value; });
-    const pinIn = el("input", { type: "password", class: "input", inputmode: "numeric", maxlength: "4", placeholder: "4자리 필수" });
-    pinIn.addEventListener("input", () => { pinIn.value = pinIn.value.replace(/\D/g, "").slice(0, 4); pin = pinIn.value; });
-    const errEl = el("div", { class: "banner banner-error", hidden: true });
-    showModal({
-      title: "최초 본부 관리자 등록",
-      body: el("div", {}, [field("이름", nameIn), field("핸드폰 번호", phoneIn), field("PIN 4자리 (필수)", pinIn), errEl]),
-      actions: [
-        { label: "취소", kind: "outline" },
-        { label: "등록하고 시작", kind: "primary", onClick: async () => {
-          const r = await core.bootstrapFirstHq(name, phone, pin);
-          if (!r.ok) { errEl.textContent = r.message || "등록 실패"; errEl.hidden = false; return true; }
-          core.rememberLogin({ lastTab: "admin", adminName: name.trim(), adminPhone: phone.trim() });
-          core.setAutoLoginEnabled(autoLogin);
-          session = r.session; lastRouteKey = ""; route(true);
-        } },
-      ],
-    });
-  }
-
-  async function updateHqInit() {
-    try { hqInit = await core.hqCounterExists(); } catch { hqInit = null; }
-    if (tab === "admin") draw();
-  }
-
   draw();
-  updateHqInit();
 }
 
 /* ---------------- 부트 ---------------- */
