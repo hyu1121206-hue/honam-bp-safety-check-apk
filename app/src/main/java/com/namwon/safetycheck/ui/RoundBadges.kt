@@ -175,12 +175,21 @@ fun VehicleRoundBadges(
     val summary = roundStatusSummary(rounds)
     val total = summary.total
     val done = summary.done
-    val summaryText = if (total == 0) "안전메시지 체크: 발송 회차 없음" else "안전메시지 체크: $done / ${total}회 완료"
+    // v1.2.8: 발송 전(예정)만 있거나 놓침만 있는 경우도 모순 없이 안내
+    val summaryText = when {
+        total > 0 -> "안전메시지 체크: $done / ${total}회 완료"
+        summary.pending > 0 -> "안전메시지 체크: 발송 전 (예정 ${summary.pending}회)"
+        summary.missed > 0 -> "안전메시지 체크: 발송 놓침 ${summary.missed}회"
+        else -> "안전메시지 체크: 발송 회차 없음"
+    }
     val (sumBg, sumFg) = when {
-        total == 0 -> PillGrayBg to PillGrayFg
-        done == total -> PillGreenBg to PillGreenFg
-        done == 0 -> PillRedBg to PillRedFg
-        else -> PillAmberBg to PillAmberFg
+        total > 0 -> when {
+            done == total -> PillGreenBg to PillGreenFg
+            done == 0 -> PillRedBg to PillRedFg
+            else -> PillAmberBg to PillAmberFg
+        }
+        summary.missed > 0 && summary.pending == 0 -> PillRedBg to PillRedFg
+        else -> PillGrayBg to PillGrayFg
     }
 
     Surface(

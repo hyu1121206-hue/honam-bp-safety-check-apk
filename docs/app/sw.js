@@ -36,8 +36,9 @@
    v128-1: v1.2.8 — 마스터·본부 [현황] 소팀 카드 접기/펼치기(아코디언 · 첫 소팀만 펼침 · 전체 펼치기/전체 접기 · ▼/▲) ·
            차량 카드 항목별 구역 분리(① 헤더 ② 안전메시지 체크 ③ 정기점검 3종 그리드 ④ 안전뉴스 말줄임 ⑤ 마지막 제출) ·
            회차 칩 날짜+시각(MM-DD HH:mm) · 제출 시각 초까지(MM-DD HH:mm:ss) · 실제 회차 기준 상태 배지(미제출 N대/진행중) 모순 수정.
-   v128-2: v1.2.8 — 본부·마스터 [현황] 실시간 구독 콜백 tabToken ReferenceError 수정(isAlive 전달). */
-const CACHE = 'honam-safety-on-pwa-v128-2';
+   v128-2: v1.2.8 — 본부·마스터 [현황] 실시간 구독 콜백 tabToken ReferenceError 수정(isAlive 전달).
+   v128-3: v1.2.8 — 차량 헤더 상태 배지 복원(미제출 N회/제출 완료/발송 전) · 예정만 있는 회차 요약 문구(발송 전 (예정 N회)/발송 놓침). */
+const CACHE = 'honam-safety-on-pwa-v128-3';
 const SHELL = [
   './',
   './index.html',

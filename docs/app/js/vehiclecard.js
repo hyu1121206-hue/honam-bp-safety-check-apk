@@ -6,7 +6,7 @@ import {
   newsViewBadge, newsViewRecentLine,
 } from "./util.js";
 import * as core from "./core.js";
-import { buildRoundBadges } from "./rounds.js";
+import { buildRoundBadges, vehicleStatusBadge } from "./rounds.js";
 import { buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 
@@ -42,8 +42,9 @@ export function buildVehicleCardSections(vehicle, {
 }) {
   const wrap = el("div", { class: "v-card" });
   const subs = submissions || [];
+  const status = vehicleStatusBadge(vehicle, { branchId, date, schedules, submissions: subs, receipt });
 
-  // ---- ① 헤더 줄: [호출부호] + 가입·로그인 배지 + 우측 [로그인 기록] · [전화] ----
+  // ---- ① 헤더 줄: [호출부호] + 가입·로그인 배지 + 우측 상태 배지 · [로그인 기록] · [전화] ----
   const main = el("div", { class: "v-head-main" }, [
     el("strong", { class: "v-title", text: vehicleTitle(vehicle) }),
     el("div", { class: "v-pills" }, [vehicleJoinPill(vehicle), vehicleLoginPill(vehicle)]),
@@ -51,6 +52,7 @@ export function buildVehicleCardSections(vehicle, {
   const loginMeta = vehicleLoginMeta(vehicle);
   if (loginMeta) main.appendChild(el("div", { class: "v-meta", text: loginMeta }));
   const side = el("div", { class: "v-head-side" }, [
+    el("span", { class: `pill ${status.cls}`, text: status.text }),
     el("div", { class: "v-actions" }, [
       loginLogButton(vehicle, branchId, { class: "btn btn-outline btn-sm" }),
       el("a", {

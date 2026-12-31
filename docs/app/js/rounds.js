@@ -104,12 +104,17 @@ export function branchStatusBadge(sum, { hasSchedule = false } = {}) {
  */
 export function buildRoundBadges(vehicle, { branchId, date, schedules, submissions, branchName = "", subInfo = "" }) {
   const rounds = roundsOfVehicle(branchId, date, vehicle.id, schedules, submissions);
-  const { total, done } = roundStatusSummary(rounds);
+  const st = roundStatusSummary(rounds);
+  const { total, done } = st;
   const wrap = el("div", { class: "v-section round-section" });
   const block = el("div", { class: "round-block" });
 
-  const summaryText = total === 0 ? "안전메시지 체크: 발송 회차 없음" : `안전메시지 체크: ${done} / ${total}회 완료`;
-  const summaryCls = total === 0 ? "pill-gray" : (done === total ? "pill-green" : (done === 0 ? "pill-red" : "pill-amber"));
+  // v1.2.8: 발송 전(예정)만 있거나 놓침만 있는 경우도 모순 없이 안내
+  const summaryText = total > 0 ? `안전메시지 체크: ${done} / ${total}회 완료`
+    : (st.pending > 0 ? `안전메시지 체크: 발송 전 (예정 ${st.pending}회)`
+      : (st.missed > 0 ? `안전메시지 체크: 발송 놓침 ${st.missed}회` : "안전메시지 체크: 발송 회차 없음"));
+  const summaryCls = total > 0 ? (done === total ? "pill-green" : (done === 0 ? "pill-red" : "pill-amber"))
+    : (st.missed > 0 && st.pending === 0 ? "pill-red" : "pill-gray");
   block.appendChild(el("span", { class: `pill ${summaryCls} round-summary`, text: summaryText }));
 
   const row = el("div", { class: "round-chips" });
