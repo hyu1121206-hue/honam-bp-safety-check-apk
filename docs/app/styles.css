@@ -61,6 +61,20 @@ a { color: var(--royal); }
   box-shadow: 0 1px 3px rgba(9, 32, 73, 0.08);
 }
 .card-yellow { background: #FFF4CE; color: #3D2E00; }
+/* v1.0.9: 오늘의 안전 메시지 카드 → 체크리스트로 이동(클릭 가능 + 강조) */
+.card-clickable { cursor: pointer; user-select: none; -webkit-user-select: none; transition: box-shadow 0.15s ease, transform 0.08s ease; }
+.card-clickable:hover { box-shadow: 0 3px 10px rgba(9, 32, 73, 0.16); }
+.card-clickable:active { transform: scale(0.992); }
+.card-clickable:focus-visible { outline: 3px solid var(--royal); outline-offset: 2px; }
+.card-yellow .tap-hint { font-weight: 800; color: #8A5A00; }
+.card-yellow .tap-arrow { font-weight: 800; color: #8A5A00; line-height: 1; }
+.scroll-target { scroll-margin-top: 70px; }
+.flash-highlight { animation: flashHighlight 1.8s ease-out; }
+@keyframes flashHighlight {
+  0% { box-shadow: 0 0 0 0 rgba(0, 53, 148, 0.60); }
+  18% { box-shadow: 0 0 0 5px rgba(0, 53, 148, 0.50), 0 6px 18px rgba(0, 53, 148, 0.25); }
+  100% { box-shadow: 0 1px 3px rgba(9, 32, 73, 0.08); }
+}
 .card-info { background: var(--blue-bg); color: var(--navy); }
 .title { font-size: 16px; font-weight: 800; margin: 0 0 6px; }
 .section-title { font-size: 16px; font-weight: 800; margin: 14px 0 6px; color: var(--navy); }

@@ -3,7 +3,7 @@
 // Firestore web_push_subscriptions/{uid} 에 저장합니다.
 import { WEB_PUSH_VAPID_PUBLIC_KEY } from "./config.js";
 import * as core from "./core.js";
-import { el, clear, Pill, toast, routeError, showModal } from "./util.js";
+import { el, clear, Pill, toast, routeError, showModal, managerRoleLabel, josaIga } from "./util.js";
 
 // 차량 로그인 직후 "알림 켜기" 유도 팝업 — '나중에'를 누르면 이번 세션(탭) 동안만 다시 안 띄웁니다.
 const PUSH_PROMPT_SNOOZE_KEY = "honam_push_prompt_snoozed";
@@ -166,35 +166,35 @@ export async function showPushOnboardingPrompt(session, { onEnabled } = {}) {
   return true;
 }
 
-export async function disableWebPush(session) {
-  try {
-    const sub = await getCurrentSubscription();
-    if (sub) { try { await sub.unsubscribe(); } catch {} }
-    await core.deactivateWebPushSubscription(session);
-    return { ok: true, message: "이 기기의 알림을 껐습니다." };
-  } catch (e) {
-    return { ok: false, message: routeError(e) };
-  }
-}
-
 /**
  * 차량·소팀장 화면에 넣는 '알림 받기 (웹 푸시)' 카드.
  * 세션(session)은 현재 로그인한 역할 정보({ uid, role, branchId, vehicleId, name }).
+ * branchName(소속 팀명)을 넘기면 '남원BP소팀장이 정한 시각에…'처럼 소팀장 호칭이 자동으로 바뀝니다.
+ * v1.0.9: 안전 확인 알림은 앱 안에서 끌 수 없습니다 — '알림 끄기' 버튼을 없애고,
+ *         이미 구독된 기기에는 '✅ 알림 수신 중 (필수 안전 알림)' 배지와 안내만 표시합니다.
  */
-export function buildWebPushCard(session) {
+export function buildWebPushCard(session, { branchName = "" } = {}) {
   const wrap = el("div", { class: "card" });
-  let busy = false, note = null;
+  const roleLabel = managerRoleLabel(branchName);
+  const roleIga = josaIga(roleLabel);
+  let busy = false, note = null, subscribed = false;
 
   const draw = () => {
     clear(wrap);
     wrap.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", style: { margin: 0 }, text: "🔔 알림 받기 (웹 푸시)" }),
-      Pill.blue("무료"),
+      subscribed ? Pill.green("필수 알림") : Pill.blue("무료"),
     ]));
-    wrap.appendChild(el("div", { class: "small muted mt6", text: "지사팀장이 정한 시각에 이 기기로 잠금화면 알림을 받습니다. 아이폰은 홈 화면에 추가 후 허용, 안드로이드는 크롬에서 허용하세요." }));
+    wrap.appendChild(el("div", { class: "small muted mt6", text: `${roleLabel}${roleIga} 정한 시각에 이 기기로 잠금화면 알림을 받습니다. 아이폰은 홈 화면에 추가 후 허용, 안드로이드는 크롬에서 허용하세요.` }));
     wrap.appendChild(el("div", { class: "small mt6", text: pushStatusText() }));
     if (note) {
       wrap.appendChild(el("div", { class: "small mt6", style: { color: note.ok ? "var(--green)" : "var(--red)", fontWeight: "700" }, text: note.message }));
+    }
+    if (subscribed) {
+      // 알림 고정: 끄기/구독 해제 버튼 없음 — 수신 중 배지와 안내만 표시
+      wrap.appendChild(el("div", { class: "mt10" }, [Pill.green("✅ 알림 수신 중 (필수 안전 알림)")]));
+      wrap.appendChild(el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: "안전 확인 알림은 앱 안에서 끌 수 없습니다." }));
+      return;
     }
     const btn = el("button", {
       type: "button", class: "btn btn-primary btn-block mt10", text: busy ? "설정 중…" : "알림 받기 (알림 허용)",
@@ -202,22 +202,27 @@ export function buildWebPushCard(session) {
         if (busy) return;
         busy = true; note = null; draw();
         const r = await enableWebPush(session);
-        busy = false; note = r; toast(r.message, r.ok ? "ok" : "error"); draw();
+        busy = false; note = r; toast(r.message, r.ok ? "ok" : "error");
+        await refreshState();
       } },
     });
     btn.disabled = busy || !pushSupported() || (isIOS() && !isStandalone());
     wrap.appendChild(btn);
-    wrap.appendChild(el("button", {
-      type: "button", class: "btn btn-ghost btn-block", text: "알림 끄기 (이 기기)",
-      on: { click: async () => {
-        if (busy) return;
-        busy = true; note = null; draw();
-        const r = await disableWebPush(session);
-        busy = false; note = r; toast(r.message, r.ok ? "ok" : "error"); draw();
-      } },
-    }));
+  };
+
+  const refreshState = async () => {
+    try {
+      if (!pushSupported() || (isIOS() && !isStandalone())) {
+        subscribed = false;
+      } else {
+        const sub = await getCurrentSubscription();
+        subscribed = !!sub && (typeof Notification === "undefined" || Notification.permission === "granted");
+      }
+    } catch { subscribed = false; }
+    draw();
   };
 
   draw();
+  refreshState().catch(() => {});
   return wrap;
 }

@@ -246,6 +246,23 @@ export function toTeamName(rawInput) {
   if (s.endsWith("BP소팀")) return s;
   return s + "BP소팀";
 }
+/* ---------------- 소속 팀명 기반 소팀장 호칭 ---------------- */
+// 예: 남원BP소팀 → 남원BP소팀장 / 남원BP팀 → 남원BP팀장 / 남원 → 남원 소팀장 / 빈 값 → 소팀장
+export function managerRoleLabel(branchName) {
+  const s = String(branchName || "").trim();
+  if (!s) return "소팀장";
+  if (/(?:소팀|팀)장$/.test(s)) return s;
+  if (s.endsWith("소팀") || s.endsWith("팀")) return s + "장";
+  return s + " 소팀장";
+}
+// 받침 유무에 따라 조사 '이'/'가'를 고릅니다. (예: 소팀장 → 이)
+export function josaIga(word) {
+  const s = String(word || "").trim();
+  if (!s) return "이";
+  const code = s.charCodeAt(s.length - 1);
+  if (code >= 0xAC00 && code <= 0xD7A3) return ((code - 0xAC00) % 28 !== 0) ? "이" : "가";
+  return "이";
+}
 export function callSignsMatch(a, b) {
   const x = String(a || "").trim().replace(/\s/g, ""), y = String(b || "").trim().replace(/\s/g, "");
   if (!x || !y) return false;

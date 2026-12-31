@@ -208,7 +208,7 @@ export async function renderManager(root, { session, onLogout }) {
     host.appendChild(tcard);
 
     // 알림 받기 (웹 푸시 · 소팀장 본인 기기도 예약 시각 알림 수신)
-    host.appendChild(buildWebPushCard(session));
+    host.appendChild(buildWebPushCard(session, { branchName: branch ? branch.name : "" }));
 
     // 오늘 제출 현황 + CSV
     const pct = vehicles.length ? Math.round((done / vehicles.length) * 100) : 0;

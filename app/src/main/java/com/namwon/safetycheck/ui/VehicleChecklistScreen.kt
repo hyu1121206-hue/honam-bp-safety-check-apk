@@ -7,6 +7,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,7 +46,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,6 +73,9 @@ import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.data.WEATHER_OPTIONS
 import com.namwon.safetycheck.data.isConfirmTextValid
 import com.namwon.safetycheck.util.PhotoUtils
+import com.namwon.safetycheck.util.josaIga
+import com.namwon.safetycheck.util.managerRoleLabel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -78,6 +85,7 @@ private data class VehicleLoad(
     val schedule: DailySchedule?,
     val submission: CheckSubmission?,
     val history: List<CheckSubmission>,
+    val branchName: String,
 )
 
 /**
@@ -85,7 +93,7 @@ private data class VehicleLoad(
  * 알림을 탭하면 이 화면으로 바로 들어옵니다.
  *
  * 필수 제출 조건 (2단계 이중 확인 + 날씨/사진):
- *  a. 오늘의 안전 문구(지사팀장이 설정한 1~5개) 각각의 체크박스를 모두 체크
+ *  a. 오늘의 안전 문구(소속 팀 소팀장이 설정한 1~5개) 각각의 체크박스를 모두 체크
  *  b. 입력칸에 정확히 "확인완료" 직접 입력 (공백 무시)
  *  c. 체크리스트 항목 모두 체크 + 날씨·환경 선택 (폭설/결빙·빙판은 현장 사진 첨부 필수)
  */
@@ -113,6 +121,12 @@ fun VehicleChecklistScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    // v1.0.9: 소속 팀명으로 소팀장 호칭(예: 남원BP소팀장)을 표시하기 위해 자기 지사 문서 1건만 조회
+    var branchName by remember { mutableStateOf("") }
+    // v1.0.9: '오늘의 안전 메시지' 카드를 누르면 아래 체크리스트로 부드럽게 스크롤 + 잠깐 강조
+    val scrollState = rememberScrollState()
+    var checklistAnchorY by remember { mutableIntStateOf(0) }
+    var highlightChecklist by remember { mutableStateOf(false) }
 
     // 제출 폼 상태
     var checkedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -174,18 +188,21 @@ fun VehicleChecklistScreen(
             val sc = repo.getActiveScheduleOnDate(branchId, today)
             val sub = repo.getSubmission(branchId, today, vehicleId)
             val hist = repo.listVehicleSubmissions(branchId, vehicleId, 14)
+            // 차량 역할은 자기 지사 문서 1건만 조회 가능(firestore.rules) — 실패해도 화면은 그대로 동작
+            val br = runCatching { repo.getBranch(branchId) }.getOrNull()
             // 앞으로 7일 로컬 백업 알람 동기화 (FCM 지연/누락 대비) — 그날 예약이 여러 건이면 모두 등록
             val upcoming = (0..6).flatMap { i ->
                 runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }.getOrDefault(emptyList())
             }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
-            VehicleLoad(v, t, sc, sub, hist)
+            VehicleLoad(v, t, sc, sub, hist, br?.name.orEmpty())
         }.onSuccess { load ->
             vehicle = load.vehicle
             templates = load.templates
             schedule = load.schedule
             submission = load.submission
             history = load.history
+            branchName = load.branchName
             if (load.submission != null) editing = false
             message = null
             if (load.schedule?.isSent == true) {
@@ -218,6 +235,14 @@ fun VehicleChecklistScreen(
         workerName = ""
     }
 
+    // 체크리스트로 이동한 뒤 잠깐 테두리 강조 후 해제
+    LaunchedEffect(highlightChecklist) {
+        if (highlightChecklist) {
+            delay(1800)
+            highlightChecklist = false
+        }
+    }
+
     if (branchId == null || vehicleId == null) {
         Column(Modifier.fillMaxSize()) {
             AppTopBar(title = "호남안전ON", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
@@ -236,6 +261,13 @@ fun VehicleChecklistScreen(
         ?: sub?.safetyMessages?.takeIf { it.isNotEmpty() }
         ?: DEFAULT_SAFETY_MESSAGES
     val vehicleTitle = vehicle?.displayCallSign ?: session.name
+    // v1.0.9: '지사팀장' 대신 로그인한 차량의 소속 팀명 기반 호칭(예: 남원BP소팀장이) 자동 표시
+    val roleLabel = managerRoleLabel(branchName)
+    val roleIga = josaIga(roleLabel)
+    val goChecklist: () -> Unit = {
+        highlightChecklist = true
+        scope.launch { scrollState.animateScrollTo(checklistAnchorY.coerceAtLeast(0)) }
+    }
 
     Scaffold(
         topBar = {
@@ -251,9 +283,16 @@ fun VehicleChecklistScreen(
             Modifier
                 .fillMaxSize()
                 .padding(inner)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(16.dp)
         ) {
+            val checklistAnchorModifier = Modifier
+                .onGloballyPositioned { checklistAnchorY = it.positionInParent().y.toInt() }
+                .border(
+                    2.dp,
+                    if (highlightChecklist) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    RoundedCornerShape(14.dp),
+                )
             MessageBanner(message)
             MessageBanner(info, isError = false)
             if (loading) Spacer(Modifier.height(4.dp))
@@ -271,7 +310,7 @@ fun VehicleChecklistScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    sc?.time ?: "지사팀장이 아직 오늘 알림 시각을 설정하지 않았습니다.",
+                    sc?.time ?: "${roleLabel}${roleIga} 아직 오늘 알림 시각을 설정하지 않았습니다.",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
@@ -287,19 +326,37 @@ fun VehicleChecklistScreen(
             }
 
             Spacer(Modifier.height(10.dp))
-            // ---- 오늘의 안전 문구 (지사팀장 설정 1~5개) ----
+            // ---- 오늘의 안전 문구 (소속 팀 소팀장 설정 1~5개) — v1.0.9: 카드 전체를 누르면 아래 체크리스트로 이동 ----
             Surface(
                 color = Color(0xFFFFF4CE),
                 contentColor = Color(0xFF3D2E00),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = goChecklist),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("오늘의 안전 메시지 (${msgs.size}개)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "오늘의 안전 메시지 (${msgs.size}개)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("⌄", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF8A5A00))
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "지사팀장이 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요.",
+                        "${roleLabel}${roleIga} 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요.",
                         style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "눌러서 체크리스트로 이동",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF8A5A00),
                     )
                 }
             }
@@ -338,7 +395,7 @@ fun VehicleChecklistScreen(
             if (sub != null && !editing) {
                 // ============ 제출 완료 화면 ============
                 Spacer(Modifier.height(10.dp))
-                SectionCard {
+                SectionCard(modifier = checklistAnchorModifier) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PillGreenFg, modifier = Modifier.size(28.dp))
                         Spacer(Modifier.width(8.dp))
@@ -421,7 +478,7 @@ fun VehicleChecklistScreen(
             } else {
                 // ============ BP근무자 이름(매일 직접 입력) ============
                 Spacer(Modifier.height(10.dp))
-                SectionCard {
+                SectionCard(modifier = checklistAnchorModifier) {
                     Text("BP근무자 (오늘 근무자 이름 · 매일 직접 입력)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -490,7 +547,7 @@ fun VehicleChecklistScreen(
                     Spacer(Modifier.height(6.dp))
                     if (templates.isEmpty()) {
                         Text(
-                            "체크리스트 항목이 아직 없습니다. 지사팀장 또는 본부 관리자에게 문의하세요.",
+                            "체크리스트 항목이 아직 없습니다. ${roleLabel} 또는 본부 관리자에게 문의하세요.",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodyMedium,
                         )

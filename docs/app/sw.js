@@ -2,8 +2,9 @@
    Firestore 데이터는 Firebase SDK 가 직접 처리합니다(오프라인 쓰기 대기 미지원).
    v1.0.7: 웹 푸시(Web Push) push / notificationclick 핸들러 추가.
    v108-1: 차량 로그인 직후 '안전 알림 켜기' 유도 팝업(webpush.js·vehicle.js) 반영.
-   v108-2: v1.0.8 — 소팀장 알림 시간표 개편(스케줄 시작·요청 리스트·주간/야간·일자 선택, manager.js·core.js). */
-const CACHE = 'honam-safety-on-pwa-v108-2';
+   v108-2: v1.0.8 — 소팀장 알림 시간표 개편(스케줄 시작·요청 리스트·주간/야간·일자 선택, manager.js·core.js).
+   v109-1: v1.0.9 — 오늘의 안전 메시지 카드 클릭 → 체크리스트 이동, 소속 팀명 기반 소팀장 호칭, 알림 끄기 버튼 제거(필수 안전 알림 고정). */
+const CACHE = 'honam-safety-on-pwa-v109-1';
 const SHELL = [
   './',
   './index.html',

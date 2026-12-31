@@ -5,6 +5,7 @@ import {
 import {
   el, clear, card, banner, button, Pill, toast, dayLabel, today, formatClock, formatStamp,
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, routeError, showModal,
+  managerRoleLabel, josaIga,
 } from "./util.js";
 import * as core from "./core.js";
 import { buildWebPushCard, showPushOnboardingPrompt } from "./webpush.js";
@@ -15,6 +16,7 @@ export async function renderVehicle(root, { session, onLogout }) {
 
   const state = {
     vehicle: null, templates: [], schedule: null, submission: null, history: [], receipt: null, news: null,
+    branchName: "",
     loading: true, editing: false, message: null, info: null, submitting: false, busyPhoto: false,
   };
   let formStore = { workerName: "", checkedIds: new Set(), checkedMsg: new Set(), memo: "", weather: "", photoBase64: null, confirmInput: "" };
@@ -34,6 +36,26 @@ export async function renderVehicle(root, { session, onLogout }) {
 
   let submitBtn = null, hintEl = null, workerLabel = null, confirmHint = null;
   let pushPromptChecked = false;
+  // v1.0.9: '오늘의 안전 메시지' 카드를 누르면 아래 체크리스트(이 앵커)로 부드럽게 스크롤하고 잠깐 강조합니다.
+  let checklistAnchor = null, flashTimer = null, scrollTimer = null;
+
+  function goChecklist() {
+    const target = checklistAnchor;
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    target.classList.remove("flash-highlight");
+    void target.offsetWidth; // 애니메이션 재실행
+    target.classList.add("flash-highlight");
+    clearTimeout(flashTimer); clearTimeout(scrollTimer);
+    flashTimer = setTimeout(() => target.classList.remove("flash-highlight"), 2000);
+    scrollTimer = setTimeout(() => {
+      // 일부 구형 크롬에서 smooth 스크롤이 무시되는 경우를 위한 최종 위치 보정
+      if (target.isConnected) {
+        const rect = target.getBoundingClientRect();
+        if (rect.top < 0 || rect.top > window.innerHeight * 0.7) target.scrollIntoView({ block: "start" });
+      }
+    }, 650);
+  }
 
   if (!branchId || !vehicleId) {
     bodyEl.appendChild(el("div", { class: "card" }, [
@@ -46,7 +68,7 @@ export async function renderVehicle(root, { session, onLogout }) {
   async function load() {
     state.loading = true;
     try {
-      const [v, tAll, sc, sub, hist, news] = await Promise.all([
+      const [v, tAll, sc, sub, hist, news, branch] = await Promise.all([
         core.getVehicle(vehicleId).catch(() => null),
         core.listTemplates().catch(() => []),
         // v1.0.8: 같은 날 주간·야간 여러 예약이 있을 수 있어 그날 목록에서 대표 예약을 고른다(발송분 우선, 없으면 가장 가까운 예정)
@@ -54,8 +76,11 @@ export async function renderVehicle(root, { session, onLogout }) {
         core.getSubmission(branchId, todayStr, vehicleId).catch(() => null),
         core.listVehicleSubmissions(branchId, vehicleId, 14).catch(() => []),
         core.getSafetyNews().catch(() => null),
+        // v1.0.9: 소속 팀명으로 소팀장 호칭(예: 남원BP소팀장)을 표시하기 위해 자기 지사 문서 1건만 조회
+        core.getBranch(branchId).catch(() => null),
       ]);
       state.vehicle = v;
+      state.branchName = (branch && branch.name) || "";
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
       state.schedule = sc; state.submission = sub; state.history = hist;
       state.news = news;
@@ -92,6 +117,9 @@ export async function renderVehicle(root, { session, onLogout }) {
 
     const sc = state.schedule, sub = state.submission, msgs = messages();
     const vehicleTitle = state.vehicle ? state.vehicle.displayCallSign : session.name;
+    // v1.0.9: '지사팀장' 대신 로그인한 차량의 소속 팀명 기반 호칭(예: 남원BP소팀장이) 자동 표시
+    const roleLabel = managerRoleLabel(state.branchName);
+    const roleIga = josaIga(roleLabel);
     bar.querySelector(".bar-sub").textContent = `${vehicleTitle} 차량 · ${dayLabel(todayStr)}`;
 
     // ---- 오늘 알림 시각 ----
@@ -106,7 +134,7 @@ export async function renderVehicle(root, { session, onLogout }) {
         el("div", { class: "row" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
       ]),
       el("div", { class: "big-time", text: sc ? sc.time : "미설정" }),
-      !sc ? el("div", { class: "small", style: { color: "var(--red)" }, text: "지사팀장이 아직 오늘 알림 시각을 설정하지 않았습니다." }) : null,
+      !sc ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${roleLabel}${roleIga} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
       sc ? el("div", { class: "small muted", text: `제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)` }) : null,
     ));
 
@@ -123,10 +151,23 @@ export async function renderVehicle(root, { session, onLogout }) {
       ));
     }
 
-    // ---- 오늘의 안전 메시지 안내 ----
-    bodyEl.appendChild(el("div", { class: "card card-yellow" }, [
-      el("div", { class: "title", text: `오늘의 안전 메시지 (${msgs.length}개)` }),
-      el("div", { class: "small", text: "지사팀장이 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요." }),
+    // ---- 오늘의 안전 메시지 안내 (v1.0.9: 카드 전체를 누르면 아래 체크리스트로 이동) ----
+    bodyEl.appendChild(el("div", {
+      class: "card card-yellow card-clickable",
+      role: "button",
+      tabindex: "0",
+      "aria-label": "오늘의 안전 메시지 — 눌러서 체크리스트로 이동",
+      on: {
+        click: goChecklist,
+        keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goChecklist(); } },
+      },
+    }, [
+      el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: `오늘의 안전 메시지 (${msgs.length}개)` }),
+        el("span", { class: "small tap-arrow", text: "⌄", "aria-hidden": "true" }),
+      ]),
+      el("div", { class: "small", text: `${roleLabel}${roleIga} 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요.` }),
+      el("div", { class: "small mt6 tap-hint", text: "눌러서 체크리스트로 이동" }),
     ]));
 
     // ---- 오늘의 안전 뉴스 (공식 방송사 유튜브 뉴스 2~3건 · 매일 자동 교체) ----
@@ -143,10 +184,10 @@ export async function renderVehicle(root, { session, onLogout }) {
     bodyEl.appendChild(newsCard);
 
     // ---- 알림 받기 (웹 푸시) ----
-    bodyEl.appendChild(buildWebPushCard(session));
+    bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
 
-    if (sub && !state.editing) renderSubmitted(sub, msgs);
-    else renderForm(sub, msgs);
+    if (sub && !state.editing) renderSubmitted(sub, msgs, roleLabel);
+    else renderForm(sub, msgs, roleLabel);
 
     // ---- 내 최근 제출 기록 ----
     bodyEl.appendChild(el("div", { class: "section-title", text: "내 최근 제출 기록" }));
@@ -163,7 +204,7 @@ export async function renderVehicle(root, { session, onLogout }) {
     }
   }
 
-  function renderSubmitted(sub, msgs) {
+  function renderSubmitted(sub, msgs, roleLabel) {
     const items = [];
     items.push(el("div", { class: "row" }, [
       el("span", { style: { color: "var(--green)", fontSize: "22px" }, text: "✔" }),
@@ -199,10 +240,13 @@ export async function renderVehicle(root, { session, onLogout }) {
       };
       state.editing = true; state.message = null; state.info = null; render();
     }, "outline", { class: "btn btn-outline btn-block" })]));
-    bodyEl.appendChild(card(...items));
+    const doneCard = card(...items);
+    doneCard.classList.add("scroll-target");
+    checklistAnchor = doneCard;
+    bodyEl.appendChild(doneCard);
   }
 
-  function renderForm(sub, msgs) {
+  function renderForm(sub, msgs, roleLabel) {
     const f = formStore;
     const photoHint = PHOTO_REQUIRED_WEATHERS.includes(f.weather) || !!(f.memo || "").trim();
 
@@ -212,12 +256,15 @@ export async function renderVehicle(root, { session, onLogout }) {
       type: "text", class: "input", placeholder: "예: 홍길동", value: f.workerName, maxlength: "30",
       on: { input: (e) => { f.workerName = e.target.value.slice(0, 30); workerLabel.textContent = `BP근무자 ${f.workerName.trim() || "[이름 입력]"} 입니다`; workerLabel.style.color = f.workerName.trim() ? "var(--royal)" : "var(--red)"; updateSubmitState(); } },
     });
-    bodyEl.appendChild(card(
+    const workerCard = card(
       el("div", { class: "title", text: "BP근무자 (오늘 근무자 이름 · 매일 직접 입력)" }),
       workerLabel,
       el("div", { class: "mt6" }, [workerInput]),
       el("div", { class: "small muted mt6", text: "근무자가 매일 달라지므로 알림을 열 때마다 그날 근무자 이름을 직접 입력해야 제출됩니다." }),
-    ));
+    );
+    workerCard.classList.add("scroll-target");
+    checklistAnchor = workerCard; // '오늘의 안전 메시지' 카드 클릭 시 여기로 이동
+    bodyEl.appendChild(workerCard);
 
     // ---- ① 안전 문구 체크 ----
     const msgCard = card(el("div", { class: "title", text: "① 안전 문구 확인 체크 (모두 체크해야 제출)" }));
@@ -233,7 +280,7 @@ export async function renderVehicle(root, { session, onLogout }) {
 
     // ---- ② 체크리스트 ----
     const tplCard = card(el("div", { class: "title", text: "② 오늘의 안전 체크리스트" }));
-    if (!state.templates.length) tplCard.appendChild(el("div", { class: "small", style: { color: "var(--red)" }, text: "체크리스트 항목이 아직 없습니다. 지사팀장 또는 본부 관리자에게 문의하세요." }));
+    if (!state.templates.length) tplCard.appendChild(el("div", { class: "small", style: { color: "var(--red)" }, text: `체크리스트 항목이 아직 없습니다. ${roleLabel} 또는 본부 관리자에게 문의하세요.` }));
     for (const item of state.templates) {
       tplCard.appendChild(el("label", { class: "check-row" }, [
         el("input", { type: "checkbox", checked: f.checkedIds.has(item.id), on: { change: (e) => { if (e.target.checked) f.checkedIds.add(item.id); else f.checkedIds.delete(item.id); updateSubmitState(); } } }),
