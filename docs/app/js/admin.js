@@ -49,7 +49,7 @@ export async function renderAdmin(root, { session, onLogout }) {
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (tab === 0) cleanup = await renderOverviewTab(contentEl, token);
+    if (tab === 0) cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken);
     else if (tab === 1) cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
     else if (tab === 2) cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
     else if (tab === 3) await renderChecklistEditor(contentEl, {
@@ -74,7 +74,7 @@ export async function renderAdmin(root, { session, onLogout }) {
 }
 
 /* ================= 현황 (마스터·본부 공용) ================= */
-async function renderOverviewTab(host, token) {
+async function renderOverviewTab(host, token, isAlive = () => true) {
   const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null,
     // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
     collapsed: new Set(), accordionInit: false };
@@ -85,7 +85,7 @@ async function renderOverviewTab(host, token) {
   const teardownDateSubs = () => { for (const u of dateUnsubs) { try { u(); } catch {} } dateUnsubs = []; };
   const subscribeDate = (date) => {
     teardownDateSubs();
-    const alive = () => token === tabToken;
+    const alive = () => isAlive();
     dateUnsubs.push(core.observeSchedulesOnDate(date, (list) => {
       if (!alive()) return;
       const m = new Map();
@@ -314,7 +314,7 @@ async function renderOverviewTab(host, token) {
   await load();
   // v1.2.2: 차량 문서 실시간 구독 → 소팀장 화면과 동일하게 로그인 상태 배지가 새로고침 없이 바로 바뀝니다.
   const unsubVehicles = core.observeAllVehicles((list) => {
-    if (token !== tabToken) { try { unsubVehicles(); } catch {} return; }
+    if (!isAlive()) { try { unsubVehicles(); } catch {} return; }
     const vMap = new Map();
     for (const b of state.branches) vMap.set(b.id, []);
     for (const v of list || []) {
