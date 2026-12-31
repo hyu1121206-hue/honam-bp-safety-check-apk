@@ -90,6 +90,9 @@ fun BranchManagerScreen(
     var branch by remember { mutableStateOf<Branch?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
+    // v1.0.6: 내 PIN 변경 다이얼로그 / 재승인 팝업 닫기 상태
+    var showPinDialog by remember { mutableStateOf(false) }
+    var reapprovalDismissedKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(branchId) {
         val id = branchId ?: return@LaunchedEffect
@@ -123,12 +126,32 @@ fun BranchManagerScreen(
     if (!b.isApproved) {
         Column(Modifier.fillMaxSize()) {
             AppTopBar(
-                title = "${b.displayTeamName} · " + if (b.isRejected) "신청 거절" else "승인 대기",
+                title = "${b.displayTeamName} · " + if (b.isRejected) "재승인 필요" else "승인 대기",
                 subtitle = "${b.managerDisplayTitle} · ${PhoneUtils.pretty(session.phone)}",
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,
             )
-            PendingApprovalView(branch = b, session = session, onRefresh = { scope.launch { repo.syncFcmToken(session) } })
+            PendingApprovalView(
+                branch = b,
+                session = session,
+                onRefresh = { scope.launch { repo.syncFcmToken(session) } },
+                onRequestReapproval = {
+                    scope.launch {
+                        repo.requestBranchApproval(b.id, session.phone)
+                    }
+                },
+            )
+        }
+        // v1.0.6: 승인이 해제/거절/대기 상태이면 진입 즉시 [마스터 재승인이 필요합니다] 팝업을 띄웁니다.
+        // (상태가 바뀌면 키가 달라져 다시 팝업이 뜹니다)
+        val reKey = "${b.approvalStatus}|${b.requestedAt}|${b.approvedAt}"
+        if (reapprovalDismissedKey != reKey) {
+            ReapprovalDialog(
+                branch = b,
+                session = session,
+                repo = repo,
+                onDismiss = { reapprovalDismissedKey = reKey },
+            )
         }
         return
     }
@@ -142,6 +165,8 @@ fun BranchManagerScreen(
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,
                 onHelp = { showGuide = true },
+                actionLabel = "PIN 변경",
+                onAction = { showPinDialog = true },
             )
         }
     ) { inner ->
@@ -163,10 +188,18 @@ fun BranchManagerScreen(
     if (showGuide) {
         UserGuideDialog(role = Role.BRANCH_MANAGER, onDismiss = { showGuide = false })
     }
+    if (showPinDialog) {
+        ManagerPinChangeDialog(repo = repo, branch = b, onDismiss = { showPinDialog = false })
+    }
 }
 
 @Composable
-private fun PendingApprovalView(branch: Branch, session: Session, onRefresh: () -> Unit) {
+private fun PendingApprovalView(
+    branch: Branch,
+    session: Session,
+    onRefresh: () -> Unit,
+    onRequestReapproval: () -> Unit = {},
+) {
     Column(
         Modifier
             .fillMaxSize()
@@ -186,13 +219,16 @@ private fun PendingApprovalView(branch: Branch, session: Session, onRefresh: () 
             Spacer(Modifier.height(8.dp))
             if (branch.isRejected) {
                 Text(
-                    "지사팀장 권한 신청이 거절되었습니다.\n번호를 확인하거나 마스터·본부에 문의하세요.",
+                    "지사·소팀장 정보가 변경되었거나 마스터 승인이 해제되었습니다.\n아래 [재승인 요청하기] 버튼을 눌러 마스터 승인을 받아 주세요.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
             } else {
                 Text(
-                    "마스터 승인 대기 중입니다.\n승인 후 설정 기능(차량 등록, 알림 시간·안전 문구 설정)을 사용할 수 있습니다.",
+                    if (branch.isApprovalWaiting)
+                        "재승인 요청이 접수되어 마스터 승인 대기 중입니다.\n마스터가 승인하면 바로 설정 기능(차량 등록, 알림 시간·안전 문구 설정)을 사용할 수 있습니다."
+                    else
+                        "아직 마스터 승인 전입니다.\n아래 [재승인 요청하기] 버튼을 눌러 마스터 승인을 받아 주세요.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -224,9 +260,194 @@ private fun PendingApprovalView(branch: Branch, session: Session, onRefresh: () 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
+            Button(onClick = onRequestReapproval, modifier = Modifier.fillMaxWidth()) {
+                Text(if (branch.isApprovalWaiting) "재승인 요청 다시 보내기" else "재승인 요청하기", fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) { Text("다시 확인 (알림 연결 갱신)") }
         }
     }
+}
+
+/** v1.0.6: 승인이 해제/거절/대기 상태인 소팀장에게 띄우는 [마스터 재승인이 필요합니다] 팝업 */
+@Composable
+private fun ReapprovalDialog(
+    branch: Branch,
+    session: Session,
+    repo: SafetyRepository,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var messageIsError by remember { mutableStateOf(false) }
+    val waiting = branch.isApprovalWaiting
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("마스터 재승인이 필요합니다", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(branch.displayTeamName, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(8.dp))
+                    when {
+                        branch.isRejected -> StatusPill("거절됨", PillRedBg, PillRedFg)
+                        waiting -> StatusPill("승인 대기(신청함)", PillAmberBg, PillAmberFg)
+                        else -> StatusPill("승인 대기(신청 전)", PillAmberBg, PillAmberFg)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        branch.isRejected -> "지사·소팀장 정보가 변경되었거나 마스터 승인이 해제되었습니다.\n아래 [재승인 요청하기] 버튼을 눌러 마스터 승인을 받아 주세요."
+                        waiting -> "재승인 요청이 접수되어 마스터 승인 대기 중입니다.\n마스터가 승인하면 화면이 바로 열립니다."
+                        else -> "아직 마스터 승인 전입니다.\n아래 [재승인 요청하기] 버튼을 눌러 마스터 승인을 받아 주세요."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (!waiting) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "마스터가 [지사·소팀장] 화면에서 승인하면 바로 사용할 수 있습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (message != null) {
+                    Spacer(Modifier.height(8.dp))
+                    MessageBanner(message, isError = messageIsError)
+                }
+            }
+        },
+        confirmButton = {
+            if (!waiting) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        message = null
+                        scope.launch {
+                            repo.requestBranchApproval(branch.id, session.phone)
+                                .onSuccess {
+                                    messageIsError = false
+                                    message = "재승인 요청을 보냈습니다. 마스터 승인을 기다려 주세요."
+                                }
+                                .onFailure {
+                                    messageIsError = true
+                                    message = it.message ?: "재승인 요청에 실패했습니다."
+                                }
+                            busy = false
+                        }
+                    },
+                ) { Text(if (busy) "요청 중…" else "재승인 요청하기", fontWeight = FontWeight.Bold) }
+            } else {
+                Button(onClick = onDismiss) { Text("확인") }
+            }
+        },
+        dismissButton = {
+            if (!waiting) {
+                TextButton(onClick = onDismiss) { Text("닫기") }
+            }
+        },
+    )
+}
+
+/** v1.0.6: 소팀장 본인 PIN 변경 (기존 PIN 해시 비교 → 새 PIN SHA-256 해시로 저장) */
+@Composable
+private fun ManagerPinChangeDialog(repo: SafetyRepository, branch: Branch, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val hasPin = !branch.managerPinHash.isNullOrBlank()
+    var currentPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("내 PIN 변경", fontWeight = FontWeight.Bold) },
+        text = {
+            if (done) {
+                Text("PIN을 변경했습니다.\n다음 로그인부터 새 PIN을 입력하세요.", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        if (hasPin) "현재 PIN을 확인한 뒤 새 PIN으로 변경합니다.\nPIN은 SHA-256 해시로만 저장되며 평문은 저장되지 않습니다."
+                        else "아직 PIN이 설정되지 않았습니다. 새 PIN만 입력하면 바로 설정됩니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (hasPin) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = currentPin,
+                            onValueChange = { currentPin = it.filter { ch -> ch.isDigit() }.take(4) },
+                            label = { Text("현재 PIN 4자리") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = it.filter { ch -> ch.isDigit() }.take(4) },
+                        label = { Text("새 PIN 4자리") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = it.filter { ch -> ch.isDigit() }.take(4) },
+                        label = { Text("새 PIN 확인") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    MessageBanner(error)
+                }
+            }
+        },
+        confirmButton = {
+            if (done) {
+                Button(onClick = onDismiss) { Text("확인") }
+            } else {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        val cur = currentPin.trim()
+                        val np = newPin.trim()
+                        val cp = confirmPin.trim()
+                        when {
+                            hasPin && !cur.matches(Regex("^\\d{4}$")) -> error = "현재 PIN 4자리를 입력하세요."
+                            !np.matches(Regex("^\\d{4}$")) -> error = "새 PIN은 숫자 4자리로 입력하세요."
+                            np != cp -> error = "새 PIN과 새 PIN 확인이 일치하지 않습니다."
+                            hasPin && np == cur -> error = "현재 PIN과 다른 새 PIN을 입력하세요."
+                            else -> {
+                                busy = true
+                                error = null
+                                scope.launch {
+                                    repo.changeManagerPin(branch.id, cur, np)
+                                        .onSuccess { busy = false; done = true }
+                                        .onFailure { busy = false; error = it.message ?: "PIN 변경에 실패했습니다." }
+                                }
+                            }
+                        }
+                    },
+                ) { Text(if (busy) "저장 중…" else "저장", fontWeight = FontWeight.Bold) }
+            }
+        },
+        dismissButton = {
+            if (!done) {
+                TextButton(onClick = onDismiss) { Text("취소") }
+            }
+        },
+    )
 }
 
 @Composable
@@ -1047,6 +1268,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     }
 
     linkTarget?.let { v ->
+        val url = apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL }
         SendLinkDialog(
             title = "${v.displayCallSign} 가입 링크 보내기",
             phone = v.phone,
@@ -1056,9 +1278,15 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                 v.callsign,
                 v.area,
                 v.phone,
-                apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL },
+                url,
+                JoinMessages.LinkKind.VEHICLE_WEB,
             ),
             onDismiss = { linkTarget = null },
+            kindOptions = JoinMessages.VEHICLE_LINK_KINDS,
+            initialKind = JoinMessages.LinkKind.VEHICLE_WEB,
+            messageFor = { kind ->
+                JoinMessages.forVehicle(branchName, branchId, v.callsign, v.area, v.phone, url, kind)
+            },
         )
     }
     if (showNew) {

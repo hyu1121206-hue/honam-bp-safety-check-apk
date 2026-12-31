@@ -269,11 +269,11 @@ class SafetyRepository(private val appContext: Context? = null) {
                     ?: return LoginOutcome.Failure("소팀장으로 등록된 핸드폰 번호와 다릅니다.\n번호를 확인하거나 마스터에게 문의하세요.")
                 lastAttemptRole = "branch_manager"
                 lastAttemptBranchId = branch.id
-                if (branch.approvalStatus == "REJECTED") {
-                    return LoginOutcome.Failure("지사팀장 권한 신청이 거절되었습니다.\n핸드폰 번호를 확인하거나 마스터·본부에 문의하세요.")
-                }
+                // v1.0.6: 거절(REJECTED) 상태도 로그인 후 [마스터 재승인이 필요합니다] 팝업에서
+                // [재승인 요청하기] 버튼으로 재승인을 요청할 수 있도록 성공으로 처리합니다.
+                // (승인 전에는 대기 화면만 보이며, 실제 데이터 접근은 규칙이 막습니다)
                 val outcome = saveBinding(uid, Role.BRANCH_MANAGER, name, phone, branch.id, null, branch.managerPinHash, pin)
-                if (outcome is LoginOutcome.Success && branch.approvalStatus != "APPROVED") {
+                if (outcome is LoginOutcome.Success && branch.approvalStatus != "APPROVED" && branch.approvalStatus != "REJECTED") {
                     // 마스터 승인 대기(PENDING) 상태로 전환 + 신청 번호 기록 (일치 여부 함께 저장)
                     runCatching {
                         col("branches").document(branch.id).set(
@@ -865,6 +865,49 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
             SetOptions.merge(),
+        ).await()
+    }
+
+    /**
+     * v1.0.6: 소팀장 본인의 [재승인 요청하기]
+     * - 승인이 해제/거절/대기 상태인 소팀장이 호출하면 approvalStatus = "PENDING" + 신청 기록으로 올립니다.
+     * - 승인 자체는 기존처럼 마스터만 할 수 있습니다. (firestore.rules v1.0.6 허용)
+     */
+    suspend fun requestBranchApproval(branchId: String, phone: String): Result<Unit> = runCatching {
+        val ref = col("branches").document(branchId)
+        val branch = Branch.fromDoc(ref.get().await()) ?: error("지사 정보를 찾을 수 없습니다.")
+        if (!branch.managerActive) error("소팀장 권한이 해제된 상태입니다. 마스터에게 재등록을 요청하세요.")
+        ref.update(
+            mapOf<String, Any>(
+                "approvalStatus" to "PENDING",
+                "requestedAt" to System.currentTimeMillis(),
+                "requestedPhone" to phone,
+                "phoneMatched" to (branch.managerPhone == phone),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    /**
+     * v1.0.6: 승인된 소팀장 본인의 PIN 변경
+     * - 기존 PIN(managerPinHash)이 있으면 현재 PIN 해시를 먼저 비교합니다.
+     * - branches/{branchId}.managerPinHash 에 SHA-256 해시만 저장합니다(평문 저장 금지).
+     */
+    suspend fun changeManagerPin(branchId: String, currentPinInput: String, newPinInput: String): Result<Unit> = runCatching {
+        val newPin = newPinInput.trim()
+        val currentPin = currentPinInput.trim()
+        if (!newPin.matches(Regex("^\\d{4}$"))) error("새 PIN은 숫자 4자리로 입력하세요.")
+        val ref = col("branches").document(branchId)
+        val branch = Branch.fromDoc(ref.get().await()) ?: error("지사 정보를 찾을 수 없습니다.")
+        if (!branch.managerPinHash.isNullOrBlank()) {
+            if (!currentPin.matches(Regex("^\\d{4}$"))) error("현재 PIN 4자리를 입력하세요.")
+            if (SecurityUtils.pinHash(currentPin) != branch.managerPinHash) error("현재 PIN이 일치하지 않습니다.")
+        }
+        ref.update(
+            mapOf<String, Any>(
+                "managerPinHash" to SecurityUtils.pinHash(newPin),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
         ).await()
     }
 

@@ -1,22 +1,45 @@
 package com.namwon.safetycheck.data
 
-import android.net.Uri
-
 /**
- * 가입/배포/초대 링크 문자 문구를 만드는 유틸.
+ * 가입/배포/초대 링크 문자 문구를 만드는 유틸 (v1.0.6).
  * 앱 이름(호남안전ON), 소팀명(예: 남원BP소팀), 호출부호(예: 592호 [무주]), 다운로드 링크를 자동으로 넣습니다.
+ *
+ * v1.0.6 부터는 안드로이드/아이폰 선택 다운로드 페이지(무료 GitHub Pages)와
+ * 아이폰·모바일키퍼 업무폰용 웹앱(PWA) 주소를 함께 안내합니다.
+ *  - 선택 페이지 : https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/
+ *  - 웹앱(PWA)  : https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/app/
+ *  - 차량(호출부)은 업무폰에 모바일키퍼 같은 보안 앱이 깔려 APK 설치가 막힐 수 있어 웹앱을 기본으로 안내합니다.
  *
  * 초대 딥링크는 개인정보(핸드폰번호·호출부호 등)를 파라미터에 넣지 않는 깨끗한 '탭 열기' 링크입니다:
  *  - 차량 가입   : honambpsafety://join?tab=vehicle
  *  - 관리자 초대 : honambpsafety://join-admin?tab=admin
- * 링크를 탭하면 앱의 해당 가입 탭만 열리고, 입력칸은 모두 빈칸입니다.
- * 가입하는 사람이 소팀명·호출부호/이름·핸드폰번호를 직접 입력해 사전 등록 데이터와 일치할 때만 가입됩니다.
+ * (딥링크는 안드로이드 앱에서만 동작합니다. 웹앱은 [차량 가입/입장]·[관리자 로그인] 탭을 직접 누릅니다.)
  */
 object JoinMessages {
     const val APP_NAME = "호남안전ON"
     const val DEEP_LINK_SCHEME = "honambpsafety"
     const val DEEP_LINK_HOST = "join"
     const val DEEP_LINK_ADMIN_HOST = "join-admin"
+
+    /** 안드로이드/아이폰 선택 다운로드 페이지 (공개 · 개인정보 없음) */
+    const val SELECT_PAGE_URL = "https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/"
+
+    /** 아이폰·모바일키퍼 업무폰용 웹앱(PWA) 바로 열기 주소 */
+    const val WEB_APP_URL = SELECT_PAGE_URL + "app/"
+
+    /** 문자에 넣을 링크 종류 (SendLinkDialog 칩과 1:1 대응) */
+    enum class LinkKind(val label: String) {
+        ALL("선택 페이지(전체)"),
+        ANDROID("안드로이드 APK"),
+        IPHONE("아이폰 웹앱"),
+        VEHICLE_WEB("차량용 웹앱"),
+    }
+
+    /** 관리자(소팀장·본부) 초대 문자에서 고를 수 있는 링크 종류 */
+    val ADMIN_LINK_KINDS = listOf(LinkKind.ALL, LinkKind.ANDROID, LinkKind.IPHONE)
+
+    /** 차량(호출부) 가입 문자에서 고를 수 있는 링크 종류 — 웹앱이 기본 */
+    val VEHICLE_LINK_KINDS = listOf(LinkKind.VEHICLE_WEB, LinkKind.ALL, LinkKind.ANDROID)
 
     /** honambpsafety://join?tab=vehicle (파라미터에 개인정보 없음) */
     fun vehicleJoinLink(): String = "$DEEP_LINK_SCHEME://$DEEP_LINK_HOST?tab=vehicle"
@@ -29,7 +52,44 @@ object JoinMessages {
         return if (area.isNotBlank()) "$base [$area]" else base
     }
 
-    /** 차량 대상자에게 보내는 가입 안내 문자 (소팀명 예: 남원BP소팀) */
+    private fun installSection(kind: LinkKind, apkDownloadUrl: String): String {
+        val apkUrl = apkDownloadUrl.trim().ifEmpty {
+            "https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk"
+        }
+        return when (kind) {
+            LinkKind.ANDROID ->
+                "① 앱 설치 (안드로이드 APK 다운로드 · 개인폰 권장):\n$apkUrl"
+            LinkKind.IPHONE ->
+                "① 아이폰 웹앱 접속 (앱 설치 없이 바로 사용):\n$WEB_APP_URL\n" +
+                    "· Safari에서 열고 공유 버튼(□↑) → [홈 화면에 추가]를 누르면 앱처럼 사용할 수 있습니다.\n" +
+                    "· 안드로이드 앱을 쓰는 분은 $SELECT_PAGE_URL 에서 받으세요."
+            LinkKind.VEHICLE_WEB ->
+                "① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n$WEB_APP_URL\n" +
+                    "· Safari·브라우저에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 사용할 수 있습니다.\n" +
+                    "· 안드로이드 개인폰은 선택 페이지에서 APK를 받을 수 있습니다: $SELECT_PAGE_URL"
+            else ->
+                "① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n$SELECT_PAGE_URL\n" +
+                    "· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n" +
+                    "· 아이폰·모바일키퍼 업무폰(차량): [아이폰 · 모바일키퍼 업무폰(차량) 웹앱 바로 열기] 버튼 → 홈 화면에 추가\n" +
+                    "(안드로이드 APK 직다운: $apkUrl)"
+        }
+    }
+
+    private fun joinStepSection(kind: LinkKind, deepLink: String, tabLabel: String): String = when (kind) {
+        LinkKind.ANDROID ->
+            "② 앱 설치 후 아래 링크를 누르면 [$tabLabel] 탭이 바로 열립니다.\n$deepLink"
+        LinkKind.IPHONE, LinkKind.VEHICLE_WEB ->
+            "② 홈 화면에 추가한 호남안전ON을 열고 [$tabLabel] 탭을 눌러 주세요."
+        else ->
+            "② 가입·로그인 방법\n" +
+                "· 안드로이드 앱: 설치 후 아래 링크를 누르면 [$tabLabel] 탭이 바로 열립니다.\n  $deepLink\n" +
+                "· 아이폰·업무폰 웹앱: 홈 화면의 호남안전ON을 열고 [$tabLabel] 탭을 눌러 주세요."
+    }
+
+    /**
+     * 차량 대상자에게 보내는 가입 안내 문자 (소팀명 예: 남원BP소팀)
+     * 기본값은 웹앱(차량 업무폰의 모바일키퍼 제한 대응) 직행 안내입니다.
+     */
     fun forVehicle(
         teamNameInput: String,
         branchId: String,
@@ -37,8 +97,8 @@ object JoinMessages {
         area: String,
         phone: String,
         apkDownloadUrl: String,
+        kind: LinkKind = LinkKind.VEHICLE_WEB,
     ): String {
-        val url = apkDownloadUrl.trim().ifEmpty { "(APK 다운로드 링크는 소팀장에게 문의하세요)" }
         val teamName = toTeamName(teamNameInput)
         val target = displayTarget(callsign, area)
         val plainCallSign = formatCallSign(callsign)
@@ -46,11 +106,9 @@ object JoinMessages {
         return buildString {
             appendLine("[$APP_NAME] $teamName 차량 안전체크 가입 안내")
             appendLine()
-            appendLine("① 앱 설치 (APK 다운로드):")
-            appendLine(url)
+            appendLine(installSection(kind, apkDownloadUrl))
             appendLine()
-            appendLine("② 앱 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.")
-            appendLine(link)
+            appendLine(joinStepSection(kind, link, "차량 가입/입장"))
             appendLine()
             appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (지사팀장이 미리 등록한 정보와 일치해야 가입)")
             appendLine("· 소팀명: $teamName")
@@ -68,18 +126,16 @@ object JoinMessages {
         managerTitle: String,
         managerPhone: String,
         apkDownloadUrl: String,
+        kind: LinkKind = LinkKind.ALL,
     ): String {
-        val url = apkDownloadUrl.trim().ifEmpty { "(APK 다운로드 링크는 마스터에게 문의하세요)" }
         val teamDisplay = toTeamName(teamNameInput)
         val link = adminInviteLink()
         return buildString {
             appendLine("[$APP_NAME] $teamDisplay 소팀장 앱 초대 안내")
             appendLine()
-            appendLine("① 앱 설치 (APK 다운로드):")
-            appendLine(url)
+            appendLine(installSection(kind, apkDownloadUrl))
             appendLine()
-            appendLine("② 앱 설치 후 아래 링크를 누르면 [관리자 로그인] 탭이 바로 열립니다.")
-            appendLine(link)
+            appendLine(joinStepSection(kind, link, "관리자 로그인"))
             appendLine()
             appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요.")
             appendLine("· 소팀명: $teamDisplay")
@@ -95,17 +151,15 @@ object JoinMessages {
         name: String,
         phone: String,
         apkDownloadUrl: String,
+        kind: LinkKind = LinkKind.ALL,
     ): String {
-        val url = apkDownloadUrl.trim().ifEmpty { "(APK 다운로드 링크는 마스터에게 문의하세요)" }
         val link = adminInviteLink()
         return buildString {
             appendLine("[$APP_NAME] 본부 관리자 초대 안내")
             appendLine()
-            appendLine("① 앱 설치 (APK 다운로드):")
-            appendLine(url)
+            appendLine(installSection(kind, apkDownloadUrl))
             appendLine()
-            appendLine("② 앱 설치 후 아래 링크를 누르면 [관리자 로그인] 탭이 바로 열립니다.")
-            appendLine(link)
+            appendLine(joinStepSection(kind, link, "관리자 로그인"))
             appendLine()
             appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (소팀명은 비워두세요)")
             appendLine("· 이름: $name")

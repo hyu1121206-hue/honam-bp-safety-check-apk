@@ -633,6 +633,11 @@ fun HqBranchesTab(repo: SafetyRepository) {
             phone = b.managerPhone ?: "",
             message = JoinMessages.forManager(b.displayTeamName, b.managerDisplayTitle, b.managerPhone ?: "", url),
             onDismiss = { linkTarget = null },
+            kindOptions = JoinMessages.ADMIN_LINK_KINDS,
+            initialKind = JoinMessages.LinkKind.ALL,
+            messageFor = { kind ->
+                JoinMessages.forManager(b.displayTeamName, b.managerDisplayTitle, b.managerPhone ?: "", url, kind)
+            },
         )
     }
     deleteTarget?.let { b ->
@@ -943,15 +948,21 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
         )
     }
     inviteTarget?.let { admin ->
+        val url = apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL }
         SendLinkDialog(
             title = "${admin.name} 님께 본부 관리자 초대 링크 보내기",
             phone = admin.phone,
             message = JoinMessages.forHqInvite(
                 admin.name,
                 admin.phone,
-                apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL },
+                url,
             ),
             onDismiss = { inviteTarget = null },
+            kindOptions = JoinMessages.ADMIN_LINK_KINDS,
+            initialKind = JoinMessages.LinkKind.ALL,
+            messageFor = { kind ->
+                JoinMessages.forHqInvite(admin.name, admin.phone, url, kind)
+            },
         )
     }
 }

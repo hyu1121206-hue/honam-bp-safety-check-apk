@@ -9,6 +9,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -37,7 +39,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.util.PhotoUtils
@@ -70,6 +76,8 @@ fun AppTopBar(
     onLogout: (() -> Unit)? = null,
     logoutLabel: String = "로그아웃",
     onHelp: (() -> Unit)? = null,
+    actionLabel: String = "",
+    onAction: (() -> Unit)? = null,
 ) {
     Surface(color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
         Row(
@@ -87,6 +95,11 @@ fun AppTopBar(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
                     )
+                }
+            }
+            if (onAction != null && actionLabel.isNotBlank()) {
+                TextButton(onClick = onAction) {
+                    Text(actionLabel, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                 }
             }
             if (onHelp != null) {
@@ -195,20 +208,47 @@ fun copyText(context: Context, label: String, body: String) {
     Toast.makeText(context, "복사되었습니다.", Toast.LENGTH_SHORT).show()
 }
 
-/** 가입/배포 링크 보내기 다이얼로그: 문자(SMS) / 카톡·공유 / 복사 */
+/**
+ * 가입/배포 링크 보내기 다이얼로그: 링크 종류 칩(전체/안드로이드/아이폰/차량용 웹앱) + 문자(SMS) / 카톡·공유 / 복사
+ * - v1.0.6: kindOptions 와 messageFor 를 넘기면 칩을 탭할 때마다 문자 본문이 즉시 바뀝니다.
+ */
 @Composable
 fun SendLinkDialog(
     title: String,
     phone: String,
     message: String,
     onDismiss: () -> Unit,
+    kindOptions: List<JoinMessages.LinkKind> = emptyList(),
+    initialKind: JoinMessages.LinkKind? = null,
+    messageFor: ((JoinMessages.LinkKind) -> String)? = null,
 ) {
     val context = LocalContext.current
+    var selectedKind by remember {
+        mutableStateOf(initialKind ?: kindOptions.firstOrNull() ?: JoinMessages.LinkKind.ALL)
+    }
+    val activeMessage = if (messageFor != null) messageFor(selectedKind) else message
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column {
+                if (messageFor != null && kindOptions.isNotEmpty()) {
+                    Text("링크 종류 (탭해서 선택)", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        kindOptions.forEach { k ->
+                            WeatherChip(
+                                text = k.label,
+                                selected = selectedKind == k,
+                                onClick = { selectedKind = k },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text("보낼 문구 미리보기", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(6.dp))
                 Surface(
@@ -216,7 +256,7 @@ fun SendLinkDialog(
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
-                        message,
+                        activeMessage,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 220.dp)
@@ -227,17 +267,17 @@ fun SendLinkDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 Button(
-                    onClick = { sendSms(context, phone, message); onDismiss() },
+                    onClick = { sendSms(context, phone, activeMessage); onDismiss() },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("문자(SMS)로 보내기") }
                 Spacer(Modifier.height(6.dp))
                 FilledTonalButton(
-                    onClick = { shareText(context, "가입 링크 보내기", message); onDismiss() },
+                    onClick = { shareText(context, "가입 링크 보내기", activeMessage); onDismiss() },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("카카오톡/공유로 보내기") }
                 Spacer(Modifier.height(6.dp))
                 OutlinedButton(
-                    onClick = { copyText(context, "가입 링크", message); onDismiss() },
+                    onClick = { copyText(context, "가입 링크", activeMessage); onDismiss() },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("문구 복사") }
             }

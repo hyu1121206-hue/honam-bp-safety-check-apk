@@ -401,7 +401,7 @@ fun LoginScreen(
                             Text(
                                 "· 본부 관리자(HQ): 마스터가 등록한 이름+핸드폰번호로 자동 판별됩니다.\n" +
                                     "· 소팀장: 마스터가 등록한 소팀명+소팀장 이름+핸드폰번호로 입장합니다. " +
-                                    "마스터 승인 전에는 대기 화면만 보입니다.",
+                                    "승인 전·재승인 필요 시에는 [마스터 재승인이 필요합니다] 팝업이 뜨며, [재승인 요청하기]로 요청할 수 있습니다.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
