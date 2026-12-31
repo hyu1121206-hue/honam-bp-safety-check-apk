@@ -10,7 +10,7 @@ import {
 import * as core from "./core.js";
 import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js";
 import { renderSecurityBlocksTab } from "./security.js";
-import { openSendLinkModal, buildVehicleMessage } from "./messages.js";
+import { openSendLinkModal, buildVehicleMessage, VEHICLE_LINK_KINDS } from "./messages.js";
 
 function vehicleJoinPill(v) {
   if (v.joinCompleted) return Pill.green("가입 완료 · 앱 연결됨");
@@ -27,8 +27,10 @@ export async function renderManager(root, { session, onLogout }) {
   const barSub = el("div", { class: "bar-sub", text: session.name });
   const bar = el("header", { class: "app-bar" }, [
     el("div", { class: "bar-text" }, [barTitle, barSub]),
+    el("button", { type: "button", class: "bar-btn", text: "PIN 변경", hidden: true, on: { click: () => { if (branch) openPinDialog(branch); } } }),
     el("button", { type: "button", class: "bar-btn", text: "로그아웃", on: { click: onLogout } }),
   ]);
+  const pinBtn = bar.querySelector(".bar-btn");
   const tabsEl = el("nav", { class: "tabs", hidden: true });
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
@@ -101,6 +103,44 @@ export async function renderManager(root, { session, onLogout }) {
     contentEl.appendChild(el("div", { class: "small muted", style: { textAlign: "center" }, text: "승인 대기 중에는 차량 등록·알림 설정을 사용할 수 없습니다." }));
   }
 
+  function openPinDialog(b) {
+    const hasPin = !!b.managerPinHash;
+    let cur = "", n1 = "", n2 = "";
+    const mkPin = (setter, placeholder) => {
+      const i = el("input", { type: "password", class: "input", inputmode: "numeric", maxlength: "4", autocomplete: "off", placeholder: placeholder || "숫자 4자리" });
+      i.addEventListener("input", () => { i.value = i.value.replace(/\D/g, "").slice(0, 4); setter(i.value); });
+      return i;
+    };
+    const curIn = mkPin((v) => { cur = v; });
+    const n1In = mkPin((v) => { n1 = v; });
+    const n2In = mkPin((v) => { n2 = v; });
+    const errEl = el("div", { class: "banner banner-error", hidden: true });
+    const body = el("div", {}, [
+      el("div", { class: "small muted mb6 pre", text: hasPin ? "현재 PIN을 확인한 뒤 새 PIN으로 변경합니다.\nPIN은 SHA-256 해시로만 저장되며 평문은 저장되지 않습니다." : "아직 PIN이 설정되지 않았습니다. 새 PIN만 입력하면 바로 설정됩니다." }),
+      hasPin ? field("현재 PIN 4자리", curIn) : null,
+      field("새 PIN 4자리", n1In),
+      field("새 PIN 확인", n2In),
+      el("div", { class: "mt6" }, [errEl]),
+    ]);
+    showModal({
+      title: "내 PIN 변경",
+      body,
+      actions: [
+        { label: "취소", kind: "outline" },
+        { label: "저장", kind: "primary", onClick: async () => {
+          const showErr = (t) => { errEl.textContent = t; errEl.hidden = false; return true; };
+          if (hasPin && !/^\d{4}$/.test(cur)) return showErr("현재 PIN 4자리를 입력하세요.");
+          if (!/^\d{4}$/.test(n1)) return showErr("새 PIN은 숫자 4자리로 입력하세요.");
+          if (n1 !== n2) return showErr("새 PIN과 새 PIN 확인이 일치하지 않습니다.");
+          if (hasPin && n1 === cur) return showErr("현재 PIN과 다른 새 PIN을 입력하세요.");
+          const r = await core.changeManagerPin(b.id, cur, n1);
+          if (!r.ok) return showErr(r.message || "PIN 변경에 실패했습니다.");
+          toast("PIN을 변경했습니다. 다음 로그인부터 새 PIN을 입력하세요.", "ok");
+        } },
+      ],
+    });
+  }
+
   function onBranchUpdate() {
     if (loading) { clear(contentEl); contentEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
     if (!branch) {
@@ -110,6 +150,7 @@ export async function renderManager(root, { session, onLogout }) {
     }
     barTitle.textContent = `${branch.displayTeamName} · 안전체크`;
     barSub.textContent = `${branch.managerDisplayTitle} · ${session.name}`;
+    pinBtn.hidden = !branch.isApproved;
 
     if (!branch.isApproved) {
       tabsEl.hidden = true;
@@ -461,6 +502,7 @@ export async function renderManager(root, { session, onLogout }) {
           button("가입 링크 보내기", () => openSendLinkModal({
             title: `${v.displayCallSign} 가입 링크 보내기`, phone: v.phone,
             build: (kind, apkUrl) => buildVehicleMessage(branch.displayTeamName, v.callsign, v.area, v.phone, apkUrl, kind),
+            kinds: VEHICLE_LINK_KINDS, initialKind: "vehicle_web",
           }), "primary", { class: "btn btn-primary btn-sm grow" }),
           button("수정", () => openVehicleDialog(v, async () => { await load(); info = "차량 정보를 수정했습니다."; render(); }), "outline", { class: "btn btn-outline btn-sm" }),
           button("삭제", async () => {

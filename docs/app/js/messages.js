@@ -11,33 +11,47 @@ export const DEEP_LINK_VEHICLE = "honambpsafety://join?tab=vehicle";
 export const DEEP_LINK_ADMIN = "honambpsafety://join-admin?tab=admin";
 
 export const LINK_KINDS = [
-  { key: "all", label: "전체(선택 페이지)" },
-  { key: "android", label: "안드로이드 APK만" },
-  { key: "iphone", label: "아이폰 웹앱만" },
+  { key: "all", label: "선택 페이지(전체)" },
+  { key: "android", label: "안드로이드 APK" },
+  { key: "iphone", label: "아이폰 웹앱" },
 ];
+// 차량(호출부)은 모바일키퍼 업무폰에서 APK 설치가 막히므로 웹앱을 기본으로 고른다
+export const VEHICLE_LINK_KINDS = [
+  { key: "vehicle_web", label: "차량용 웹앱" },
+  { key: "all", label: "선택 페이지(전체)" },
+  { key: "android", label: "안드로이드 APK" },
+];
+
+export function vehicleWebUrl() {
+  // 아이폰·업무폰 웹앱 바로 열기 (홈 화면 추가)
+  return PWA_URL;
+}
 
 function installSection(kind, apkUrl) {
   const url = (apkUrl || "").trim() || DEFAULT_APK_DOWNLOAD_URL;
   if (kind === "android") {
-    return `① 앱 설치 (안드로이드 APK 다운로드):\n${url}`;
+    return `① 앱 설치 (안드로이드 APK 다운로드 · 개인폰 권장):\n${url}`;
   }
   if (kind === "iphone") {
     return `① 아이폰 웹앱 접속 (앱 설치 없이 바로 사용):\n${PWA_URL}\n· Safari에서 열고 공유 버튼(□↑) → [홈 화면에 추가]를 누르면 앱처럼 사용할 수 있습니다.\n· 안드로이드 앱을 쓰는 분은 ${SELECT_PAGE_URL} 에서 받으세요.`;
   }
-  return `① 앱 설치·접속 (안드로이드·아이폰 선택):\n${SELECT_PAGE_URL}\n· 안드로이드: [안드로이드 앱 다운로드] 버튼 → APK 설치\n· 아이폰: [아이폰 웹앱 바로 시작] 버튼 → Safari 공유 → 홈 화면에 추가\n(안드로이드 APK 직다운: ${url})`;
+  if (kind === "vehicle_web") {
+    return `① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n${PWA_URL}\n· Safari·브라우저에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 사용할 수 있습니다.\n· 안드로이드 개인폰은 선택 페이지에서 APK를 받을 수 있습니다: ${SELECT_PAGE_URL}`;
+  }
+  return `① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n${SELECT_PAGE_URL}\n· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n· 아이폰·모바일키퍼 업무폰(차량): [아이폰 · 모바일키퍼 업무폰(차량) 웹앱 바로 열기] 버튼 → 홈 화면에 추가\n(안드로이드 APK 직다운: ${url})`;
 }
 
 function joinStepSection(kind, deepLink, tabLabel) {
   if (kind === "android") {
     return `② 앱 설치 후 아래 링크를 누르면 [${tabLabel}] 탭이 바로 열립니다.\n${deepLink}`;
   }
-  if (kind === "iphone") {
+  if (kind === "iphone" || kind === "vehicle_web") {
     return `② 홈 화면에 추가한 호남안전ON을 열고 [${tabLabel}] 탭을 눌러 주세요.`;
   }
-  return `② 가입·로그인 방법\n· 안드로이드 앱: 설치 후 아래 링크를 누르면 [${tabLabel}] 탭이 바로 열립니다.\n  ${deepLink}\n· 아이폰 웹앱: 홈 화면의 호남안전ON을 열고 [${tabLabel}] 탭을 눌러 주세요.`;
+  return `② 가입·로그인 방법\n· 안드로이드 앱: 설치 후 아래 링크를 누르면 [${tabLabel}] 탭이 바로 열립니다.\n  ${deepLink}\n· 아이폰·업무폰 웹앱: 홈 화면의 호남안전ON을 열고 [${tabLabel}] 탭을 눌러 주세요.`;
 }
 
-export function buildVehicleMessage(teamNameInput, callsign, area, phone, apkUrl, kind = "all") {
+export function buildVehicleMessage(teamNameInput, callsign, area, phone, apkUrl, kind = "vehicle_web") {
   const teamName = toTeamName(teamNameInput);
   const target = displayTarget(callsign, area);
   const plainCallSign = formatCallSign(callsign);
@@ -100,7 +114,7 @@ export function buildHqMessage(name, phone, apkUrl, kind = "all") {
  * kind 칩(전체(선택 페이지) / 안드로이드 APK만 / 아이폰 웹앱만)을 탭하면 문자 본문이 즉시 바뀝니다.
  * build(kind, apkUrl) → 문자열
  */
-export async function openSendLinkModal({ title, phone, build, initialKind = "all" }) {
+export async function openSendLinkModal({ title, phone, build, initialKind = "all", kinds = LINK_KINDS }) {
   let apkUrl = DEFAULT_APK_DOWNLOAD_URL;
   try { apkUrl = await getApkDownloadUrl(); } catch {}
   let kind = initialKind;
@@ -111,7 +125,7 @@ export async function openSendLinkModal({ title, phone, build, initialKind = "al
   const currentMessage = () => build(kind, apkUrl);
   const refresh = () => {
     clear(chips);
-    for (const k of LINK_KINDS) {
+    for (const k of kinds) {
       chips.appendChild(el("button", {
         type: "button", class: `chip${kind === k.key ? " selected" : ""}`, text: k.label,
         on: { click: () => { kind = k.key; refresh(); } },

@@ -371,6 +371,14 @@ service cloud.firestore {
         && branchId == branchOf()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['managerFcmToken', 'updatedAt']);
 
+      // v1.0.6: 승인된 지사팀장 본인의 [내 PIN 변경] — managerPinHash(SHA-256 64자리 hex)만 변경 가능
+      //  (managerPhone · approvalStatus 등 다른 필드는 변조할 수 없음)
+      allow update: if isActiveManager() && !isBlocked() && !maintenanceLocked()
+        && branchId == branchOf()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['managerPinHash', 'updatedAt'])
+        && request.resource.data.managerPinHash is string
+        && request.resource.data.managerPinHash.matches('^[0-9a-f]{64}$');
+
       // 승인 대기 중인 지사팀장(신청자): 승인 요청 기록 + FCM 토큰만 (본인이 입력한 번호 그대로 유지)
       allow update: if dataAccessAllowed() && roleOf() == 'branch_manager'
         && branchOf() == branchId

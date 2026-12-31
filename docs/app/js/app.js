@@ -247,8 +247,8 @@ function renderLogin() {
     wrap.appendChild(theCard);
     wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "ADT캡스 남원지사 안전관리 · 호남안전ON (" + APP_VERSION + ")" }));
     wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" } }, [
-      el("a", { href: SELECT_PAGE_URL, text: "안드로이드 앱 다운로드 페이지" }),
-      " · 아이폰 웹앱은 알림(홈 화면 추가 후 아이폰 설정에서 허용)과 실시간 체크리스트 제출·관리를 지원합니다.",
+      el("a", { href: SELECT_PAGE_URL, text: "설치·접속 페이지 (안드로이드 앱 · 아이폰/업무폰 웹앱)" }),
+      " · 웹앱은 알림(홈 화면 추가 후 기기 설정에서 허용)과 실시간 체크리스트 제출·관리를 지원합니다.",
     ]));
   };
 

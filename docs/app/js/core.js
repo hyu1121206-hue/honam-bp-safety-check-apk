@@ -741,6 +741,28 @@ export async function requestBranchApproval(branchId, phone) {
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
+/**
+ * 승인된 소팀장 본인의 PIN 변경 (v1.0.6)
+ * - 기존 PIN(managerPinHash)이 있으면 현재 PIN 해시를 먼저 비교합니다.
+ * - branches/{branchId}.managerPinHash 에만 SHA-256 해시를 저장합니다(평문 저장 금지).
+ */
+export async function changeManagerPin(branchId, currentPin, newPin) {
+  try {
+    const pin = String(newPin || "").trim();
+    if (!/^\d{4}$/.test(pin)) throw new Error("새 PIN은 숫자 4자리로 입력하세요.");
+    const snap = await getDoc(doc(db, "branches", branchId));
+    const b = snap.exists() ? parseBranch(snap.id, snap.data()) : null;
+    if (!b) throw new Error("지사 정보를 찾을 수 없습니다.");
+    if (b.managerPinHash) {
+      const cur = String(currentPin || "").trim();
+      if (!/^\d{4}$/.test(cur)) throw new Error("현재 PIN 4자리를 입력하세요.");
+      if ((await pinHash(cur)) !== b.managerPinHash) throw new Error("현재 PIN이 일치하지 않습니다.");
+    }
+    await updateDoc(doc(db, "branches", branchId), { managerPinHash: await pinHash(pin), updatedAt: serverTimestamp() });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
 export async function approveManager(branchId) {
   try {
     const ref = doc(db, "branches", branchId);
