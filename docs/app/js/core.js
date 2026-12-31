@@ -1,7 +1,7 @@
 // 호남안전ON 데이터 계층 — Firebase Web SDK(익명 인증 + Firestore) · Android 앱과 100% 같은 컬렉션·해시 규칙
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
-  getAuth, signInAnonymously, signOut, onAuthStateChanged,
+  getAuth, signInAnonymously, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc,
@@ -31,6 +31,9 @@ const AUTO_LOGIN_KEY = "honam_auto_login";
 // v1.2.0: 이 탭(브라우저 탭) 세션 유지 플래그 — 자동 로그인 OFF 여도 새로고침·업데이트 적용 리로드에서는 로그아웃되지 않음
 //   · [로그아웃] 버튼을 눌렀을 때만 삭제합니다. (평문 비밀번호·PIN은 저장하지 않음)
 const TAB_SESSION_KEY = "honam_tab_session_active";
+// v1.2.0 최종 정책: 한 번 로그인하면 자동 로그인 체크 여부와 무관하게 localStorage 에 세션 유지 —
+//   [로그아웃] 버튼을 눌렀을 때만 지웁니다. (평문 비밀번호·PIN 은 저장하지 않음 — bindings/{uid} 로만 복원 확인)
+const LOCAL_SESSION_KEY = "honam_session_active";
 const MAX_FAILS = 5;
 const AUTO_LOCK_MINUTES = 15;
 
@@ -49,6 +52,9 @@ export function setAutoLoginEnabled(enabled) { try { localStorage.setItem(AUTO_L
 export function markTabSessionActive() { try { sessionStorage.setItem(TAB_SESSION_KEY, "1"); } catch {} }
 export function clearTabSession() { try { sessionStorage.removeItem(TAB_SESSION_KEY); } catch {} }
 export function isTabSessionActive() { try { return sessionStorage.getItem(TAB_SESSION_KEY) === "1"; } catch { return false; } }
+export function markLocalSessionActive() { try { localStorage.setItem(LOCAL_SESSION_KEY, "1"); localStorage.setItem(TAB_SESSION_KEY, "1"); } catch {} }
+export function clearLocalSession() { try { localStorage.removeItem(LOCAL_SESSION_KEY); } catch {} }
+export function isLocalSessionActive() { try { return localStorage.getItem(LOCAL_SESSION_KEY) === "1"; } catch { return false; } }
 
 export function loadRememberedLogin() {
   const p = loginPrefs();
@@ -473,6 +479,8 @@ export function waitAuthReady() {
 export async function ensureSignedIn() {
   await waitAuthReady();
   if (auth.currentUser) return auth.currentUser.uid;
+  // v1.2.0: Firebase Auth 영속성을 localStorage(브라우저 로컬)로 명시 — 브라우저를 닫았다 열어도 같은 uid 로 복원
+  try { await setPersistence(auth, browserLocalPersistence); } catch {}
   const cred = await signInAnonymously(auth);
   if (!cred.user) throw new Error("익명 로그인 실패: Firebase 콘솔 > Authentication > 로그인 방법에서 '익명'을 사용 설정하세요.");
   return cred.user.uid;
@@ -502,6 +510,7 @@ async function saveBinding(uid, role, name, phone, branchId, vehicleId, storedPi
     role, name, phone, branchId: branchId ?? null, vehicleId: vehicleId ?? null,
     pinHash: storedPinHash ?? null, createdAt: serverTimestamp(),
   });
+  markLocalSessionActive(); // v1.2.0: 한 번 로그인하면 새로고침·브라우저 재실행에도 유지 (로그아웃 버튼으로만 해제)
   return { ok: true, session: { uid, role, name, phone, branchId: branchId ?? null, vehicleId: vehicleId ?? null } };
 }
 
@@ -631,6 +640,7 @@ async function isSessionStillValid(s) {
 export async function logout() {
   setAutoLoginEnabled(false);
   clearTabSession();
+  clearLocalSession();
   const uid = auth.currentUser && auth.currentUser.uid;
   if (uid) await deleteDoc(bindingRef(uid)).catch(() => {});
   await signOut(auth).catch(() => {});
@@ -780,6 +790,7 @@ async function loginMasterInternal(nameInput, phoneInput, passwordInput) {
       role: "master", name, phone, phoneHash: await phoneHash(phone), passwordHash: await passwordHash(password),
       branchId: null, vehicleId: null, pinHash: null, createdAt: serverTimestamp(),
     });
+    markLocalSessionActive();
     return { ok: true, session: { uid, role: "master", name, phone, branchId: null, vehicleId: null } };
   } catch {
     return { ok: false, message: "이름, 핸드폰 번호 또는 비밀번호가 일치하지 않습니다. 다시 확인해 주세요." };

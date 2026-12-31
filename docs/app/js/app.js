@@ -364,10 +364,11 @@ async function boot() {
   }
   try { const p = await core.getSecurityPolicy(); maintenanceOn = !!(p && p.maintenanceMode); } catch {}
   subscribePolicy();
-  // v1.2.0: 자동 로그인 ON(브라우저를 다시 열어도 유지) 또는 이 탭에서 로그인한 세션(sessionStorage, 새로고침·업데이트 리로드 유지)이면 복원
-  if (core.isAutoLoginEnabled() || core.isTabSessionActive()) {
+  // v1.2.0 최종 정책: 한 번 로그인하면 자동 로그인 체크 여부와 무관하게 유지(localStorage 세션 플래그 + Firebase Auth 로컬 영속성)
+  //   · 새로고침 · 업데이트 리로드 · 브라우저를 닫았다 열어도 [로그아웃] 버튼을 누르기 전까지 그대로 복원됩니다.
+  if (core.isAutoLoginEnabled() || core.isLocalSessionActive() || core.isTabSessionActive()) {
     session = await core.restoreSession();
-    if (!session) core.clearTabSession();
+    if (!session) { core.clearTabSession(); core.clearLocalSession(); }
   }
   booted = true;
   route(true);
