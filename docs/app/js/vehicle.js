@@ -50,6 +50,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     allSchedules: [], allSubmissions: [], checkDate: null,
   };
   let dialogOpen = false;
+  // v1.2.5: 현재 열려 있는 회차 모달 { modal, scheduleId, close } — 관리자가 해당 알림을 삭제하면 안전하게 닫습니다.
+  let activeDialog = null;
   let pushPromptChecked = false;
   let newsCheckBusy = false;
   // v1.2.3: 알림 클릭 → '안전체크' 탭 직행 (?go=check · ?push=1 · SW postMessage)
@@ -152,6 +154,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const scs = state.allSchedules.filter((x) => x.date === date);
     const subs = state.allSubmissions.filter((x) => x.date === date);
     let list = core.buildVehicleRounds(branchId, date, vehicleId, scs, subs);
+    // v1.2.5: 관리자가 삭제한 알림(스케줄)의 흔적(제출 전용 회차)은 안전체크·홈 회차 목록에서 제외 — 제출기록 탭에는 그대로 남습니다.
+    list = list.filter((r) => !!r.schedule);
     if (!list.length && date === todayStr) {
       // 알림 예약이 하나도 없는 오늘은 기본 문구의 빈 회차 1개를 보여 준다(기존 동작 유지)
       const msgs = [...DEFAULT_SAFETY_MESSAGES];
@@ -895,12 +899,17 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     let submitBtn = null, hintEl = null;
     const body = el("div", {});
 
+    const activeScheduleId = round.schedule ? round.schedule.id : null;
     const modal = showModal({
       title: round.time ? `${round.time} 알림 · 안전체크` : "오늘 안전체크",
       body,
       actions: [],
-      onClose: () => { dialogOpen = false; },
+      onClose: () => {
+        dialogOpen = false;
+        if (activeDialog && activeDialog.modal === modal) activeDialog = null;
+      },
     });
+    activeDialog = { modal, scheduleId: activeScheduleId, close: () => modal.close() };
 
     function fillFromSubmission(sub) {
       form = {
@@ -1283,8 +1292,41 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   await load();
 
+  /* ---------------- v1.2.5: 알림 일정 실시간 구독 ----------------
+     관리자가 발송 완료·예정·놓침 알림을 [삭제]하는 순간,
+     열려 있는 차량 홈·안전체크 탭에서도 새로고침 없이 즉시 사라집니다.
+     해당 회차 작성 모달을 열고 있었다면 안전하게 닫고 "관리자가 해당 알림을 삭제했습니다" 안내를 표시합니다. */
+  const scheduleSigOf = (list) => (list || [])
+    .map((s) => `${s.id}|${s.status}|${s.sentAt || 0}|${(s.safetyMessages || []).join("\u241F")}`)
+    .join("\n");
+  let lastScheduleSig = scheduleSigOf(state.allSchedules);
+  const unsubSchedules = core.observeSchedules(branchId, (list) => {
+    if (forceLoggedOut) return;
+    const sig = scheduleSigOf(list);
+    const changed = sig !== lastScheduleSig;
+    lastScheduleSig = sig;
+    // 1) 열려 있던 모달의 알림(스케줄)이 삭제됐는지 먼저 확인
+    if (activeDialog && activeDialog.scheduleId && !list.some((s) => s.id === activeDialog.scheduleId)) {
+      const dlg = activeDialog;
+      activeDialog = null;
+      try { dlg.close(); } catch {}
+      const notice = "관리자가 해당 알림을 삭제했습니다.";
+      state.allSchedules = list;
+      state.schedules = list.filter((x) => x.date === todayStr).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      state.message = null; state.info = notice;
+      if (!state.loading) render();
+      try { toast(notice, "error"); } catch {}
+      return;
+    }
+    // 2) 홈·안전체크 탭 회차 목록 즉시 갱신
+    state.allSchedules = list;
+    state.schedules = list.filter((x) => x.date === todayStr).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    if (changed && !state.loading) render();
+  });
+
   return () => {
     try { unsubVehicleDoc(); } catch {}
+    try { unsubSchedules(); } catch {}
     try { if (!forceLoggedOut) window.__honamOpenCheck = null; } catch {}
   };
 }

@@ -1,5 +1,5 @@
-// 지사팀장(소팀장) 화면 — 오늘 현황 / 알림 시간표 / 차량 관리 / 체크리스트 / 보안 잠금
-import { MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES, seasonalSafetyTemplate } from "./config.js";
+// 지사팀장(소팀장) 화면 — 오늘 현황 / 안전 점검스케줄(점검 항목 관리 포함) / 차량 관리 / 정기점검 / 보안 잠금
+import { MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES, QUICK_TIMES, seasonalSafetyTemplate } from "./config.js";
 import {
   el, clear, card, banner, button, Pill, toast, showModal, confirmDialog, field, textInput,
   dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
@@ -34,7 +34,8 @@ export async function renderManager(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
-  const TABS = ["오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "점검 항목 관리", "보안 잠금"];
+  // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
+  const TABS = ["오늘 현황", "안전 점검스케줄", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
   const INSPECT_TYPES = [null, null, null, "blackbox", "ladder", "extinguisher"];
 
   if (!branchId) {
@@ -56,7 +57,6 @@ export async function renderManager(root, { session, onLogout }) {
     else if (tab === 1) await renderScheduleTab(contentEl, token);
     else if (tab === 2) cleanup = await renderVehiclesTab(contentEl, token);
     else if (tab >= 3 && tab <= 5) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
-    else if (tab === 6) await renderChecklistEditor(contentEl, { session, onlyBranchId: branchId, branch });
     else await renderSecurityBlocksTab(contentEl, { session });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }
@@ -211,7 +211,7 @@ export async function renderManager(root, { session, onLogout }) {
     const sc = schedule;
     const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
     const tcard = card(el("div", { class: "row row-between" }, [el("span", { class: "small muted", text: "오늘의 알림" }), scPill]));
-    if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: "오늘 알림 시각이 아직 설정되지 않았습니다. [알림 시간표] 탭에서 설정하세요." }));
+    if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." }));
     else {
       tcard.appendChild(el("div", { class: "big-time", text: sc.time }));
       tcard.appendChild(el("div", { class: "field-label", text: `오늘의 안전 문구 ${sc.safetyMessages.length}개` }));
@@ -341,14 +341,16 @@ export async function renderManager(root, { session, onLogout }) {
     return () => { try { unsubVehicles(); } catch {} };
   }
 
-  /* ================= 탭 2: 알림 시간표 (v1.0.8 — 스케줄 시작 + 요청 리스트 · v1.2.3 계절×주야 자동 문구) ================= */
+  /* ================= 탭 2: 안전 점검스케줄 (v1.0.8 스케줄 시작 + 요청 리스트 · v1.2.3 계절×주야 자동 문구 · v1.2.5 점검 항목 관리 통합) ================= */
   async function renderScheduleTab(host, token) {
-    const initTpl = seasonalSafetyTemplate(today(), "");
+    const initTpl = seasonalSafetyTemplate(today(), "", 0);
     const state = {
       schedules: [], loading: true, message: null, info: null,
       selectedDate: today(), time: "", msgs: [...initTpl.messages], saving: false,
       // v1.2.3: 계절×주야 자동 템플릿 — 사용자가 문구를 직접 수정하기 전에는 날짜/시각 변경 시 자동으로 다시 채운다
       autoFilled: true, templateKey: initTpl.key, templateNote: null,
+      // v1.2.5: 🔄 자동 문구 채우기 변주 인덱스 (누를 때마다 (idx + 1) % 변주 수 로 순환) + 하단 점검 항목 관리 펼침
+      variantIndex: 0, showChecklist: false,
       showRandom: false, rangeStart: "04:00", rangeEnd: "06:00", generating: false,
     };
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
@@ -408,14 +410,18 @@ export async function renderManager(root, { session, onLogout }) {
       const tNow = today();
       if (state.selectedDate < tNow) state.selectedDate = tNow;
       // v1.2.3: 날짜·발송 시각이 바뀌면 계절×주야 템플릿 재적용 (수정 전에만 자동 · 수정 후에는 🔄 버튼)
-      const tpl = seasonalSafetyTemplate(state.selectedDate, state.time);
+      // v1.2.5: 계절·주야가 바뀌면 변주 인덱스를 처음(0)으로 되돌립니다.
+      if (state.autoFilled && seasonalSafetyTemplate(state.selectedDate, state.time, 0).key !== state.templateKey) {
+        state.variantIndex = 0;
+      }
+      const tpl = seasonalSafetyTemplate(state.selectedDate, state.time, state.variantIndex);
       if (state.autoFilled && tpl.key !== state.templateKey) {
         state.msgs = [...tpl.messages];
         state.templateKey = tpl.key;
         state.templateNote = `계절·주야가 바뀌어 안전 문구를 '${tpl.title}' 템플릿으로 자동으로 채웠습니다.`;
       }
       const tplOutdated = !state.autoFilled && tpl.key !== state.templateKey;
-      rootEl.appendChild(el("div", { class: "title", text: "알림 시간표 · 스케줄 시작" }));
+      rootEl.appendChild(el("div", { class: "title", text: "안전 점검스케줄 · 스케줄 시작" }));
       rootEl.appendChild(el("div", { class: "small muted mb6", text: `날짜와 시각(주간·야간 모두 가능), 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 정하고 [스케줄 시작]을 누르면 그 날짜·시각에 안전점검 알림이 발송됩니다.` }));
       if (state.message) rootEl.appendChild(banner(state.message, "error"));
       if (state.info) rootEl.appendChild(banner(state.info, "ok"));
@@ -449,29 +455,31 @@ export async function renderManager(root, { session, onLogout }) {
         el("div", { class: "grow" }, [field("발송 시각 선택", timeIn)]),
         state.time ? el("div", { style: { alignSelf: "center" } }, [dayNightPill(state.time)]) : null,
       ]));
-      form.appendChild(el("div", { class: "row row-wrap mt6" }, ["02:00", "04:00", "06:00", "12:00", "14:00", "18:00", "22:00"].map((t) => el("button", { type: "button", class: `chip${state.time === t ? " selected" : ""}`, text: t, on: { click: () => { state.time = t; render(); } } }))));
+      form.appendChild(el("div", { class: "row row-wrap mt6" }, QUICK_TIMES.map((t) => el("button", { type: "button", class: `chip${state.time === t ? " selected" : ""}`, text: t, on: { click: () => { state.time = t; render(); } } }))));
       form.appendChild(el("div", { class: "small muted mt6", text: "☀ 주간 = 07:00~18:59 · 🌙 야간 = 19:00~06:59 (배지는 자동 표시)" }));
       const timePassedToday = state.time && state.selectedDate === tNow && (parseMinutes(state.time) ?? 0) <= nowMinutes();
       const dupTime = state.time && state.schedules.some((s) => s.date === state.selectedDate && s.time === state.time);
       if (timePassedToday) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요." }));
       if (dupTime) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `이미 같은 날짜·시각(${state.selectedDate} ${state.time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.` }));
 
-      // ---- 3) 안전 문구 (최대 5개) + 계절×주야 자동 템플릿 + 템플릿 ----
+      // ---- 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(변주 4세트 순환) + 템플릿 ----
       form.appendChild(el("div", { class: "mt10" }, [
         el("div", { class: "row row-between" }, [
           el("div", { class: "grow" }, [
             el("div", { class: "field-label", style: { margin: 0 }, text: `계절·주야 자동 템플릿: ${tpl.title}` }),
-            el("div", { class: "field-hint", text: "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 5칸을 채웁니다. 실시간 기온·날씨는 넣지 않습니다." }),
+            el("div", { class: "field-hint", text: `선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웁니다. 🔄 버튼을 누를 때마다 변주 세트(${tpl.variantCount}종)가 바뀝니다.` }),
           ]),
         ]),
         el("div", { class: "mt6" }, [button("🔄 계절·주야 자동 문구 채우기", () => {
-          state.msgs = [...tpl.messages];
+          const next = seasonalSafetyTemplate(state.selectedDate, state.time, state.variantIndex + 1);
+          state.variantIndex = next.variantIndex;
+          state.msgs = [...next.messages];
           state.autoFilled = true;
-          state.templateKey = tpl.key;
-          state.templateNote = `'${tpl.title}' 템플릿으로 안전 문구 5칸을 채웠습니다.`;
+          state.templateKey = next.key;
+          state.templateNote = `'${next.title}' 템플릿으로 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웠습니다.`;
           state.message = null;
           render();
-          toast(`'${tpl.title}' 템플릿을 채웠습니다.`, "ok");
+          toast(`'${next.title}' 템플릿을 채웠습니다.`, "ok");
         }, "tonal", { class: "btn btn-tonal btn-block" })]),
         state.templateNote ? el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: state.templateNote }) : null,
         tplOutdated ? el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `날짜·시각에 맞는 '${tpl.title}' 템플릿이 있습니다. 이미 수정한 문구가 있어 자동으로 바꾸지 않았습니다 — [🔄 계절·주야 자동 문구 채우기]를 누르면 새 템플릿으로 채워집니다.` }) : null,
@@ -553,6 +561,20 @@ export async function renderManager(root, { session, onLogout }) {
       if (history.length) {
         rootEl.appendChild(el("div", { class: "field-label mt10", text: `최근 내역 (${history.length}건)` }));
         history.forEach((s) => rootEl.appendChild(scheduleCard(s)));
+      }
+
+      // ---- v1.2.5: 📋 기본 점검 항목 관리 (기존 [점검 항목 관리] 탭을 이 하단으로 통합 · 접기/펼치기) ----
+      rootEl.appendChild(el("div", { class: "section-title mt10", text: "📋 기본 점검 항목 관리" }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: "차량이 매일 체크하는 공통 체크리스트 문항입니다. [펼치기]를 누르면 항목을 추가·수정·숨김할 수 있습니다." }));
+      rootEl.appendChild(el("div", { class: "mt6" }, [button(state.showChecklist ? "점검 항목 관리 접기 ▲" : "점검 항목 관리 펼치기 ▼", () => { state.showChecklist = !state.showChecklist; render(); }, "outline", { class: "btn btn-outline btn-block" })]));
+      if (state.showChecklist) {
+        const clHost = el("div", { class: "mt6" });
+        rootEl.appendChild(clHost);
+        renderChecklistEditor(clHost, {
+          session, onlyBranchId: branchId, branch,
+          title: "기본 점검 항목 관리",
+          note: "위 [안전 점검스케줄]에서 날짜·시각·안전 문구를 설정하고, 여기서는 모든 지사·차량 공통 체크리스트 문항을 관리합니다.",
+        });
       }
     };
     render();

@@ -306,7 +306,8 @@ fun VehicleChecklistScreen(
         if (branchId == null || vehicleId == null) return emptyList()
         val scs = allSchedules.filter { it.date == date }.sortedBy { it.time }
         val subs = allSubmissions.filter { it.date == date }
-        val built = repo.buildVehicleRounds(branchId, date, vehicleId, scs, subs)
+        // v1.2.5: 관리자가 삭제한 알림(스케줄)의 흔적(제출 전용 회차)은 안전체크·홈 회차 목록에서 제외 — 제출기록 탭에는 그대로 남습니다.
+        val built = repo.buildVehicleRounds(branchId, date, vehicleId, scs, subs).filter { it.schedule != null }
         if (built.isNotEmpty()) return built
         if (date == today) {
             val msgs = scs.firstOrNull()?.safetyMessages?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAFETY_MESSAGES
@@ -352,6 +353,37 @@ fun VehicleChecklistScreen(
     val roleLabel = managerRoleLabel(branchName)
     val roleIga = josaIga(roleLabel)
     val unsubmittedRounds = rounds.filter { !it.isSubmitted }
+
+    // v1.2.5: 지사 알림 일정 실시간 구독 — 관리자가 발송 알림을 [삭제]하는 순간
+    //  열려 있는 차량 홈·안전체크 탭에서도 새로고침 없이 즉시 사라집니다.
+    //  해당 회차 작성 모달을 열고 있었다면 안전하게 닫고 "관리자가 해당 알림을 삭제했습니다" 안내를 표시합니다.
+    var scheduleSig by remember { mutableStateOf("") }
+    LaunchedEffect(branchId) {
+        val bid = branchId ?: return@LaunchedEffect
+        runCatching {
+            repo.observeSchedules(bid).collect { list ->
+                val sig = list.joinToString("\n") { "${it.id}|${it.status}|${it.sentAt ?: 0}|${it.safetyMessages.joinToString("\u241F")}" }
+                val changed = sig != scheduleSig
+                scheduleSig = sig
+                // 1) 열려 있던 모달의 알림(스케줄)이 삭제됐는지 먼저 확인 (현재 상태 기준)
+                val openKey = dialogRoundKey
+                val openSchedId = if (openKey != null) {
+                    roundsForDate(dialogRoundDate).firstOrNull { it.key == openKey }?.schedule?.id
+                } else null
+                allSchedules = list
+                schedules = list.filter { it.date == today }.sortedBy { it.time }
+                if (openKey != null && openSchedId != null && list.none { it.id == openSchedId }) {
+                    dialogRoundKey = null
+                    message = null
+                    info = "관리자가 해당 알림을 삭제했습니다."
+                    return@collect
+                }
+                // 2) 홈·안전체크 탭 회차 목록 즉시 갱신 (allSchedules 상태 변경 → 자동 재구성)
+                if (changed) { /* no-op: 상태 변경으로 화면이 다시 그려집니다 */ }
+            }
+        }
+    }
+
 
     // 알림 탭 진입 → 안전체크 탭 + 미제출 새 회차(가장 최근 발송) 작성창 자동 열기
     LaunchedEffect(rounds, loading, autoOpenCheck) {

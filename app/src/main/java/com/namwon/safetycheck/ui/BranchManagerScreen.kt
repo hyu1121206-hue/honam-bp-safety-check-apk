@@ -89,7 +89,7 @@ import java.time.ZoneOffset
 /**
  * 지사팀장(소팀장) 화면.
  * - 마스터 승인(APPROVED) 전에는 대기 화면만 보이고, 승인 즉시 실시간으로 설정 화면이 열립니다.
- * - 탭: 오늘 현황 / 알림 시간표(매일 다른 시각 + 안전 문구 최대 5개) / 차량 관리(사전 등록·가입 링크) / 체크리스트
+ * - 탭: 오늘 현황 / 안전 점검스케줄(알림 예약 + 안전 문구 최대 7개 + 하단 📋 기본 점검 항목 관리) / 차량 관리(사전 등록·가입 링크) / 정기점검 3종 / 보안 잠금
  */
 @Composable
 fun BranchManagerScreen(
@@ -169,7 +169,8 @@ fun BranchManagerScreen(
         return
     }
 
-    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "점검 항목 관리", "보안 잠금")
+    // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
+    val tabs = listOf("오늘 현황", "안전 점검스케줄", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -196,7 +197,6 @@ fun BranchManagerScreen(
                 3 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
                 4 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
                 5 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
-                6 -> ChecklistTemplateEditor(repo, onlyBranchId = branchId)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -579,7 +579,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(4.dp))
             if (scs.isEmpty()) {
                 Text(
-                    "오늘 알림 시각이 아직 설정되지 않았습니다. [알림 시간표] 탭에서 설정하세요.",
+                    "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요.",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -808,10 +808,11 @@ private fun utcMillisToDate(ms: Long): String =
     Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
 
 // =====================================================================
-// 탭 2: 알림 시간표 (v1.0.8)
-//   - 위: [스케줄 시작] 예약 폼 (날짜 선택 · 과거 불가 / 주간·야간 제한 없는 시각 + 주간·야간 배지 / 안전 문구 최대 5개)
-//   - 아래: 요청 리스트 (날짜 · 주간/야간 · 발송 시각 · 문구 요약 · 상태, 발송 전 예약은 취소)
+// 탭 2: 안전 점검스케줄 (v1.0.8)
+//   - 위: [스케줄 시작] 예약 폼 (날짜 선택 · 과거 불가 / 주간·야간 제한 없는 시각 + 주간·야간 배지 / 안전 문구 최대 7개)
+//   - 아래: 요청 리스트 (날짜 · 주간/야간 · 발송 시각 · 문구 요약 · 상태, 발송 전 예약은 취소 / 발송 완료·놓침은 삭제)
 //   - 보조: 7일치 랜덤 자동 생성(접기/펴기)
+//   - 하단: 📋 기본 점검 항목 관리 (v1.2.5: 기존 [점검 항목 관리] 탭 통합 · 접기/펴기)
 // =====================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -819,7 +820,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val today = TimeUtils.today()
-    val initialTemplate = remember { seasonalSafetyTemplate(today, "") }
+    val initialTemplate = remember { seasonalSafetyTemplate(today, "", 0) }
     var selectedDate by remember { mutableStateOf(today) }
     var time by remember { mutableStateOf("") }
     var messages by remember { mutableStateOf(initialTemplate.messages) }
@@ -840,6 +841,9 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     var rangeStart by remember { mutableStateOf("04:00") }
     var rangeEnd by remember { mutableStateOf("06:00") }
     var generating by remember { mutableStateOf(false) }
+    // v1.2.5: 🔄 자동 문구 채우기 변주 인덱스 (누를 때마다 (idx + 1) % 변주 수 로 순환) + 하단 점검 항목 관리 펼침
+    var variantIndex by remember { mutableIntStateOf(0) }
+    var showChecklist by remember { mutableStateOf(false) }
 
     LaunchedEffect(reloadKey) {
         loading = true
@@ -854,13 +858,16 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
 
     val daytime = repo.isDaytime(time)
     // v1.2.3: 선택한 날짜(계절) × 발송 시각(주간/야간) 자동 문구 템플릿
-    val currentTemplate = seasonalSafetyTemplate(selectedDate, time)
+    val currentTemplate = seasonalSafetyTemplate(selectedDate, time, variantIndex)
     val templateOutdated = !autoFilled && currentTemplate.key != appliedTemplateKey
     LaunchedEffect(currentTemplate.key) {
         if (autoFilled && currentTemplate.key != appliedTemplateKey) {
-            messages = currentTemplate.messages
-            appliedTemplateKey = currentTemplate.key
-            templateNote = "계절·주야가 바뀌어 안전 문구를 '${currentTemplate.title}' 템플릿으로 자동으로 채웠습니다."
+            // v1.2.5: 계절·주야가 바뀌면 변주 인덱스를 처음(0)으로 되돌리고 다시 채웁니다.
+            variantIndex = 0
+            val t0 = seasonalSafetyTemplate(selectedDate, time, 0)
+            messages = t0.messages
+            appliedTemplateKey = t0.key
+            templateNote = "계절·주야가 바뀌어 안전 문구를 '${t0.title}' 템플릿으로 자동으로 채웠습니다."
         }
     }
     val timePassedToday = time.isNotEmpty() && selectedDate == today &&
@@ -881,7 +888,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Text("알림 시간표 · 스케줄 시작", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("안전 점검스케줄 · 스케줄 시작", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
             "날짜와 시각(주간·야간 모두 가능), 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 정하고 [스케줄 시작]을 누르면 그 날짜·시각에 안전점검 알림이 발송됩니다.",
@@ -938,7 +945,8 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf("02:00", "04:00", "06:00", "12:00", "14:00", "18:00", "22:00").forEach { t ->
+                // v1.2.5: 빠른 시각 8개 (시간순 · 09:00 추가)
+                listOf("02:00", "04:00", "06:00", "09:00", "12:00", "14:00", "18:00", "22:00").forEach { t ->
                     WeatherChip(text = t, selected = time == t, onClick = { time = t })
                 }
             }
@@ -965,7 +973,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                 )
             }
 
-            // 3) 안전 문구 (최대 5개) + 계절×주야 자동 템플릿 + 템플릿
+            // 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(변주 4세트 순환) + 템플릿
             Spacer(Modifier.height(12.dp))
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -979,17 +987,20 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 5칸을 채웁니다. 실시간 기온·날씨는 넣지 않습니다.",
+                        "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웁니다. 🔄 버튼을 누를 때마다 변주 세트(${currentTemplate.variantCount}종)가 바뀝니다. 실시간 기온·날씨는 넣지 않습니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = {
-                            messages = currentTemplate.messages
+                            // v1.2.5: 누를 때마다 변주 세트를 순환((idx + 1) % 변주 수)
+                            val next = seasonalSafetyTemplate(selectedDate, time, variantIndex + 1)
+                            variantIndex = next.variantIndex
+                            messages = next.messages
                             autoFilled = true
-                            appliedTemplateKey = currentTemplate.key
-                            templateNote = "'${currentTemplate.title}' 템플릿으로 안전 문구 5칸을 채웠습니다."
+                            appliedTemplateKey = next.key
+                            templateNote = "'${next.title}' 템플릿으로 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웠습니다."
                             message = null
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -1036,8 +1047,9 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                             safetyMessages = messages,
                         ).onSuccess {
                             info = "${TimeUtils.dayLabel(selectedDate)} ${time} (${if (daytime) "주간" else "야간"}) 스케줄을 등록했습니다."
-                            // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화
+                            // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화 (v1.2.5: 변주 인덱스도 0으로)
                             time = ""
+                            variantIndex = 0
                             autoFilled = true
                             templateNote = null
                             reloadKey++
@@ -1148,6 +1160,25 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                 Spacer(Modifier.height(8.dp))
                 ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
             }
+        }
+
+        // ---- v1.2.5: 📋 기본 점검 항목 관리 (기존 [점검 항목 관리] 탭을 이 하단으로 통합 · 접기/펼치기) ----
+        Spacer(Modifier.height(18.dp))
+        Text("📋 기본 점검 항목 관리", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "차량이 매일 체크하는 공통 체크리스트 문항입니다. [펼치기]를 누르면 항목을 추가·수정·숨김할 수 있습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = { showChecklist = !showChecklist }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showChecklist) "점검 항목 관리 접기 ▲" else "점검 항목 관리 펼치기 ▼")
+        }
+        if (showChecklist) {
+            Spacer(Modifier.height(4.dp))
+            // 바깥 세로 스크롤 안에 들어가므로 embedded 모드(자체 스크롤 없음)로 그립니다.
+            ChecklistTemplateEditor(repo = repo, onlyBranchId = branchId, embedded = true)
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -1264,7 +1295,7 @@ private fun ScheduleRequestCard(
     }
 }
 
-/** 안전 문구 편집기: 최대 5개, 멀티라인 넉넉한 칸(minLines 3 / maxLines 8 / 높이 최소 100dp) + 글자 수 표시 */
+/** 안전 문구 편집기: v1.2.5 최대 7개, 멀티라인 넉넉한 칸(minLines 3 / maxLines 8 / 높이 최소 100dp) + 글자 수 표시 */
 @Composable
 fun SafetyMessageEditor(
     repo: SafetyRepository,
@@ -1368,7 +1399,7 @@ fun SafetyMessageEditor(
             ) {
                 Column(Modifier.padding(10.dp)) {
                     Text(
-                        "자주 쓰는 안전 문구 템플릿 — [불러오기]를 누르면 위 문구 칸(최대 5개)에 바로 채워집니다.",
+                        "자주 쓰는 안전 문구 템플릿 — [불러오기]를 누르면 위 문구 칸(최대 ${MAX_SAFETY_MESSAGES}개)에 바로 채워집니다.",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                     )

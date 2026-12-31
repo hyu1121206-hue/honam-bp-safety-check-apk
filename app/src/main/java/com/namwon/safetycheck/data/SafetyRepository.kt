@@ -1254,6 +1254,22 @@ class SafetyRepository(private val appContext: Context? = null) {
             .sortedBy { it.time }
 
     /**
+     * v1.2.5: 지사 알림 일정 실시간 구독 — 관리자가 발송 알림을 [삭제]·변경하면
+     *  열려 있는 차량 화면(홈·안전체크)에 새로고침 없이 즉시 반영됩니다.
+     */
+    fun observeSchedules(branchId: String): Flow<List<DailySchedule>> = callbackFlow {
+        val registration = col("daily_schedules").whereEqualTo("branchId", branchId)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { DailySchedule.fromDoc(it) }
+                        ?.sortedWith(compareBy({ it.date }, { it.time })) ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
      * v1.0.8: 스케줄 시작 — 선택한 날짜·시각·안전 문구로 예약(status = "scheduled")을 등록한다.
      * - 그날 첫 예약이면 기존 문서 ID `{branchId}_{date}` (기존 dispatch_pushes.py·앱과 100% 호환)
      * - 같은 날 다른 시각(주간·야간 등) 추가 예약이면 `{branchId}_{date}_{HH:mm}`

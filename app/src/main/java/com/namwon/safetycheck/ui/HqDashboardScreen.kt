@@ -87,7 +87,8 @@ fun HqDashboardScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "점검 항목 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
 
     Scaffold(
         topBar = {

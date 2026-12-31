@@ -66,7 +66,7 @@ CHANNEL_ID = "honam_safety_urgent_v2"  # v1.2.3: Android 재난문자급 긴급 
 DEFAULT_GRACE_MINUTES = 180
 APP_NAME = "호남안전ON"
 DEFAULT_SAFETY_MESSAGE = "심야 지연출발 금지 · 출발 전 차량 점검 후 안전운행 하세요."
-MAX_SAFETY_MESSAGES = 5
+MAX_SAFETY_MESSAGES = 7  # v1.2.5: 안전 문구 최대 7개
 
 # v1.2.4: 알림 제목·본문 고정 멘트 (1차·재알림 공통 — 지사팀장 안전 문구는 앱 안에서 확인)
 PUSH_TITLE = APP_NAME
@@ -113,7 +113,7 @@ def hm_to_minutes(value):
 
 
 def extract_safety_messages(schedule):
-    """스케줄 문서에서 안전 문구 목록(최대 5개)을 꺼낸다.
+    """스케줄 문서에서 안전 문구 목록(최대 7개)을 꺼낸다.
 
     - 새 형식: safetyMessages: [str, ...]
     - 예전 형식 호환: safetyMessage: str

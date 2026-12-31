@@ -1,4 +1,4 @@
-// 공통 점검 항목 관리(체크리스트 문항 편집, v1.2.2 일괄 발송 예약 섹션 제거) + 안전 문구 편집기
+// 📋 기본 점검 항목 관리(체크리스트 문항 편집, v1.2.5 안전 점검스케줄 탭 하단 통합) + 안전 문구 편집기(최대 7개)
 import {
   MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES, QUICK_TIMES,
 } from "./config.js";
@@ -9,7 +9,7 @@ import {
 } from "./util.js";
 import * as core from "./core.js";
 
-/* ---------------- 안전 문구 편집기 (최대 5개 · 템플릿 불러오기/저장) ---------------- */
+/* ---------------- 안전 문구 편집기 (v1.2.5 최대 7개 · 템플릿 불러오기/저장) ---------------- */
 export function buildSafetyMessageEditor({ messages, onChange, label = `안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)` }) {
   const wrap = el("div", { class: "sme" });
   let msgs = [...messages];
@@ -97,8 +97,8 @@ export function buildSafetyMessageEditor({ messages, onChange, label = `안전 �
   return wrap;
 }
 
-/* ---------------- 점검 항목 관리 (v1.2.2: 일괄 발송 예약 섹션 제거 — 알림 예약은 [알림 시간표] 하나로 통일) ---------------- */
-export async function renderChecklistEditor(container, { session, onlyBranchId = null }) {
+/* ---------------- 📋 기본 점검 항목 관리 (v1.2.5: [안전 점검스케줄] 탭 하단으로 통합 · 본부/마스터는 [안전 점검스케줄] 탭에서 편집) ---------------- */
+export async function renderChecklistEditor(container, { session, onlyBranchId = null, branch = null, title = "기본 점검 항목 관리", note = "날짜·시각·안전 문구 알림 예약은 소팀장이 [안전 점검스케줄] 탭에서 설정합니다." }) {
   const st = { items: [], loading: true, message: null };
 
   async function load() {
@@ -148,11 +148,11 @@ export async function renderChecklistEditor(container, { session, onlyBranchId =
     if (st.message) container.appendChild(banner(st.message, "error"));
 
     container.appendChild(el("div", { class: "row row-between" }, [
-      el("div", { class: "section-title", style: { margin: 0 }, text: "점검 항목 관리" }),
+      el("div", { class: "section-title", style: { margin: 0 }, text: "📋 " + title }),
       button("＋ 항목 추가", () => openItemDialog(null), "primary", { class: "btn btn-primary btn-sm" }),
     ]));
     container.appendChild(el("div", { class: "small muted mb6", text: "차량이 매일 체크하는 체크리스트 문항을 추가·수정·숨김합니다. 모든 지사·차량에 공통 적용됩니다." }));
-    container.appendChild(el("div", { class: "small muted mb6", text: "날짜·시각·안전 문구 알림 예약은 [알림 시간표] 탭에서 설정합니다." }));
+    if (note) container.appendChild(el("div", { class: "small muted mb6", text: note }));
 
     const sorted = [...st.items].sort((a, b) => a.order - b.order);
     if (!sorted.length) {

@@ -186,7 +186,8 @@ fun MasterDashboardScreen(
     val securityTabIndex = 9
     val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
     val maintenanceOn = securityPolicy?.maintenanceMode == true
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "점검 항목 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {

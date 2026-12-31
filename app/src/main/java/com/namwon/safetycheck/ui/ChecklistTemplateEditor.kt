@@ -46,12 +46,14 @@ import com.namwon.safetycheck.data.TimeUtils
 import kotlinx.coroutines.launch
 
 /**
- * 공통 점검 항목 관리 (본부 / 지사팀장 / 마스터 모두 같은 화면 사용).
+ * 📋 기본 점검 항목 관리 (본부 / 지사팀장 / 마스터 모두 같은 화면 사용).
  * 추가·수정·비활성화(숨김) 가능. 모든 지사·차량에 공통 적용됩니다.
- * v1.2.2: 중복이던 [일괄 발송(예약)] 섹션 제거 — 날짜·시각·안전 문구 알림 예약은 [알림 시간표] 하나로 통일.
+ * v1.2.2: 중복이던 [일괄 발송(예약)] 섹션 제거 — 날짜·시각·안전 문구 알림 예약은 [안전 점검스케줄] 하나로 통일.
+ * v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · 소팀장 화면은 안전 점검스케줄 탭 하단에 통합되어
+ *         embedded=true 로 그립니다(바깥 세로 스크롤 안에 들어가므로 자체 스크롤을 만들지 않음).
  */
 @Composable
-fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null) {
+fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null, embedded: Boolean = false) {
     var items by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -69,15 +71,18 @@ fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null
         loading = false
     }
 
+    val scrollState = rememberScrollState()
     Column(
         Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .then(if (embedded) Modifier.fillMaxWidth().padding(vertical = 8.dp) else Modifier.fillMaxSize().verticalScroll(scrollState).padding(16.dp))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("점검 항목 관리", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    if (embedded) "점검 항목 관리" else "안전 점검스케줄 · 점검 항목 관리",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
                 Text(
                     "차량이 매일 체크하는 체크리스트 문항을 추가·수정·비활성화(숨김)합니다. 모든 지사·차량에 공통 적용됩니다.",
                     style = MaterialTheme.typography.bodySmall,
@@ -88,7 +93,8 @@ fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "날짜·시각·안전 문구 알림 예약은 [알림 시간표] 탭에서 설정합니다.",
+            if (embedded) "위 [안전 점검스케줄]에서 날짜·시각·안전 문구를 설정하고, 여기서는 차량 공통 체크리스트 문항을 관리합니다."
+            else "소팀장이 자기 지사 [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정해 알림을 발송합니다. 여기서는 모든 지사·차량에 공통 적용되는 체크리스트 문항을 관리합니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

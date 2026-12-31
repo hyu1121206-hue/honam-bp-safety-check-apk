@@ -57,8 +57,8 @@ fun DocumentSnapshot.safeTimestampMillis(field: String): Long? = runCatching {
     }
 }.getOrNull()
 
-/** 안전 문구는 하루 최대 5개까지 지사팀장이 설정할 수 있습니다. */
-const val MAX_SAFETY_MESSAGES = 5
+/** v1.2.5: 안전 문구는 하루 최대 7개까지 지사팀장이 설정할 수 있습니다. */
+const val MAX_SAFETY_MESSAGES = 7
 
 /** 안전 문구 글자 수 여유 한도 (입력칸 표시용) */
 const val MAX_SAFETY_MESSAGE_LENGTH = 500
@@ -89,7 +89,7 @@ const val PHOTO_MAX_SIDE_PX = 800
 /** 공백을 모두 제거한 뒤 정확히 '확인완료' 인지 검사 */
 fun isConfirmTextValid(input: String): Boolean = input.filter { !it.isWhitespace() } == CONFIRM_TEXT
 
-/** 안전 문구 목록 정리: 공백 제거, 빈 항목 제외, 최대 5개, 비어 있으면 기본 문구 사용 */
+/** 안전 문구 목록 정리: 공백 제거, 빈 항목 제외, 최대 7개, 비어 있으면 기본 문구 사용 */
 fun normalizeSafetyMessages(input: List<String>): List<String> =
     input.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_SAFETY_MESSAGES)
         .ifEmpty { DEFAULT_SAFETY_MESSAGES }
@@ -383,7 +383,7 @@ data class DailySchedule(
     val date: String,
     val time: String,
     val mode: String,
-    /** 그날 보낼 안전 문구 (1~5개) */
+    /** 그날 보낼 안전 문구 (1~7개) */
     val safetyMessages: List<String>,
     val status: String,
     val sentAt: Long?,

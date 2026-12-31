@@ -1280,6 +1280,19 @@ export async function listSchedulesOnDate(branchId, date) {
 export async function getActiveScheduleOnDate(branchId, date) {
   return pickScheduleOnDate(await listSchedulesOnDate(branchId, date));
 }
+/** v1.2.5: 지사 알림 일정 실시간 구독 — 관리자가 발송 알림을 [삭제]·변경하면 차량 화면(홈·안전체크)에 새로고침 없이 즉시 반영 */
+export function observeSchedules(branchId, cb, onError) {
+  if (!branchId) return () => {};
+  return onSnapshot(
+    query(collection(db, "daily_schedules"), where("branchId", "==", branchId)),
+    (snap) => {
+      const list = snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.time).localeCompare(String(b.time)));
+      cb(list);
+    },
+    (err) => { console.warn("observeSchedules", err && err.code); if (onError) onError(err); }
+  );
+}
 /** 스케줄 시작 — 선택한 날짜·시각·안전 문구로 status="scheduled" 예약 등록 (기존 dispatch_pushes.py 와 100% 호환) */
 export async function requestSchedule(branchId, date, time, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
   try {
