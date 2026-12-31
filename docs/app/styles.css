@@ -242,3 +242,8 @@ select.input { padding-right: 30px; }
 .item-line .v2.bad { color: var(--red); font-weight: 800; }
 /* 탭 7개(차량 화면) — 가로 스크롤 탭 바는 .tabs 의 overflow-x:auto · white-space:nowrap 그대로 */
 .tab { flex: none; }
+/* v1.2.6: 차량 카드 하단 회차 요약·배지 — 전체 폭 별도 구역 · 작고 컴팩트한 칩 · 시간순 */
+.round-block { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.round-block .round-summary { font-size: 11.5px; padding: 2px 8px; align-self: flex-start; }
+.round-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.round-block .round-chip { font-size: 11px; padding: 2px 7px; border: 0; cursor: pointer; font-family: inherit; line-height: 1.35; }

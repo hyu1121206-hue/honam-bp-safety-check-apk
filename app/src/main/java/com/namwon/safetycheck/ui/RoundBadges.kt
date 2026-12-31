@@ -1,7 +1,9 @@
 package com.namwon.safetycheck.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,8 @@ import com.namwon.safetycheck.data.Vehicle
  *  - 요약: "안전메시지 체크: X / N회 완료" (완료 초록 · 일부 주황/빨강 · 발송 회차 없음 회색)
  *  - 배지: ✅ HH:mm 완료 (제출시각) / ❌ HH:mm 미제출 / ⚠ HH:mm 놓침 / ⏳ HH:mm 예정
  *  - 배지를 누르면 해당 회차 제출 상세 팝업
+ * v1.2.6: 카드 하단 별도 구역(전체 폭) · 작고 컴팩트한 칩 · 항상 시간순(HH:mm 오름차순) ·
+ *  삭제된 daily_schedules 문서에 남은 예전 제출 흔적은 제외(현재 존재하는 회차 기준)
  */
 @Composable
 fun VehicleRoundBadges(
@@ -52,14 +56,15 @@ fun VehicleRoundBadges(
 ) {
     val rounds = remember(schedules, submissions, date, branchId, vehicle.id) {
         repo.buildVehicleRounds(branchId, date, vehicle.id, schedules, submissions)
+            .filter { it.schedule != null }
+            .sortedBy { TimeUtils.parseMinutes(it.time) ?: Int.MAX_VALUE }
     }
     var detailRound by remember { mutableStateOf<SafetyRound?>(null) }
 
     var total = 0
     var done = 0
     for (r in rounds) {
-        val sentRound = r.schedule?.status == "sent" || (r.schedule == null && r.submission != null)
-        if (!sentRound) continue
+        if (r.schedule?.status != "sent") continue
         total += 1
         if (r.isSubmitted) done += 1
     }
@@ -70,12 +75,19 @@ fun VehicleRoundBadges(
         done == 0 -> PillRedBg to PillRedFg
         else -> PillAmberBg to PillAmberFg
     }
-    Column(Modifier.padding(top = 4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        )
+        Spacer(Modifier.height(6.dp))
         Surface(color = sumBg, contentColor = sumFg, shape = RoundedCornerShape(50)) {
             Text(
                 summaryText,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.ExtraBold,
             )
         }
@@ -83,13 +95,13 @@ fun VehicleRoundBadges(
         if (rounds.isEmpty()) {
             Text(
                 "이 날짜에는 알림 회차가 없습니다.",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // 회차 배지 — 한 줄에 2개씩 정렬
+        // 회차 칩 — 작고 컴팩트하게 한 줄에 2개씩, 항상 시간순
         rounds.chunked(2).forEach { pair ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 pair.forEach { r ->
                     val sub = r.submission
                     val timeTxt = r.time.ifBlank { sub?.scheduledTime?.takeIf { it.isNotBlank() } ?: "-" }
@@ -115,15 +127,15 @@ fun VehicleRoundBadges(
                     ) {
                         Text(
                             text,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(3.dp))
         }
     }
 

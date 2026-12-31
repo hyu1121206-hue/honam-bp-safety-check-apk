@@ -1,20 +1,26 @@
 // v1.2.4: 관리자(소팀장·본부·마스터) 현황 탭 — 차량별 "안전메시지 체크 X / N회 완료" 요약 + 회차별 상태 배지 + 회차 제출 상세 팝업
+// v1.2.6: 차량 카드 하단 별도 구역(전체 폭) · 작고 컴팩트한 칩 · 항상 시간순(HH:mm 오름차순) · 삭제된 스케줄의 남은 제출 흔적 제외
 import {
-  el, card, Pill, showModal, formatClock, formatStamp, photoSrc, dayLabel, vehicleTitle, prettyPhone,
+  el, card, Pill, showModal, formatClock, formatStamp, photoSrc, dayLabel, vehicleTitle, prettyPhone, parseMinutes,
 } from "./util.js";
 import * as core from "./core.js";
 
-/** 그날 알림 회차 목록(스케줄 + 제출을 회차별로 짝지음) — core.buildVehicleRounds 와 동일 규칙 */
+/** 그날 알림 회차 목록(스케줄 + 제출을 회차별로 짝지음) — core.buildVehicleRounds 와 동일 규칙
+ *  v1.2.6: 현재 존재하는 daily_schedules 회차만(삭제된 스케줄에 남은 예전 제출 흔적 제외) · 항상 시각(HH:mm) 오름차순 */
 export function roundsOfVehicle(branchId, date, vehicleId, schedules, submissions) {
-  return core.buildVehicleRounds(branchId, date, vehicleId, schedules || [], submissions || []);
+  return core.buildVehicleRounds(branchId, date, vehicleId, schedules || [], submissions || [])
+    .filter((r) => !!r.schedule)
+    .sort((a, b) => {
+      const am = parseMinutes(a.time), bm = parseMinutes(b.time);
+      return (am == null ? 99999 : am) - (bm == null ? 99999 : bm) || String(a.time || "").localeCompare(String(b.time || ""));
+    });
 }
 
-/** 발송된 회차(status=="sent" · 제출만 있는 회차 포함) 기준 완료 건수 통계 */
+/** 발송된 회차(status=="sent") 기준 완료 건수 통계 */
 export function roundStats(rounds) {
   let total = 0, done = 0;
   for (const r of (rounds || [])) {
-    const sentRound = !!(r.schedule && r.schedule.status === "sent") || (!r.schedule && r.submission);
-    if (!sentRound) continue;
+    if (!r.schedule || r.schedule.status !== "sent") continue;
     total += 1;
     if (r.isSubmitted) done += 1;
   }
@@ -22,23 +28,21 @@ export function roundStats(rounds) {
 }
 
 /**
- * 차량 카드용 회차 요약 + 회차별 상태 배지.
+ * 차량 카드 하단용 회차 요약 + 회차별 상태 칩 (v1.2.6: 전체 폭 · 작고 컴팩트 · 시간순).
  *  - 요약: "안전메시지 체크: X / N회 완료" (완료 초록 · 일부 주황/빨강 · 발송 회차 없음 회색)
- *  - 배지: ✅ HH:mm 완료 (제출시각) / ❌ HH:mm 미제출 / ⚠ HH:mm 놓침 / ⏳ HH:mm 예정
- *  - 배지를 누르면 해당 회차 제출 상세 팝업
+ *  - 칩: ✅ HH:mm 완료 (제출시각) / ❌ HH:mm 미제출 / ⚠ HH:mm 놓침 / ⏳ HH:mm 예정
+ *  - 칩을 누르면 해당 회차 제출 상세 팝업
  */
 export function buildRoundBadges(vehicle, { branchId, date, schedules, submissions, branchName = "" }) {
   const rounds = roundsOfVehicle(branchId, date, vehicle.id, schedules, submissions);
   const { total, done } = roundStats(rounds);
-  const wrap = el("div", { class: "mt6" });
+  const wrap = el("div", { class: "round-block" });
 
   const summaryText = total === 0 ? "안전메시지 체크: 발송 회차 없음" : `안전메시지 체크: ${done} / ${total}회 완료`;
   const summaryCls = total === 0 ? "pill-gray" : (done === total ? "pill-green" : (done === 0 ? "pill-red" : "pill-amber"));
-  wrap.appendChild(el("div", { class: "row row-wrap" }, [
-    el("span", { class: `pill ${summaryCls}`, style: { fontWeight: "800" }, text: summaryText }),
-  ]));
+  wrap.appendChild(el("span", { class: `pill ${summaryCls} round-summary`, text: summaryText }));
 
-  const row = el("div", { class: "row row-wrap mt6" });
+  const row = el("div", { class: "round-chips" });
   if (!rounds.length) {
     row.appendChild(el("span", { class: "small muted", text: "이 날짜에는 알림 회차가 없습니다." }));
   }
@@ -60,9 +64,8 @@ export function buildRoundBadges(vehicle, { branchId, date, schedules, submissio
       cls = "pill-gray";
     }
     row.appendChild(el("button", {
-      type: "button", class: `pill ${cls}`, text,
+      type: "button", class: `pill ${cls} round-chip`, text,
       "aria-label": `${timeTxt} 회차 제출 상세 보기`,
-      style: { border: 0, cursor: "pointer", fontFamily: "inherit" },
       on: { click: () => openRoundDetailModal(vehicle, r, { branchName, date }) },
     }));
   }

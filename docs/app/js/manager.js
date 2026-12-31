@@ -1,4 +1,4 @@
-// 지사팀장(소팀장) 화면 — 오늘 현황 / 안전 점검스케줄(점검 항목 관리 포함) / 차량 관리 / 정기점검 / 보안 잠금
+// 지사팀장(소팀장) 화면 — 오늘 현황 / 안전 점검스케줄(점검 항목 관리 포함) / 요청 리스트 / 차량 관리 / 정기점검 / 보안 잠금
 import { MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES, QUICK_TIMES, seasonalSafetyTemplate } from "./config.js";
 import {
   el, clear, card, banner, button, Pill, toast, showModal, confirmDialog, field, textInput,
@@ -35,8 +35,9 @@ export async function renderManager(root, { session, onLogout }) {
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
   // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
-  const TABS = ["오늘 현황", "안전 점검스케줄", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
-  const INSPECT_TYPES = [null, null, null, "blackbox", "ladder", "extinguisher"];
+  // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
+  const TABS = ["오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
+  const INSPECT_TYPES = [null, null, null, null, "blackbox", "ladder", "extinguisher", null];
 
   if (!branchId) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
@@ -54,11 +55,19 @@ export async function renderManager(root, { session, onLogout }) {
     const token = ++tabToken;
     let cleanup = null;
     if (tab === 0) cleanup = await renderTodayTab(contentEl, token);
-    else if (tab === 1) await renderScheduleTab(contentEl, token);
-    else if (tab === 2) cleanup = await renderVehiclesTab(contentEl, token);
-    else if (tab >= 3 && tab <= 5) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
+    else if (tab === 1) await renderScheduleTab(contentEl, token, goRequestsTab);
+    else if (tab === 2) cleanup = await renderRequestsTab(contentEl, token);
+    else if (tab === 3) cleanup = await renderVehiclesTab(contentEl, token);
+    else if (tab >= 4 && tab <= 6) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
     else await renderSecurityBlocksTab(contentEl, { session });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
+  }
+
+  // v1.2.6: 스케줄 등록 성공 → 성공 토스트와 함께 [요청 리스트] 탭으로 자동 이동
+  function goRequestsTab() {
+    tab = 2;
+    renderedKey = "";
+    onBranchUpdate();
   }
 
   function showReapprovalModal(b) {
@@ -174,10 +183,11 @@ export async function renderManager(root, { session, onLogout }) {
     renderTabContent();
   }
 
-  /* ================= 탭 1: 오늘 현황 ================= */
+  /* ================= 탭 1: 오늘 현황 (v1.2.6: daily_schedules·submissions 실시간 구독 + 회차 배지 카드 하단 컴팩트 시간순) ================= */
   async function renderTodayTab(host, token) {
     const t0 = today();
-    let vehicles = [], subs = [], schedule = null, message = null, todaySchedules = [], newsViews = [], inspections = [];
+    let vehicles = [], subs = [], todaySchedules = [], newsViews = [], inspections = [];
+    let message = null;
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
       [vehicles, subs, todaySchedules, newsViews, inspections] = await Promise.all([
@@ -187,51 +197,54 @@ export async function renderManager(root, { session, onLogout }) {
         core.listNewsViewsOnDate(t0, branchId).catch(() => []),
         core.listInspectionsForOverview(branchId).catch(() => []),
       ]);
-      schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
     } catch (e) { message = routeError(e); }
     if (token !== tabToken) return;
     vehicles = vehicles.filter((v) => v.active);
+    todaySchedules = (todaySchedules || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
     clear(host);
     if (message) host.appendChild(banner(message, "error"));
-    const subMap = latestSubmissionByVehicle(subs);
-    const subsByVehicle = groupSubmissionsByVehicle(subs);
     const newsViewMap = new Map((newsViews || []).map((n) => [n.vehicleId, n]));
     const inspByVehicle = new Map();
     for (const insp of inspections || []) {
       if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
       inspByVehicle.get(insp.vehicleId).push(insp);
     }
-    const done = vehicles.filter((v) => subMap.has(v.id)).length;
     host.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 현황" }),
       button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
 
-    // 오늘의 알림
-    const sc = schedule;
-    const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
-    const tcard = card(el("div", { class: "row row-between" }, [el("span", { class: "small muted", text: "오늘의 알림" }), scPill]));
-    if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." }));
-    else {
-      tcard.appendChild(el("div", { class: "big-time", text: sc.time }));
-      tcard.appendChild(el("div", { class: "field-label", text: `오늘의 안전 문구 ${sc.safetyMessages.length}개` }));
-      sc.safetyMessages.forEach((m, i) => tcard.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
-      tcard.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
-      if (todaySchedules.length > 1) {
-        // v1.1.0: 오늘 여러 회차가 있으면 회차별 발송 상태를 함께 표시
-        const roundLine = [...todaySchedules].sort((a, b) => String(a.time).localeCompare(String(b.time)))
-          .map((s) => `${s.time} ${s.isSent ? "발송" : s.isMissed ? "놓침" : "예정"}`).join(" · ");
-        tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `오늘 ${todaySchedules.length}회차: ${roundLine}` }));
-        tcard.appendChild(el("div", { class: "small muted", text: "회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다." }));
+    // 오늘의 알림 — v1.2.6: daily_schedules 실시간 구독으로 발송·삭제 즉시 다시 그림
+    const tcardHost = el("div", {});
+    host.appendChild(tcardHost);
+    const drawScheduleCard = () => {
+      clear(tcardHost);
+      const schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
+      const sc = schedule;
+      const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
+      const tcard = card(el("div", { class: "row row-between" }, [el("span", { class: "small muted", text: "오늘의 알림" }), scPill]));
+      if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." }));
+      else {
+        tcard.appendChild(el("div", { class: "big-time", text: sc.time }));
+        tcard.appendChild(el("div", { class: "field-label", text: `오늘의 안전 문구 ${sc.safetyMessages.length}개` }));
+        sc.safetyMessages.forEach((m, i) => tcard.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
+        tcard.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
+        if (todaySchedules.length > 1) {
+          // v1.1.0: 오늘 여러 회차가 있으면 회차별 발송 상태를 함께 표시 (시간순)
+          const roundLine = [...todaySchedules].sort((a, b) => String(a.time).localeCompare(String(b.time)))
+            .map((s) => `${s.time} ${s.isSent ? "발송" : s.isMissed ? "놓침" : "예정"}`).join(" · ");
+          tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `오늘 ${todaySchedules.length}회차: ${roundLine}` }));
+          tcard.appendChild(el("div", { class: "small muted", text: "회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다." }));
+        }
       }
-    }
-    host.appendChild(tcard);
+      tcardHost.appendChild(tcard);
+    };
+    drawScheduleCard();
 
     // 알림 받기 (웹 푸시 · 소팀장 본인 기기도 예약 시각 알림 수신)
     host.appendChild(buildWebPushCard(session, { branchName: branch ? branch.name : "" }));
 
     // 오늘 제출 현황 + CSV
-    const pct = vehicles.length ? Math.round((done / vehicles.length) * 100) : 0;
     const csvState = { mode: "daily", date: t0, busy: false, error: null };
     const csvArea = el("div", {});
     const renderCsvArea = () => {
@@ -273,22 +286,37 @@ export async function renderManager(root, { session, onLogout }) {
         }, "outline", { class: "btn btn-outline btn-block" })]));
       if (csvState.error) csvArea.appendChild(banner(csvState.error, "error"));
     };
-    const joinSummaryEl = el("div", { class: "small muted", text: `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대` });
+    const joinSummaryEl = el("div", { class: "small muted" });
+    const sumTitleEl = el("strong");
+    const sumBarEl = el("div", { class: "progress-bar", style: { width: "0%" } });
     const sumCard = card(
-      el("strong", { text: `오늘 제출 현황  ${done}/${vehicles.length}` }),
-      el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: pct + "%" } })]),
+      sumTitleEl,
+      el("div", { class: "progress" }, [sumBarEl]),
       joinSummaryEl,
     );
     sumCard.appendChild(el("div", { class: "mt10" }, [csvArea]));
     renderCsvArea();
     host.appendChild(sumCard);
+    // v1.2.6: 제출 현황 요약을 실시간 데이터로 갱신
+    const updateSummary = () => {
+      const nowMap = latestSubmissionByVehicle(subs);
+      const doneNow = vehicles.filter((v) => nowMap.has(v.id)).length;
+      const pctNow = vehicles.length ? Math.round((doneNow / vehicles.length) * 100) : 0;
+      sumTitleEl.textContent = `오늘 제출 현황  ${doneNow}/${vehicles.length}`;
+      sumBarEl.style.width = pctNow + "%";
+      joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
+    };
+    updateSummary();
 
     // v1.2.2: 차량 카드 목록 — vehicles 실시간 구독(onSnapshot)으로 로그인 상태 배지가 새로고침 없이 바로 바뀜
+    // v1.2.6: submissions 실시간 구독으로 오늘 현황이 새로고침 없이 즉시 갱신
     const cardsHost = el("div", {});
     host.appendChild(cardsHost);
 
     const drawCards = () => {
       clear(cardsHost);
+      const subMap = latestSubmissionByVehicle(subs);
+      const subsByVehicle = groupSubmissionsByVehicle(subs);
       if (!vehicles.length) cardsHost.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 핸드폰번호로 차량을 먼저 등록하세요." }));
       const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
       for (const v of sorted) {
@@ -306,11 +334,6 @@ export async function renderManager(root, { session, onLogout }) {
         if (newsRecent) info.appendChild(el("div", { class: "small muted mt6", text: newsRecent }));
         // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(항목·사진 다운로드/공유)
         info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch ? branch.displayTeamName : "" }));
-        // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
-        info.appendChild(buildRoundBadges(v, {
-          branchId, date: t0, schedules: todaySchedules, submissions: subsByVehicle.get(v.id) || [],
-          branchName: branch ? branch.displayTeamName : "",
-        }));
         if (sub) {
           const totalMsgs = sub.safetyMessages.length;
           const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;
@@ -327,6 +350,11 @@ export async function renderManager(root, { session, onLogout }) {
           el("a", { class: "btn btn-tonal btn-sm", href: `tel:${normalizePhone(v.phone)}`, text: "전화" }),
           loginLogButton(v, branchId, { class: "btn btn-outline btn-sm" }),
         ])]));
+        // v1.2.6: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 칩 — 카드 하단 별도 구역(전체 폭) · 작고 컴팩트 · 항상 시간순
+        vc.appendChild(buildRoundBadges(v, {
+          branchId, date: t0, schedules: todaySchedules, submissions: subsByVehicle.get(v.id) || [],
+          branchName: branch ? branch.displayTeamName : "",
+        }));
         cardsHost.appendChild(vc);
       }
     };
@@ -335,14 +363,28 @@ export async function renderManager(root, { session, onLogout }) {
     const unsubVehicles = core.observeVehicles(branchId, (list) => {
       if (token !== tabToken) { try { unsubVehicles(); } catch {} return; }
       vehicles = (list || []).filter((v) => v.active);
-      joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
+      updateSummary();
       drawCards();
     });
-    return () => { try { unsubVehicles(); } catch {} };
+    // v1.2.6: daily_schedules 실시간 구독 — 관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 줄어듦
+    const unsubSchedules = core.observeSchedules(branchId, (list) => {
+      if (token !== tabToken) { try { unsubSchedules(); } catch {} return; }
+      todaySchedules = (list || []).filter((s) => s.date === t0).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      drawScheduleCard();
+      drawCards();
+    });
+    // v1.2.6: submissions 실시간 구독 — 차량이 제출하면 오늘 제출 현황·카드가 즉시 갱신
+    const unsubSubs = core.observeSubmissionsOfBranchOnDate(branchId, t0, (list) => {
+      if (token !== tabToken) { try { unsubSubs(); } catch {} return; }
+      subs = list || [];
+      updateSummary();
+      drawCards();
+    });
+    return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} };
   }
 
-  /* ================= 탭 2: 안전 점검스케줄 (v1.0.8 스케줄 시작 + 요청 리스트 · v1.2.3 계절×주야 자동 문구 · v1.2.5 점검 항목 관리 통합) ================= */
-  async function renderScheduleTab(host, token) {
+  /* ================= 탭 2: 안전 점검스케줄 (v1.0.8 스케줄 시작 · v1.2.3 계절×주야 자동 문구 · v1.2.5 점검 항목 관리 통합 · v1.2.6 요청 리스트 별도 탭 분리) ================= */
+  async function renderScheduleTab(host, token, onGoRequests) {
     const initTpl = seasonalSafetyTemplate(today(), "", 0);
     const state = {
       schedules: [], loading: true, message: null, info: null,
@@ -365,43 +407,6 @@ export async function renderManager(root, { session, onLogout }) {
 
     const reload = async () => {
       try { state.schedules = await core.listSchedules(branchId); } catch (e) { state.message = routeError(e); }
-    };
-
-    const scheduleCard = (s) => {
-      const c = card(el("div", { class: "row row-between" }, [
-        el("div", {}, [el("strong", { text: dayLabel(s.date) }), el("div", { class: "small muted", text: s.date })]),
-        dayNightPill(s.time),
-      ]));
-      const pillEl = s.isSent ? Pill.green("발송 완료" + (s.sentAt ? " " + formatClock(s.sentAt) : "")) : s.isMissed ? Pill.red("놓침") : Pill.blue("예정");
-      c.appendChild(el("div", { class: "row row-between mt6" }, [
-        el("strong", { style: { fontSize: "22px", color: "var(--royal)" }, text: s.time }),
-        el("div", { class: "row row-wrap" }, [
-          pillEl,
-          s.status === "scheduled" ? button("취소", async () => {
-            const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.`, { okLabel: "예약 취소", danger: true });
-            if (!ok) return;
-            const r = await core.deleteSchedule(s);
-            if (!r.ok) { state.message = r.message || "취소 실패"; state.info = null; render(); return; }
-            state.message = null;
-            state.info = `${dayLabel(s.date)} ${s.time} 예약을 취소했습니다.`;
-            await reload();
-            render();
-          }, "outline", { class: "btn btn-outline btn-sm" })
-          // v1.2.4: 발송 완료·놓침 알림도 관리자(소팀장·본부·마스터)가 [삭제]할 수 있습니다.
-          : button("삭제", async () => {
-            const ok = await confirmDialog("알림 삭제", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) ${s.isSent ? "발송 완료" : "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다.`, { okLabel: "삭제", danger: true });
-            if (!ok) return;
-            const r = await core.deleteSchedule(s);
-            if (!r.ok) { state.message = r.message || "삭제 실패"; state.info = null; render(); return; }
-            state.message = null;
-            state.info = `${dayLabel(s.date)} ${s.time} 알림을 삭제했습니다.`;
-            await reload();
-            render();
-          }, "outline", { class: "btn btn-outline btn-sm" }),
-        ]),
-      ]));
-      c.appendChild(el("div", { class: "small mt6", text: `안전 문구 ${s.safetyMessages.length}개 · ${s.messageSummary}` }));
-      return c;
     };
 
     const render = () => {
@@ -460,7 +465,7 @@ export async function renderManager(root, { session, onLogout }) {
       const timePassedToday = state.time && state.selectedDate === tNow && (parseMinutes(state.time) ?? 0) <= nowMinutes();
       const dupTime = state.time && state.schedules.some((s) => s.date === state.selectedDate && s.time === state.time);
       if (timePassedToday) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요." }));
-      if (dupTime) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `이미 같은 날짜·시각(${state.selectedDate} ${state.time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.` }));
+      if (dupTime) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `이미 같은 날짜·시각(${state.selectedDate} ${state.time})에 예약이 있습니다. [요청 리스트] 탭에서 취소 후 다시 등록하세요.` }));
 
       // ---- 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(변주 4세트 순환) + 템플릿 ----
       form.appendChild(el("div", { class: "mt10" }, [
@@ -508,12 +513,15 @@ export async function renderManager(root, { session, onLogout }) {
         if (!r.ok) { state.message = r.message || "등록 실패"; state.info = null; render(); return; }
         state.message = null;
         state.info = `${dayLabel(state.selectedDate)} ${state.time} (${core.isDaytime(state.time) ? "주간" : "야간"}) 스케줄을 등록했습니다.`;
+        const okMsg = state.info;
         state.time = "";
         state.autoFilled = true; // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화
         state.templateNote = null;
+        toast(okMsg + " [요청 리스트]에서 확인하세요.", "ok");
+        // v1.2.6: 스케줄 등록 성공 → 성공 토스트와 함께 [요청 리스트] 탭으로 자동 이동
+        if (typeof onGoRequests === "function") { onGoRequests(); return; }
         await reload();
         render();
-        toast("스케줄을 등록했습니다.", "ok");
       }, "primary", { class: "btn btn-primary btn-block btn-big mt10", disabled: !canStart }));
       if (!canStart && !state.saving) {
         form.appendChild(el("div", { class: "small muted mt6", text: !state.time ? "발송 시각을 선택하면 [스케줄 시작]을 누를 수 있습니다." : messagesBlank ? "안전 문구를 입력하면 [스케줄 시작]을 누를 수 있습니다." : timePassedToday ? "오늘 지난 시각은 등록할 수 없습니다." : "이미 같은 날짜·시각 예약이 있습니다." }));
@@ -548,20 +556,7 @@ export async function renderManager(root, { session, onLogout }) {
         ));
       }
 
-      // ---- 하단: 요청 리스트 ----
-      rootEl.appendChild(el("div", { class: "section-title", text: "요청 리스트" }));
-      rootEl.appendChild(el("div", { class: "small muted mb6", text: "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다." }));
-      if (!state.schedules.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 예약이 없습니다. 위에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요." }));
-      const upcoming = state.schedules.filter((s) => s.status === "scheduled").sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
-      const history = state.schedules.filter((s) => s.status !== "scheduled").sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)).slice(0, 20);
-      if (upcoming.length) {
-        rootEl.appendChild(el("div", { class: "field-label mt10", text: `예정 (${upcoming.length}건)` }));
-        upcoming.forEach((s) => rootEl.appendChild(scheduleCard(s)));
-      }
-      if (history.length) {
-        rootEl.appendChild(el("div", { class: "field-label mt10", text: `최근 내역 (${history.length}건)` }));
-        history.forEach((s) => rootEl.appendChild(scheduleCard(s)));
-      }
+      // ---- v1.2.6: 요청 리스트는 별도 [요청 리스트] 탭으로 분리 (이 탭에는 스케줄 등록 + 하단 📋 기본 점검 항목 관리만) ----
 
       // ---- v1.2.5: 📋 기본 점검 항목 관리 (기존 [점검 항목 관리] 탭을 이 하단으로 통합 · 접기/펼치기) ----
       rootEl.appendChild(el("div", { class: "section-title mt10", text: "📋 기본 점검 항목 관리" }));
@@ -578,6 +573,97 @@ export async function renderManager(root, { session, onLogout }) {
       }
     };
     render();
+  }
+
+  /* ================= 탭 2-2: 요청 리스트 (v1.2.6 — 안전 점검스케줄에서 별도 탭으로 분리 · 실시간 구독) ================= */
+  async function renderRequestsTab(host, token) {
+    const state = { schedules: [], loading: true, message: null, info: null };
+    host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
+    const rootEl = el("div", {});
+    host.appendChild(rootEl);
+
+    const dayNightPill = (t) => (core.isDaytime(t) ? Pill.amber("☀ 주간") : Pill.blue("🌙 야간"));
+    const timeKey = (t) => { const m = parseMinutes(t); return m == null ? 99999 : m; };
+    const byDateTimeAsc = (a, b) => String(a.date).localeCompare(String(b.date)) || timeKey(a.time) - timeKey(b.time);
+    const byDateTimeDesc = (a, b) => String(b.date).localeCompare(String(a.date)) || timeKey(b.time) - timeKey(a.time);
+
+    const scheduleCard = (s) => {
+      const c = card(el("div", { class: "row row-between" }, [
+        el("div", {}, [el("strong", { text: dayLabel(s.date) }), el("div", { class: "small muted", text: s.date })]),
+        dayNightPill(s.time),
+      ]));
+      const pillEl = s.isSent ? Pill.green("발송 완료" + (s.sentAt ? " " + formatClock(s.sentAt) : "")) : s.isMissed ? Pill.red("놓침") : Pill.blue("예정");
+      c.appendChild(el("div", { class: "row row-between mt6" }, [
+        el("strong", { style: { fontSize: "22px", color: "var(--royal)" }, text: s.time }),
+        el("div", { class: "row row-wrap" }, [
+          pillEl,
+          s.status === "scheduled" ? button("취소", async () => {
+            const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.`, { okLabel: "예약 취소", danger: true });
+            if (!ok) return;
+            const r = await core.deleteSchedule(s);
+            if (!r.ok) { state.message = r.message || "취소 실패"; state.info = null; render(); return; }
+            state.message = null;
+            state.info = `${dayLabel(s.date)} ${s.time} 예약을 취소했습니다.`;
+            render(); // v1.2.6: 실시간 구독(onSnapshot)이 목록을 즉시 갱신
+          }, "outline", { class: "btn btn-outline btn-sm" })
+          // v1.2.4: 발송 완료·놓침 알림도 관리자(소팀장·본부·마스터)가 [삭제]할 수 있습니다.
+          : button("삭제", async () => {
+            const ok = await confirmDialog("알림 삭제", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) ${s.isSent ? "발송 완료" : "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다.`, { okLabel: "삭제", danger: true });
+            if (!ok) return;
+            const r = await core.deleteSchedule(s);
+            if (!r.ok) { state.message = r.message || "삭제 실패"; state.info = null; render(); return; }
+            state.message = null;
+            state.info = `${dayLabel(s.date)} ${s.time} 알림을 삭제했습니다.`;
+            render();
+          }, "outline", { class: "btn btn-outline btn-sm" }),
+        ]),
+      ]));
+      c.appendChild(el("div", { class: "small mt6", text: `안전 문구 ${s.safetyMessages.length}개 · ${s.messageSummary}` }));
+      return c;
+    };
+
+    const render = () => {
+      if (token !== tabToken) return;
+      clear(rootEl);
+      rootEl.appendChild(el("div", { class: "title", text: "요청 리스트" }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다." }));
+      if (state.message) rootEl.appendChild(banner(state.message, "error"));
+      if (state.info) rootEl.appendChild(banner(state.info, "ok"));
+      if (state.loading) return rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"]));
+      const list = state.schedules.filter((s) => s.id);
+      if (!list.length) { rootEl.appendChild(el("div", { class: "empty", text: "등록된 예약이 없습니다. [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요." })); return; }
+      const upcoming = list.filter((s) => s.status === "scheduled").sort(byDateTimeAsc);
+      const sent = list.filter((s) => s.status === "sent").sort(byDateTimeDesc);
+      const missed = list.filter((s) => s.status !== "scheduled" && s.status !== "sent" && s.isMissed).sort(byDateTimeDesc);
+      const etc = list.filter((s) => s.status !== "scheduled" && s.status !== "sent" && !s.isMissed).sort(byDateTimeDesc);
+      if (upcoming.length) {
+        rootEl.appendChild(el("div", { class: "field-label mt10", text: `예정 (${upcoming.length}건)` }));
+        upcoming.forEach((s) => rootEl.appendChild(scheduleCard(s)));
+      }
+      if (sent.length) {
+        rootEl.appendChild(el("div", { class: "field-label mt10", text: `발송 완료 (${sent.length}건)` }));
+        sent.forEach((s) => rootEl.appendChild(scheduleCard(s)));
+      }
+      if (missed.length || etc.length) {
+        const rest = [...missed, ...etc].sort(byDateTimeDesc);
+        rootEl.appendChild(el("div", { class: "field-label mt10", text: `놓침 (${rest.length}건)` }));
+        rest.forEach((s) => rootEl.appendChild(scheduleCard(s)));
+      }
+    };
+
+    render();
+    // v1.2.6: daily_schedules 실시간 구독(onSnapshot) — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
+    const unsub = core.observeSchedules(branchId, (list) => {
+      if (token !== tabToken) { try { unsub(); } catch {} return; }
+      state.schedules = (list || []).filter((s) => s.id);
+      state.loading = false;
+      render();
+    }, (err) => {
+      state.loading = false;
+      state.message = routeError(err);
+      render();
+    });
+    return () => { try { unsub(); } catch {} };
   }
 
   /* ================= 탭 3: 차량 관리 ================= */

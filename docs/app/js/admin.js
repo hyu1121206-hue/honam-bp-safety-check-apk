@@ -76,6 +76,37 @@ export async function renderAdmin(root, { session, onLogout }) {
 async function renderOverviewTab(host, token) {
   const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null };
 
+  // v1.2.6: 현황 탭 실시간 구독 — daily_schedules · submissions · push_receipts (선택한 날짜)
+  //   관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 갱신
+  let dateUnsubs = [];
+  const teardownDateSubs = () => { for (const u of dateUnsubs) { try { u(); } catch {} } dateUnsubs = []; };
+  const subscribeDate = (date) => {
+    teardownDateSubs();
+    const alive = () => token === tabToken;
+    dateUnsubs.push(core.observeSchedulesOnDate(date, (list) => {
+      if (!alive()) return;
+      const m = new Map();
+      for (const b of state.branches) m.set(b.id, []);
+      for (const s of (list || [])) {
+        if (!m.has(s.branchId)) m.set(s.branchId, []);
+        m.get(s.branchId).push(s);
+      }
+      for (const arr of m.values()) arr.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      state.schedules = m;
+      if (!state.loading) render();
+    }));
+    dateUnsubs.push(core.observeSubmissionsOnDate(date, (list) => {
+      if (!alive()) return;
+      state.submissions = list || [];
+      if (!state.loading) render();
+    }));
+    dateUnsubs.push(core.observePushReceiptsOnDate(date, (list) => {
+      if (!alive()) return;
+      state.receipts = list || [];
+      if (!state.loading) render();
+    }));
+  };
+
   const load = async () => {
     state.loading = true; state.message = null;
     try {
@@ -95,6 +126,7 @@ async function renderOverviewTab(host, token) {
       state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs; state.inspections = insps;
     } catch (e) { state.message = routeError(e); }
     state.loading = false; render();
+    subscribeDate(state.date);
   };
 
   const rootEl = el("div", {});
@@ -253,11 +285,6 @@ async function renderOverviewTab(host, token) {
         if (loginMeta) info.appendChild(el("div", { class: "small muted mt6", text: loginMeta }));
         // v1.2.0: 이번 달(소화기는 이번 분기) 3종 점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
         info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch.displayTeamName }));
-        // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
-        info.appendChild(buildRoundBadges(v, {
-          branchId: branch.id, date: state.date, schedules: dayScheds, submissions: subsByVehicle.get(v.id) || [],
-          branchName: branch.displayTeamName,
-        }));
         if (sub) {
           info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${sub.checkedMessageIndices.length}/${sub.safetyMessages.length} 체크 · ${sub.confirmText}` }));
           const ex = el("div", { class: "row row-wrap mt6" });
@@ -268,7 +295,13 @@ async function renderOverviewTab(host, token) {
         } else {
           info.appendChild(el("div", { class: "small", style: { color: "var(--red)" }, text: `미제출 · ${prettyPhone(v.phone)}` }));
         }
-        c.appendChild(el("div", { class: "item" }, [el("div", { class: "row" }, [info, el("div", { class: "col", style: { alignItems: "flex-end" } }, [badge, loginLogButton(v, branch.id, { class: "btn btn-outline btn-sm" }), el("a", { class: "btn btn-ghost btn-sm", href: `tel:${normalizePhone(v.phone)}`, text: "전화" })])])]));
+        // v1.2.4/v1.2.6: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 칩 — 카드 하단 별도 구역(전체 폭) · 작고 컴팩트 · 항상 시간순
+        const itemEl = el("div", { class: "item" }, [el("div", { class: "row" }, [info, el("div", { class: "col", style: { alignItems: "flex-end" } }, [badge, loginLogButton(v, branch.id, { class: "btn btn-outline btn-sm" }), el("a", { class: "btn btn-ghost btn-sm", href: `tel:${normalizePhone(v.phone)}`, text: "전화" })])])]);
+        itemEl.appendChild(buildRoundBadges(v, {
+          branchId: branch.id, date: state.date, schedules: dayScheds, submissions: subsByVehicle.get(v.id) || [],
+          branchName: branch.displayTeamName,
+        }));
+        c.appendChild(itemEl);
       }
       rootEl.appendChild(c);
     }
@@ -286,7 +319,7 @@ async function renderOverviewTab(host, token) {
     state.vehiclesByBranch = vMap;
     if (!state.loading) render();
   });
-  return () => { try { unsubVehicles(); } catch {} };
+  return () => { try { unsubVehicles(); } catch {} teardownDateSubs(); };
 }
 
 /* ================= 지사·소팀장 ================= */

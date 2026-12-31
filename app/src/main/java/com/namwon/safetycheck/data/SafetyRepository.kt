@@ -1270,6 +1270,22 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     /**
+     * v1.2.6: 특정 날짜 전체 지사 알림 일정 실시간 구독 — 본부·마스터 [현황] 탭.
+     *  관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 갱신됩니다.
+     */
+    fun observeSchedulesOnDate(date: String): Flow<List<DailySchedule>> = callbackFlow {
+        val registration = col("daily_schedules").whereEqualTo("date", date)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { DailySchedule.fromDoc(it) }
+                        ?.sortedWith(compareBy({ it.date }, { it.time })) ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
      * v1.0.8: 스케줄 시작 — 선택한 날짜·시각·안전 문구로 예약(status = "scheduled")을 등록한다.
      * - 그날 첫 예약이면 기존 문서 ID `{branchId}_{date}` (기존 dispatch_pushes.py·앱과 100% 호환)
      * - 같은 날 다른 시각(주간·야간 등) 추가 예약이면 `{branchId}_{date}_{HH:mm}`
@@ -1662,6 +1678,30 @@ class SafetyRepository(private val appContext: Context? = null) {
         col("submissions").whereEqualTo("date", date).get().await()
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
 
+    /** v1.2.6: 지사 제출 실시간 구독 (특정 날짜) — 소팀장 [오늘 현황] X / N회·회차 배지 즉시 갱신 */
+    fun observeSubmissionsOfBranchOnDate(branchId: String, date: String): Flow<List<CheckSubmission>> = callbackFlow {
+        val registration = col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("date", date)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { CheckSubmission.fromDoc(it) } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /** v1.2.6: 전체 제출 실시간 구독 (특정 날짜) — 본부·마스터 [현황] 탭 */
+    fun observeSubmissionsOnDate(date: String): Flow<List<CheckSubmission>> = callbackFlow {
+        val registration = col("submissions").whereEqualTo("date", date)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { CheckSubmission.fromDoc(it) } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
     /**
      * 오늘의 안전체크 제출 (이중 확인 서버 검증 포함):
      *  - checkedMessageIndices 가 safetyMessages 의 모든 인덱스를 포함(모든 문구 체크)
@@ -1827,6 +1867,18 @@ class SafetyRepository(private val appContext: Context? = null) {
     suspend fun listPushReceiptsOnDate(date: String): List<PushReceipt> =
         col("push_receipts").whereEqualTo("date", date).get().await()
             .documents.mapNotNull { PushReceipt.fromDoc(it) }
+
+    /** v1.2.6: 푸시 수신 기록 실시간 구독 (특정 날짜) — 본부·마스터 [현황] 탭 */
+    fun observePushReceiptsOnDate(date: String): Flow<List<PushReceipt>> = callbackFlow {
+        val registration = col("push_receipts").whereEqualTo("date", date)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { PushReceipt.fromDoc(it) } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
 
     suspend fun getPushReceipt(date: String, branchId: String, vehicleId: String): PushReceipt? =
         PushReceipt.fromDoc(col("push_receipts").document(receiptId(date, branchId, vehicleId)).get().await())

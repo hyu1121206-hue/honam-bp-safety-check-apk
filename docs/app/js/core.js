@@ -1293,6 +1293,19 @@ export function observeSchedules(branchId, cb, onError) {
     (err) => { console.warn("observeSchedules", err && err.code); if (onError) onError(err); }
   );
 }
+/** v1.2.6: 전체 지사 알림 일정 실시간 구독 (특정 날짜, 본부·마스터 현황) — 관리자 [삭제]·발송 즉시 반영 */
+export function observeSchedulesOnDate(date, cb, onError) {
+  if (!date) return () => {};
+  return onSnapshot(
+    query(collection(db, "daily_schedules"), where("date", "==", date)),
+    (snap) => {
+      const list = snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      cb(list);
+    },
+    (err) => { console.warn("observeSchedulesOnDate", err && err.code); if (onError) onError(err); }
+  );
+}
 /** 스케줄 시작 — 선택한 날짜·시각·안전 문구로 status="scheduled" 예약 등록 (기존 dispatch_pushes.py 와 100% 호환) */
 export async function requestSchedule(branchId, date, time, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
   try {
@@ -1442,9 +1455,27 @@ export async function listSubmissionsOfBranchOnDate(branchId, date) {
   const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("date", "==", date)));
   return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
 }
+/** v1.2.6: 지사 제출 실시간 구독 (특정 날짜) — 오늘 현황의 X / N회·회차 배지 즉시 갱신 */
+export function observeSubmissionsOfBranchOnDate(branchId, date, cb, onError) {
+  if (!branchId || !date) return () => {};
+  return onSnapshot(
+    query(collection(db, "submissions"), where("branchId", "==", branchId), where("date", "==", date)),
+    (snap) => cb(snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean)),
+    (err) => { console.warn("observeSubmissionsOfBranchOnDate", err && err.code); if (onError) onError(err); }
+  );
+}
 export async function listSubmissionsOnDate(date) {
   const snap = await getDocs(query(collection(db, "submissions"), where("date", "==", date)));
   return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+}
+/** v1.2.6: 전체 제출 실시간 구독 (특정 날짜, 본부·마스터 현황) */
+export function observeSubmissionsOnDate(date, cb, onError) {
+  if (!date) return () => {};
+  return onSnapshot(
+    query(collection(db, "submissions"), where("date", "==", date)),
+    (snap) => cb(snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean)),
+    (err) => { console.warn("observeSubmissionsOnDate", err && err.code); if (onError) onError(err); }
+  );
 }
 
 /* ---------------- v1.1.0: 알림 회차별 제출 ---------------- */
@@ -1619,6 +1650,15 @@ const receiptId = (date, branchId, vehicleId) => `${date}_${branchId}_${vehicleI
 export async function listPushReceiptsOnDate(date) {
   const snap = await getDocs(query(collection(db, "push_receipts"), where("date", "==", date)));
   return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+}
+/** v1.2.6: 푸시 수신 기록 실시간 구독 (특정 날짜, 본부·마스터 현황) */
+export function observePushReceiptsOnDate(date, cb, onError) {
+  if (!date) return () => {};
+  return onSnapshot(
+    query(collection(db, "push_receipts"), where("date", "==", date)),
+    (snap) => cb(snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean)),
+    (err) => { console.warn("observePushReceiptsOnDate", err && err.code); if (onError) onError(err); }
+  );
 }
 export async function getPushReceipt(date, branchId, vehicleId) {
   const snap = await getDoc(doc(db, "push_receipts", receiptId(date, branchId, vehicleId)));

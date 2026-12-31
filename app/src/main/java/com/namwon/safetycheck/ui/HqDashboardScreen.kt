@@ -194,6 +194,19 @@ fun HqOverviewTab(repo: SafetyRepository) {
         runCatching { repo.observeAllVehicles().collect { list -> vehiclesByBranch = list.groupBy { it.branchId } } }
     }
 
+    // v1.2.6: 그날 알림 일정·제출·푸시 수신 실시간 구독 — 관리자 [삭제]·차량 제출·수신 즉시 X / N회·회차 배지·수신 현황이 새로고침 없이 갱신
+    LaunchedEffect(date) {
+        runCatching {
+            repo.observeSchedulesOnDate(date).collect { list -> schedules = list.groupBy { it.branchId } }
+        }
+    }
+    LaunchedEffect(date) {
+        runCatching { repo.observeSubmissionsOnDate(date).collect { list -> submissions = list } }
+    }
+    LaunchedEffect(date) {
+        runCatching { repo.observePushReceiptsOnDate(date).collect { list -> receipts = list } }
+    }
+
     val allActiveBranches = branches.filter { it.active }
     val activeBranches = if (branchFilter == "all") allActiveBranches else allActiveBranches.filter { it.id == branchFilter }
     val activeVehicles = activeBranches.flatMap { vehiclesByBranch[it.id] ?: emptyList() }.filter { it.active }
@@ -470,16 +483,6 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                 vehicleInspections = inspections.filter { it.vehicleId == v.id },
                                 branchName = branch.displayTeamName,
                             )
-                            // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
-                            VehicleRoundBadges(
-                                repo = repo,
-                                branchId = branch.id,
-                                date = date,
-                                vehicle = v,
-                                schedules = dayScheds,
-                                submissions = subsByVehicle[v.id] ?: emptyList(),
-                                branchName = branch.displayTeamName,
-                            )
                             if (sub != null) {
                                 Text(
                                     "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 ${sub.checkedMessageIndices.size}/${sub.safetyMessages.size} 체크 · ${sub.confirmText}",
@@ -515,6 +518,16 @@ fun HqOverviewTab(repo: SafetyRepository) {
                             Icon(Icons.Default.Phone, contentDescription = "전화", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                    // v1.2.6: 안전메시지 체크 X / N회 완료 요약 + 회차별 칩 — 카드 하단 별도 구역(전체 폭) · 작고 컴팩트 · 항상 시간순
+                    VehicleRoundBadges(
+                        repo = repo,
+                        branchId = branch.id,
+                        date = date,
+                        vehicle = v,
+                        schedules = dayScheds,
+                        submissions = subsByVehicle[v.id] ?: emptyList(),
+                        branchName = branch.displayTeamName,
+                    )
                 }
             }
         }

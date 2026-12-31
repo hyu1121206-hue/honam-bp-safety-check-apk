@@ -1,5 +1,6 @@
 package com.namwon.safetycheck.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -89,7 +90,7 @@ import java.time.ZoneOffset
 /**
  * 지사팀장(소팀장) 화면.
  * - 마스터 승인(APPROVED) 전에는 대기 화면만 보이고, 승인 즉시 실시간으로 설정 화면이 열립니다.
- * - 탭: 오늘 현황 / 안전 점검스케줄(알림 예약 + 안전 문구 최대 7개 + 하단 📋 기본 점검 항목 관리) / 차량 관리(사전 등록·가입 링크) / 정기점검 3종 / 보안 잠금
+ * - 탭: 오늘 현황 / 안전 점검스케줄(알림 예약 + 안전 문구 최대 7개 + 하단 📋 기본 점검 항목 관리) / 요청 리스트(예정·발송 완료·놓침) / 차량 관리(사전 등록·가입 링크) / 정기점검 3종 / 보안 잠금
  */
 @Composable
 fun BranchManagerScreen(
@@ -170,7 +171,8 @@ fun BranchManagerScreen(
     }
 
     // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
-    val tabs = listOf("오늘 현황", "안전 점검스케줄", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
+    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -192,11 +194,12 @@ fun BranchManagerScreen(
             }
             when (tab) {
                 0 -> BranchTodayTab(repo, branchId, b)
-                1 -> BranchScheduleTab(repo, branchId)
-                2 -> BranchVehiclesTab(repo, branchId)
-                3 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
-                4 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
-                5 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
+                1 -> BranchScheduleTab(repo, branchId, onGoRequests = { tab = 2 })
+                2 -> BranchRequestListTab(repo, branchId)
+                3 -> BranchVehiclesTab(repo, branchId)
+                4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
+                5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
+                6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -534,6 +537,23 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
     }
 
+    // v1.2.6: 오늘 알림 일정·제출 실시간 구독 — 관리자가 발송 알림을 [삭제]하거나 차량이 제출하면
+    //  차량 카드의 X / N회 완료·회차 배지가 새로고침 없이 즉시 갱신됩니다(현재 존재하는 daily_schedules 회차 기준·시간순).
+    LaunchedEffect(today) {
+        runCatching {
+            repo.observeSchedules(branchId).collect { list ->
+                schedules = list.filter { it.date == today }.sortedBy { it.time }
+            }
+        }
+    }
+    LaunchedEffect(today) {
+        runCatching {
+            repo.observeSubmissionsOfBranchOnDate(branchId, today).collect { list ->
+                submissions = list
+            }
+        }
+    }
+
     val subsByVehicle = submissions.groupBy { it.vehicleId }
     val subMap = SafetyRepository.latestByVehicle(submissions)
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
@@ -736,16 +756,6 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                             vehicleInspections = inspections.filter { it.vehicleId == v.id },
                             branchName = branch.displayTeamName,
                         )
-                        // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
-                        VehicleRoundBadges(
-                            repo = repo,
-                            branchId = branchId,
-                            date = today,
-                            vehicle = v,
-                            schedules = scs,
-                            submissions = subsByVehicle[v.id] ?: emptyList(),
-                            branchName = branch.displayTeamName,
-                        )
                         Spacer(Modifier.height(4.dp))
                         if (sub != null) {
                             val totalMsgs = sub.safetyMessages.size
@@ -783,6 +793,16 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                         Text("전화")
                     }
                 }
+                // v1.2.6: 안전메시지 체크 X / N회 완료 요약 + 회차별 칩 — 카드 하단 별도 구역(전체 폭) · 작고 컴팩트 · 항상 시간순
+                VehicleRoundBadges(
+                    repo = repo,
+                    branchId = branchId,
+                    date = today,
+                    vehicle = v,
+                    schedules = scs,
+                    submissions = subsByVehicle[v.id] ?: emptyList(),
+                    branchName = branch.displayTeamName,
+                )
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -810,13 +830,13 @@ private fun utcMillisToDate(ms: Long): String =
 // =====================================================================
 // 탭 2: 안전 점검스케줄 (v1.0.8)
 //   - 위: [스케줄 시작] 예약 폼 (날짜 선택 · 과거 불가 / 주간·야간 제한 없는 시각 + 주간·야간 배지 / 안전 문구 최대 7개)
-//   - 아래: 요청 리스트 (날짜 · 주간/야간 · 발송 시각 · 문구 요약 · 상태, 발송 전 예약은 취소 / 발송 완료·놓침은 삭제)
 //   - 보조: 7일치 랜덤 자동 생성(접기/펴기)
 //   - 하단: 📋 기본 점검 항목 관리 (v1.2.5: 기존 [점검 항목 관리] 탭 통합 · 접기/펴기)
+//   - v1.2.6: 요청 리스트는 별도 [요청 리스트] 탭으로 분리 (등록 성공 시 토스트 + 자동 이동)
 // =====================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
+private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequests: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val today = TimeUtils.today()
@@ -835,7 +855,6 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     var loading by remember { mutableStateOf(true) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var showDatePicker by remember { mutableStateOf(false) }
-    var cancelTarget by remember { mutableStateOf<DailySchedule?>(null) }
     // 보조: 7일치 랜덤 자동 생성
     var showRandom by remember { mutableStateOf(false) }
     var rangeStart by remember { mutableStateOf("04:00") }
@@ -875,12 +894,6 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     val duplicateTime = time.isNotEmpty() && schedules.any { it.date == selectedDate && it.time == time }
     val messagesBlank = messages.none { it.trim().isNotEmpty() }
     val canStart = selectedDate >= today && time.isNotEmpty() && !timePassedToday && !duplicateTime && !messagesBlank && !saving
-
-    val upcoming = schedules.filter { it.id.isNotEmpty() && it.status == "scheduled" }
-        .sortedWith(compareBy({ it.date }, { it.time }))
-    val history = schedules.filter { it.id.isNotEmpty() && it.status != "scheduled" }
-        .sortedWith(compareByDescending<DailySchedule> { it.date }.thenByDescending { it.time })
-        .take(20)
 
     Column(
         Modifier
@@ -967,7 +980,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
             if (duplicateTime) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "이미 같은 날짜·시각(${selectedDate} ${time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.",
+                    "이미 같은 날짜·시각(${selectedDate} ${time})에 예약이 있습니다. [요청 리스트] 탭에서 취소 후 다시 등록하세요.",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1046,13 +1059,17 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                             time = time,
                             safetyMessages = messages,
                         ).onSuccess {
-                            info = "${TimeUtils.dayLabel(selectedDate)} ${time} (${if (daytime) "주간" else "야간"}) 스케줄을 등록했습니다."
+                            val okMsg = "${TimeUtils.dayLabel(selectedDate)} ${time} (${if (daytime) "주간" else "야간"}) 스케줄을 등록했습니다."
+                            info = okMsg
                             // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화 (v1.2.5: 변주 인덱스도 0으로)
                             time = ""
                             variantIndex = 0
                             autoFilled = true
                             templateNote = null
                             reloadKey++
+                            Toast.makeText(context, "$okMsg [요청 리스트]에서 확인하세요.", Toast.LENGTH_SHORT).show()
+                            // v1.2.6: 스케줄 등록 성공 → 성공 토스트와 함께 [요청 리스트] 탭으로 자동 이동
+                            onGoRequests()
                         }.onFailure { message = it.message ?: "등록 실패" }
                         saving = false
                     }
@@ -1128,39 +1145,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
             }
         }
 
-        // ---- 하단: 요청 리스트 ----
-        Spacer(Modifier.height(14.dp))
-        Text("요청 리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(2.dp))
-        Text(
-            "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (loading) {
-            Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        if (!loading && schedules.isEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            EmptyHint("등록된 예약이 없습니다. 위에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요.")
-        }
-        if (upcoming.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text("예정 (${upcoming.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            upcoming.forEach { item ->
-                Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
-            }
-        }
-        if (history.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Text("최근 내역 (${history.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            history.forEach { item ->
-                Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
-            }
-        }
+        // ---- v1.2.6: 요청 리스트는 별도 [요청 리스트] 탭으로 분리 (이 탭에는 스케줄 등록 + 하단 📋 기본 점검 항목 관리만) ----
 
         // ---- v1.2.5: 📋 기본 점검 항목 관리 (기존 [점검 항목 관리] 탭을 이 하단으로 통합 · 접기/펼치기) ----
         Spacer(Modifier.height(18.dp))
@@ -1210,6 +1195,92 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
         }
     }
 
+    // v1.2.6: 예약 취소·알림 삭제 확인 팝업은 별도 [요청 리스트] 탭(BranchRequestListTab)에서 처리합니다.
+}
+
+// =====================================================================
+// 탭 2-2: 요청 리스트 (v1.2.6 — 안전 점검스케줄에서 별도 탭으로 분리 · 실시간 구독)
+//   - 예정 / 발송 완료 / 놓침 전체 요청 목록 (날짜순 · 상태 배지 · 주/야 배지 · 문구 요약)
+//   - 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제] (확인 팝업)
+//   - daily_schedules 실시간 구독(addSnapshotListener)으로 등록·취소·삭제 즉시 반영
+// =====================================================================
+@Composable
+private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
+    val scope = rememberCoroutineScope()
+    var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var cancelTarget by remember { mutableStateOf<DailySchedule?>(null) }
+
+    // v1.2.6: 실시간 구독 — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
+    LaunchedEffect(branchId) {
+        runCatching {
+            repo.observeSchedules(branchId).collect { list ->
+                schedules = list.filter { it.id.isNotBlank() }
+                loading = false
+            }
+        }
+    }
+
+    val timeKey = { t: String -> TimeUtils.parseMinutes(t) ?: Int.MAX_VALUE }
+    val byDateTimeAsc = compareBy<DailySchedule>({ it.date }, { timeKey(it.time) })
+    val byDateTimeDesc = compareByDescending<DailySchedule> { it.date }.thenByDescending { timeKey(it.time) }
+    val upcoming = schedules.filter { it.status == "scheduled" }.sortedWith(byDateTimeAsc)
+    val sent = schedules.filter { it.status == "sent" }.sortedWith(byDateTimeDesc)
+    val missed = schedules.filter { it.status != "scheduled" && it.status != "sent" }.sortedWith(byDateTimeDesc)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text("요청 리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        MessageBanner(message)
+        MessageBanner(info, isError = false)
+        if (loading) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (!loading && schedules.isEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            EmptyHint("등록된 예약이 없습니다. [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요.")
+        }
+        if (upcoming.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text("예정 (${upcoming.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            upcoming.forEach { item ->
+                Spacer(Modifier.height(8.dp))
+                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+            }
+        }
+        if (sent.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("발송 완료 (${sent.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            sent.forEach { item ->
+                Spacer(Modifier.height(8.dp))
+                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+            }
+        }
+        if (missed.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("놓침 (${missed.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            missed.forEach { item ->
+                Spacer(Modifier.height(8.dp))
+                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
     // ---- 예약 취소(예정) / 알림 삭제(발송 완료·놓침) 확인 (v1.2.4) ----
     cancelTarget?.let { target ->
         val isPlanned = target.status == "scheduled"
@@ -1243,7 +1314,6 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                                     message = null
                                     info = if (isPlanned) "${TimeUtils.dayLabel(item.date)} ${item.time} 예약을 취소했습니다."
                                         else "${TimeUtils.dayLabel(item.date)} ${item.time} 알림을 삭제했습니다."
-                                    reloadKey++
                                 }
                                 .onFailure { message = it.message ?: if (isPlanned) "취소 실패" else "삭제 실패" }
                         }
