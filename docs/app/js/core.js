@@ -28,6 +28,9 @@ export const db = getFirestore(app);
 const SECURITY_PREFS = "honam_security_prefs";
 const LOGIN_PREFS = "honam_login_prefs";
 const AUTO_LOGIN_KEY = "honam_auto_login";
+// v1.2.0: 이 탭(브라우저 탭) 세션 유지 플래그 — 자동 로그인 OFF 여도 새로고침·업데이트 적용 리로드에서는 로그아웃되지 않음
+//   · [로그아웃] 버튼을 눌렀을 때만 삭제합니다. (평문 비밀번호·PIN은 저장하지 않음)
+const TAB_SESSION_KEY = "honam_tab_session_active";
 const MAX_FAILS = 5;
 const AUTO_LOCK_MINUTES = 15;
 
@@ -42,6 +45,10 @@ export function isAutoLoginEnabled() {
   try { const v = localStorage.getItem(AUTO_LOGIN_KEY); return v == null ? true : v === "true"; } catch { return true; }
 }
 export function setAutoLoginEnabled(enabled) { try { localStorage.setItem(AUTO_LOGIN_KEY, enabled ? "true" : "false"); } catch {} }
+/** v1.2.0: 현재 탭 세션 활성 플래그 (sessionStorage — 탭을 닫으면 자동 삭제) */
+export function markTabSessionActive() { try { sessionStorage.setItem(TAB_SESSION_KEY, "1"); } catch {} }
+export function clearTabSession() { try { sessionStorage.removeItem(TAB_SESSION_KEY); } catch {} }
+export function isTabSessionActive() { try { return sessionStorage.getItem(TAB_SESSION_KEY) === "1"; } catch { return false; } }
 
 export function loadRememberedLogin() {
   const p = loginPrefs();
@@ -414,8 +421,57 @@ export async function submitInspection(session, payload) {
   } catch (e) { return { ok: false, message: routeError(e, "정기점검을 제출하지 못했습니다.") }; }
 }
 
+/** v1.2.0: 제출기록 상세 → [내용 수정] — 차량 본인 정기점검 문서의 항목·기타·사진만 다시 저장 */
+export async function updateInspection(session, existing, payload) {
+  try {
+    if (!session || session.role !== "vehicle" || !session.branchId || !session.vehicleId) {
+      throw new Error("차량 계정만 정기점검을 수정할 수 있습니다.");
+    }
+    if (!existing || !existing.id) throw new Error("수정할 점검 정보가 없습니다.");
+    const type = existing.type;
+    const schema = INSPECTION_TYPES.find((t) => t.key === type);
+    if (!schema) throw new Error("점검 종류가 올바르지 않습니다.");
+    const itemsIn = payload.items || {};
+    const items = {};
+    for (const it of schema.items) {
+      const v = String(itemsIn[it.key] == null ? "" : itemsIn[it.key]).trim().slice(0, 120);
+      if (!v) throw new Error(`'${it.label}' 항목에 답해 주세요.`);
+      if (it.kind === "choice" && !it.options.includes(v)) throw new Error(`'${it.label}' 항목 값이 올바르지 않습니다.`);
+      items[it.key] = v;
+    }
+    const photos = (payload.photos || []).filter((p) => typeof p === "string" && p.trim());
+    if (photos.length < 1) throw new Error("사진을 최소 1장 이상 첨부해 주세요");
+    if (photos.length > MAX_INSPECTION_PHOTOS) throw new Error(`사진은 최대 ${MAX_INSPECTION_PHOTOS}장까지 첨부할 수 있습니다.`);
+    for (const p of photos) {
+      if (p.length > MAX_INSPECTION_PHOTO_BASE64_CHARS) throw new Error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.");
+    }
+    const notes = String(payload.notes || "").trim().slice(0, 1000);
+    const hasIssue = schema.items.some((it) => INSPECTION_BAD_VALUES.includes(items[it.key]));
+    const data = {
+      type, branchId: existing.branchId, branchName: existing.branchName || "", vehicleId: existing.vehicleId,
+      callsign: existing.callsign || session.name || "", area: existing.area || "",
+      month: existing.month, quarter: existing.quarter, date: existing.date, createdAtMs: existing.createdAtMs,
+      blackboxType: items.type || "", items, versionDate: items.version || "", notes, hasIssue, photos,
+      inspectorName: existing.inspectorName || existing.callsign || session.name || "",
+    };
+    await setDoc(doc(db, "monthly_inspections", existing.id), data);
+    return { ok: true, inspection: parseInspection(existing.id, data) };
+  } catch (e) { return { ok: false, message: routeError(e, "정기점검을 수정하지 못했습니다.") }; }
+}
+
 /* ---------------- 인증 ---------------- */
+/** Firebase Auth 복원(onAuthStateChanged 첫 발화)을 기다립니다 — 새로고침 직후 currentUser 가 null 이여서
+ *  새 익명 uid 를 만들어 로그아웃되는 문제를 막습니다. (v1.2.0 웹앱 새로고침 로그아웃 수정) */
+export function waitAuthReady() {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (u) => { if (done) return; done = true; try { unsub && unsub(); } catch {} resolve(u || null); };
+    let unsub = onAuthStateChanged(auth, (u) => finish(u), () => finish(null));
+    setTimeout(() => finish(auth.currentUser || null), 4000);
+  });
+}
 export async function ensureSignedIn() {
+  await waitAuthReady();
   if (auth.currentUser) return auth.currentUser.uid;
   const cred = await signInAnonymously(auth);
   if (!cred.user) throw new Error("익명 로그인 실패: Firebase 콘솔 > Authentication > 로그인 방법에서 '익명'을 사용 설정하세요.");
@@ -574,6 +630,7 @@ async function isSessionStillValid(s) {
 
 export async function logout() {
   setAutoLoginEnabled(false);
+  clearTabSession();
   const uid = auth.currentUser && auth.currentUser.uid;
   if (uid) await deleteDoc(bindingRef(uid)).catch(() => {});
   await signOut(auth).catch(() => {});

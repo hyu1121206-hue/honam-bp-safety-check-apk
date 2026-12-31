@@ -716,7 +716,17 @@ service cloud.firestore {
         && request.resource.data.branchId == branchOf()
         && request.resource.data.vehicleId == vehicleOf();
 
-      allow update: if false;
+      // v1.2.0: 제출기록 상세 → [내용 수정] — 차량 본인 문서만 항목·메모·사진 재저장 허용 (타 차량·타 지사 403)
+      allow update: if dataAccessAllowed() && isActiveVehicle()
+        && resource.data.get('branchId', '') == branchOf()
+        && resource.data.get('vehicleId', '') == vehicleOf()
+        && validInspectionData(request.resource.data, docId)
+        && request.resource.data.type == resource.data.get('type', '')
+        && request.resource.data.month == resource.data.get('month', '')
+        && request.resource.data.quarter == resource.data.get('quarter', '')
+        && request.resource.data.date == resource.data.get('date', '')
+        && request.resource.data.createdAtMs == resource.data.get('createdAtMs', 0);
+
       allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 

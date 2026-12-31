@@ -430,18 +430,24 @@ export async function renderVehicle(root, { session, onLogout }) {
   }
 
   /* ---------------- v1.2.0: 정기점검 작성 모달 ---------------- */
-  function openInspectionForm(type) {
+  function openInspectionForm(type, existing = null) {
     if (dialogOpen) return;
     const schema = inspectionType(type);
     const isExt = type === "extinguisher";
+    const isEdit = !!existing;
     const now = new Date();
-    if (isExt && !isExtinguisherActive(now) && !inspectionsOfType(type).some((i) => inspectionIssues(i).length > 0)) {
+    if (isExt && !isEdit && !isExtinguisherActive(now) && !inspectionsOfType(type).some((i) => inspectionIssues(i).length > 0)) {
       toast("소화기 점검은 분기 기간(1·4·7·10월 1~2일)에만 작성할 수 있습니다.", "error");
       return;
     }
     dialogOpen = true;
-    const form = { items: {}, photos: [], notes: "", submitting: false, error: null };
-    for (const it of schema.items) form.items[it.key] = it.kind === "text" ? (it.defaultValue || "") : "";
+    const form = {
+      items: {}, photos: isEdit ? [...(existing.photos || [])] : [], notes: isEdit ? (existing.notes || "") : "",
+      submitting: false, error: null,
+    };
+    for (const it of schema.items) {
+      form.items[it.key] = isEdit ? String((existing.items || {})[it.key] == null ? "" : existing.items[it.key]) : (it.kind === "text" ? (it.defaultValue || "") : "");
+    }
     const body = el("div", {});
     let modal = null;
     let pickTarget = 0;
@@ -452,7 +458,7 @@ export async function renderVehicle(root, { session, onLogout }) {
     })();
 
     modal = showModal({
-      title: `${schema.icon} ${schema.menuLabel} 작성`,
+      title: `${schema.icon} ${schema.menuLabel} ${isEdit ? "수정" : "작성"}`,
       body,
       actions: [],
       dismissable: false,
@@ -537,7 +543,7 @@ export async function renderVehicle(root, { session, onLogout }) {
       body.appendChild(card(el("div", { class: "title", text: "기타 (자유 작성 · 선택)" }), notesInput));
 
       // ---- 제출 ----
-      const submitBtn = el("button", { type: "button", class: "btn btn-primary btn-big btn-block", text: form.submitting ? "제출 중…" : "제출하기", disabled: form.submitting, on: { click: onSubmit } });
+      const submitBtn = el("button", { type: "button", class: "btn btn-primary btn-big btn-block", text: form.submitting ? "저장 중…" : (isEdit ? "수정 저장" : "제출하기"), disabled: form.submitting, on: { click: onSubmit } });
       hintEl = el("div", { class: "small mt6", style: { color: "var(--red)" } });
       body.appendChild(el("div", { class: "mt10" }, [submitBtn, hintEl]));
       body.appendChild(el("div", { class: "mt6" }, [button("닫기", () => modal.close(), "ghost", { class: "btn btn-ghost btn-block" })]));
@@ -563,19 +569,28 @@ export async function renderVehicle(root, { session, onLogout }) {
       if (form.photos.length > MAX_INSPECTION_PHOTOS) { form.error = `사진은 최대 ${MAX_INSPECTION_PHOTOS}장까지 첨부할 수 있습니다.`; draw(); return; }
       form.submitting = true; form.error = null; draw();
       const dateStr = kstDateStr(new Date());
-      const res = await core.submitInspection(session, {
-        type, date: dateStr, callsign: (state.vehicle && state.vehicle.callsign) || session.name,
-        area: (state.vehicle && state.vehicle.area) || "", branchName: state.branchName,
-        items: form.items, notes: form.notes, photos: form.photos,
-      });
+      const res = isEdit
+        ? await core.updateInspection(session, existing, { items: form.items, notes: form.notes, photos: form.photos })
+        : await core.submitInspection(session, {
+          type, date: dateStr, callsign: (state.vehicle && state.vehicle.callsign) || session.name,
+          area: (state.vehicle && state.vehicle.area) || "", branchName: state.branchName,
+          items: form.items, notes: form.notes, photos: form.photos,
+        });
       form.submitting = false;
       if (res.ok && res.inspection) {
         dialogOpen = false;
         modal.close();
-        state.inspections = [res.inspection, ...(state.inspections || [])];
-        state.info = `${schema.menuLabel}을(를) 제출했습니다.`;
-        render();
-        toast(`${schema.menuLabel}을(를) 제출했습니다.`, "ok");
+        if (isEdit) {
+          state.inspections = (state.inspections || []).map((i) => (i.id === res.inspection.id ? res.inspection : i));
+          state.info = `${schema.menuLabel}을(를) 수정했습니다.`;
+          render();
+          toast(`${schema.menuLabel}을(를) 수정했습니다.`, "ok");
+        } else {
+          state.inspections = [res.inspection, ...(state.inspections || [])];
+          state.info = `${schema.menuLabel}을(를) 제출했습니다.`;
+          render();
+          toast(`${schema.menuLabel}을(를) 제출했습니다.`, "ok");
+        }
       } else {
         form.error = (res && res.message) || "제출하지 못했습니다.";
         draw();
@@ -622,29 +637,132 @@ export async function renderVehicle(root, { session, onLogout }) {
     bodyEl.appendChild(box);
   }
 
-  /* ---------------- 탭: 제출기록 ---------------- */
+  /* ---------------- 탭: 제출기록 (v1.2.0: 일일 안전체크 + 정기점검 3종 카드 → 상세 팝업 · 내용 수정) ---------------- */
+  function makeClickableCard(node, onClick) {
+    node.classList.add("card-clickable");
+    node.setAttribute("role", "button");
+    node.tabIndex = 0;
+    node.addEventListener("click", onClick);
+    node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } });
+    return node;
+  }
+
+  function openPhotoZoom(b64, title = "첨부 사진") {
+    if (!b64) return;
+    showModal({ title, body: el("img", { class: "photo-zoom", src: photoSrc(b64), alt: title }), actions: [{ label: "닫기", kind: "outline" }] });
+  }
+
+  function openCheckHistoryDetail(h) {
+    const body = el("div", {});
+    body.appendChild(el("div", { class: "small muted", text: `${dayLabel(h.date)}${h.scheduledTime ? " · 알림 " + h.scheduledTime : ""} · 제출 ${formatStamp(h.submittedAt)}` }));
+    body.appendChild(el("div", { class: "title mt6", style: { fontSize: "15px" }, text: `BP근무자 ${h.workerName || "-"}` }));
+    body.appendChild(el("div", { class: "field-label mt10", text: `확인한 안전 문구 (${h.checkedMessageIndices.length}/${h.safetyMessages.length})` }));
+    h.safetyMessages.forEach((m, i) => {
+      const ok = h.checkedMessageIndices.includes(i);
+      body.appendChild(el("div", { class: "small", style: { color: ok ? "var(--green)" : "var(--muted)" }, text: `${ok ? "✓" : "-"} ${m}` }));
+    });
+    if (h.checkedItems && h.checkedItems.length) {
+      body.appendChild(el("div", { class: "field-label mt10", text: "오늘의 안전 체크리스트" }));
+      h.checkedItems.forEach((t) => body.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "✓ " + t })));
+    }
+    body.appendChild(el("div", { class: "small mt6", text: `✓ '${CONFIRM_TEXT}' 입력 완료 (${h.confirmText})` }));
+    if (h.weather) body.appendChild(el("div", { class: "row mt6" }, [el("span", { class: "small muted", text: "날씨·환경" }), Pill.blue(h.weather)]));
+    if (h.memo) body.appendChild(el("div", { class: "small mt6", text: "특이사항: " + h.memo }));
+    if (h.hasPhoto) {
+      body.appendChild(el("div", { class: "field-label mt6", text: "현장 사진 (눌러서 확대)" }));
+      body.appendChild(el("img", { class: "photo-thumb-lg", src: photoSrc(h.photoBase64), alt: "현장 사진", on: { click: () => openPhotoZoom(h.photoBase64, "현장 사진") } }));
+    }
+    const modal = showModal({ title: "안전체크 제출 상세", body, actions: [{ label: "닫기", kind: "outline" }] });
+    body.appendChild(el("div", { class: "mt10" }, [button("내용 수정", () => {
+      modal.close();
+      // 기존 안전체크 수정 모달 그대로 열기 (BP근무자는 빈칸에서 다시 입력 · 과거 날짜 문서는 원래 날짜로 갱신)
+      openCheckDialog({ key: h.id, submission: h, messages: h.safetyMessages, time: h.scheduledTime || "", schedule: null }, true, h.date);
+    }, "primary", { class: "btn btn-primary btn-block btn-big" })]));
+  }
+
+  function openInspectionDetailModal(insp) {
+    const schema = inspectionType(insp.type);
+    const body = el("div", {});
+    body.appendChild(el("div", { class: "small muted", text: `${insp.date} · 제출 ${formatStamp(insp.createdAtMs)} · ${schema.menuLabel}` }));
+    body.appendChild(el("div", { class: "row row-wrap mt6" }, [inspectionBadge(insp)]));
+    if (insp.type === "blackbox") {
+      body.appendChild(el("div", { class: "row row-wrap mt6" }, [
+        Pill.blue(`블랙박스 종류 ${insp.blackboxType || "-"}`), Pill.gray(`버전 일자 ${insp.versionDate || "-"}`),
+      ]));
+    }
+    body.appendChild(el("div", { class: "field-label mt10", text: `점검 항목 결과 (${schema.items.length}개)` }));
+    const box = el("div", { class: "msg-box mt6" });
+    inspectionItemLines(insp).forEach((l) => box.appendChild(el("div", { class: "item-line" }, [
+      el("span", { class: "k2", text: l.label }),
+      el("span", { class: `v2${INSPECTION_BAD_VALUES.includes(l.value) ? " bad" : ""}`, text: l.value || "-" }),
+    ])));
+    body.appendChild(box);
+    if (insp.notes) body.appendChild(el("div", { class: "small mt6", text: "기타: " + insp.notes }));
+    const photos = insp.photos || [];
+    if (photos.length) {
+      body.appendChild(el("div", { class: "field-label mt6", text: `첨부 사진 ${photos.length}장 (눌러서 확대·다운로드·공유)` }));
+      body.appendChild(el("div", { class: "row row-wrap mt6" }, photos.map((b64, idx) => el("img", {
+        class: "photo-thumb-lg", src: photoSrc(b64), alt: `점검 사진 ${idx + 1}`, on: { click: () => openInspectionPhotoModal(insp, idx) },
+      }))));
+    }
+    const modal = showModal({ title: `${schema.icon} ${schema.menuLabel} 상세`, body, actions: [{ label: "닫기", kind: "outline" }] });
+    body.appendChild(el("div", { class: "mt10" }, [button("내용 수정", () => {
+      modal.close();
+      openInspectionForm(insp.type, insp);
+    }, "primary", { class: "btn btn-primary btn-block btn-big" })]));
+  }
+
   function renderHistory() {
     bodyEl.appendChild(el("div", { class: "section-title", style: { marginTop: 0 }, text: "내 최근 제출 기록" }));
-    if (!state.history.length) bodyEl.appendChild(el("div", { class: "empty", text: "아직 제출 기록이 없습니다." }));
-    for (const h of state.history) {
-      bodyEl.appendChild(card(
-        el("div", { class: "row row-between" }, [
-          el("div", {}, [
-            el("strong", { text: dayLabel(h.date) }),
-            h.scheduledTime ? el("div", { class: "small muted", text: `알림 시각 ${h.scheduledTime}` }) : null,
+    bodyEl.appendChild(el("div", { class: "small muted mb6", text: "카드를 누르면 상세 보기 · [내용 수정]으로 다시 고칠 수 있습니다. (일일 안전체크 + 블랙박스·사다리·소화기 점검)" }));
+    const entries = [];
+    for (const h of state.history || []) entries.push({ kind: "check", at: h.submittedAt || 0, h });
+    for (const insp of state.inspections || []) entries.push({ kind: "inspect", at: insp.createdAtMs || 0, insp });
+    entries.sort((a, b) => (b.at || 0) - (a.at || 0));
+    if (!entries.length) bodyEl.appendChild(el("div", { class: "empty", text: "아직 제출 기록이 없습니다." }));
+    for (const e of entries.slice(0, 30)) {
+      if (e.kind === "check") {
+        const h = e.h;
+        const c = card(
+          el("div", { class: "row row-between" }, [
+            el("div", {}, [
+              el("strong", { text: dayLabel(h.date) }),
+              h.scheduledTime ? el("div", { class: "small muted", text: `알림 시각 ${h.scheduledTime}` }) : null,
+            ]),
+            Pill.green(`제출 완료 ${formatClock(h.submittedAt)}`),
           ]),
-          Pill.green(`제출 완료 ${formatClock(h.submittedAt)}`),
-        ]),
-        el("div", { class: "small muted mt6", text: `BP근무자 ${h.workerName || "-"} · 문구 체크 ${h.checkedMessageIndices.length}/${h.safetyMessages.length} · '${CONFIRM_TEXT}' 입력 ${isConfirmTextValid(h.confirmText) ? "✓" : "-"}${h.weather ? " · 날씨 " + h.weather : ""}${h.hasPhoto ? " · 사진 있음" : " · 사진 없음"}` }),
-        h.memo ? el("div", { class: "small", text: "메모: " + h.memo }) : null,
-      ));
+          el("div", { class: "small muted mt6", text: `일일 안전체크 · BP근무자 ${h.workerName || "-"} · 문구 체크 ${h.checkedMessageIndices.length}/${h.safetyMessages.length}${h.weather ? " · 날씨 " + h.weather : ""}${h.hasPhoto ? " · 사진 있음" : ""}` }),
+          h.memo ? el("div", { class: "small", text: "메모: " + h.memo }) : null,
+          el("div", { class: "small mt6", style: { color: "var(--royal)", fontWeight: "700" }, text: "눌러서 상세 보기 · 내용 수정 ▸" }),
+        );
+        bodyEl.appendChild(makeClickableCard(c, () => openCheckHistoryDetail(h)));
+      } else {
+        const insp = e.insp;
+        const issues = inspectionIssues(insp);
+        const c = card(
+          el("div", { class: "row row-between" }, [
+            el("div", {}, [
+              el("strong", { text: `${inspectionType(insp.type).icon} ${inspectionType(insp.type).menuLabel}` }),
+              el("div", { class: "small muted", text: `${insp.date} · 제출 ${formatClock(insp.createdAtMs)}` }),
+            ]),
+            inspectionBadge(insp),
+          ]),
+          issues.length
+            ? el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `불량 ${issues.length}건 · ${issues.map((x) => x.label).join(", ")}` })
+            : el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: `${inspectionType(insp.type).items.length}개 항목 모두 양호` }),
+          insp.notes ? el("div", { class: "small", text: "기타: " + insp.notes }) : null,
+          el("div", { class: "small mt6", style: { color: "var(--royal)", fontWeight: "700" }, text: "눌러서 상세 보기 · 내용 수정 ▸" }),
+        );
+        bodyEl.appendChild(makeClickableCard(c, () => openInspectionDetailModal(insp)));
+      }
     }
   }
 
   /* ---------------- 회차 작성 / 보기 / 수정 모달 ---------------- */
-  function openCheckDialog(round, startEdit) {
+  function openCheckDialog(round, startEdit, dateOverride = null) {
     if (dialogOpen) return;
     dialogOpen = true;
+    const subDate = dateOverride || todayStr; // v1.2.0: 제출기록(과거 날짜) 상세 → 내용 수정 시 원래 날짜 문서를 갱신
     const sub0 = round.submission;
     const msgs = (sub0 && sub0.safetyMessages && sub0.safetyMessages.length) ? sub0.safetyMessages : round.messages;
     let editing = startEdit || !sub0;
@@ -680,7 +798,7 @@ export async function renderVehicle(root, { session, onLogout }) {
 
     function draw() {
       clear(body);
-      body.appendChild(el("div", { class: "small muted", text: `${dayLabel(todayStr)} · ${roleLabel()}${roleIga()} 보낸 안전 문구 ${msgs.length}개` }));
+      body.appendChild(el("div", { class: "small muted", text: `${dayLabel(subDate)} · ${roleLabel()}${roleIga()} 보낸 안전 문구 ${msgs.length}개` }));
       if (dialogError) body.appendChild(banner(dialogError, "error"));
       if (!editing && sub0) drawSubmitted(sub0);
       else drawForm();
@@ -868,7 +986,7 @@ export async function renderVehicle(root, { session, onLogout }) {
       submitting = true; dialogError = null; updateSubmitState();
       const checkedList = state.templates.filter((t) => f.checkedIds.has(t.id));
       const res = await core.submitChecklist(session, {
-        date: todayStr,
+        date: subDate,
         scheduleId: round.schedule ? round.schedule.id : (sub ? (sub.scheduleId || null) : null),
         scheduledTime: round.schedule ? round.schedule.time : (sub ? sub.scheduledTime : null),
         checkedItemIds: checkedList.map((t) => t.id), checkedItems: checkedList.map((t) => t.text),

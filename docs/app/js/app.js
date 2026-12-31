@@ -258,6 +258,7 @@ function renderLogin() {
         if (r.ok) {
           core.rememberLogin({ lastTab: "admin", adminTeam: adminTeam.trim(), adminName: adminName.trim(), adminPhone: adminPhone.trim() });
           core.setAutoLoginEnabled(autoLogin);
+          core.markTabSessionActive(); // v1.2.0: 새로고침·업데이트 리로드에도 로그아웃되지 않도록 탭 세션 유지
           session = r.session; lastRouteKey = ""; route(true); return;
         }
         message = r.message || "로그인 실패";
@@ -285,6 +286,7 @@ function renderLogin() {
         if (r.ok) {
           core.rememberLogin({ lastTab: "vehicle", vehicleTeam: vehicleTeam.trim(), vehicleCallSign: vehicleCallSign.trim(), vehiclePhone: vehiclePhone.trim() });
           core.setAutoLoginEnabled(autoLogin);
+          core.markTabSessionActive(); // v1.2.0: 새로고침·업데이트 리로드에도 로그아웃되지 않도록 탭 세션 유지
           session = r.session; lastRouteKey = ""; route(true); return;
         }
         message = r.message || "가입 실패";
@@ -309,6 +311,7 @@ function renderLogin() {
         if (r.ok) {
           core.rememberLogin({ lastTab: "master", masterName: masterName.trim(), masterPhone: masterPhone.trim() });
           core.setAutoLoginEnabled(autoLogin);
+          core.markTabSessionActive(); // v1.2.0: 새로고침·업데이트 리로드에도 로그아웃되지 않도록 탭 세션 유지
           session = r.session; lastRouteKey = ""; route(true); return;
         }
         message = r.message || "로그인 실패";
@@ -361,8 +364,10 @@ async function boot() {
   }
   try { const p = await core.getSecurityPolicy(); maintenanceOn = !!(p && p.maintenanceMode); } catch {}
   subscribePolicy();
-  if (core.isAutoLoginEnabled()) {
+  // v1.2.0: 자동 로그인 ON(브라우저를 다시 열어도 유지) 또는 이 탭에서 로그인한 세션(sessionStorage, 새로고침·업데이트 리로드 유지)이면 복원
+  if (core.isAutoLoginEnabled() || core.isTabSessionActive()) {
     session = await core.restoreSession();
+    if (!session) core.clearTabSession();
   }
   booted = true;
   route(true);
