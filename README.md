@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.2 (versionCode 3)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.3 (versionCode 4)**
 
 > 🔐 보안 구조·자동 차단·마스터 잠금 모드·감사 로그·인앱 업데이트는 **[SECURITY.md](SECURITY.md)** 를 참고하세요.
 
@@ -297,6 +297,11 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.0.3 (versionCode 4)** — 2026-12-31
+  - 🐛 소팀장 권한을 넣은 뒤 뜨는 초대 링크 문구에 APK 다운로드 링크가 `"(APK 다운로드 링크는 마스터에게 문의하세요)"` 안내로 바뀌어 들어가던 문제 수정
+  - `getApkDownloadUrl()` 이 `system_config/app_distribution` → 없으면 `system_config/app_release` → 그래도 없거나 읽지 못하면 공개 저장소 직다운 링크(`DEFAULT_APK_DOWNLOAD_URL`) 순으로 찾도록 변경
+  - `saveAppRelease()` 저장 시 `system_config/app_distribution.apkDownloadUrl` 도 같이 동기화 저장
+  - 지사·소팀장 배포 링크 / 본부 초대 링크 / 차량 가입 링크 창을 열 때마다 최신 링크를 다시 확인하고 빈 값이면 직다운 링크로 폴백
 - **v1.0.2 (versionCode 3)** — 2026-12-31
   - 🐛 마스터 로그인 직후 앱이 종료되던 문제 수정: `MasterDashboardScreen` 의 세로 스크롤 중첩(스크롤 안의 탭 화면이 또 `verticalScroll` 을 가져 무한 높이 제약 예외) 제거 — 상단 알림 영역만 최대 300dp 자체 스크롤, 탭 내용은 남은 높이(`weight 1f`) Box 로 분리
   - ✨ 자동 로그인 체크박스 추가(관리자·차량·마스터 폼, 기본 켜짐, 평문 비밀번호 미저장) + 앱 시작 시 자동 세션 복원(차단·점검 중·마스터 해시 변경 시 로그인 화면 복귀)

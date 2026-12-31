@@ -893,7 +893,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var branchName by remember { mutableStateOf("") }
-    var apkUrl by remember { mutableStateOf("") }
+    var apkUrl by remember { mutableStateOf(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -982,7 +982,14 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
         SendLinkDialog(
             title = "${v.displayCallSign} 가입 링크 보내기",
             phone = v.phone,
-            message = JoinMessages.forVehicle(branchName, branchId, v.callsign, v.area, v.phone, apkUrl),
+            message = JoinMessages.forVehicle(
+                branchName,
+                branchId,
+                v.callsign,
+                v.area,
+                v.phone,
+                apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL },
+            ),
             onDismiss = { linkTarget = null },
         )
     }

@@ -45,6 +45,17 @@ private const val KEY_AUTO_LOGIN = "auto_login_enabled"
 
 class SafetyRepository(private val appContext: Context? = null) {
 
+    companion object {
+        /**
+         * 초대·가입 문자에 들어가는 APK 직다운 링크 기본값(공개 저장소 · 로그인 불필요 · 개인정보 아님).
+         * Firestore(system_config/app_distribution · app_release)에 링크가 비어 있거나 읽지 못해도
+         * 초대 문자가 "(APK 다운로드 링크는 …에게 문의하세요)" 안내 문구로 대체되지 않고
+         * 실제 다운로드 링크가 들어가도록 합니다.
+         */
+        const val DEFAULT_APK_DOWNLOAD_URL =
+            "https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk"
+    }
+
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance()
 
@@ -1180,8 +1191,30 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     // ======================= 배포 설정 / 발송 로그 =======================
 
-    suspend fun getApkDownloadUrl(): String =
-        col("system_config").document("app_distribution").get().await().getString("apkDownloadUrl") ?: ""
+    /**
+     * 초대·가입 문자에 넣을 APK 다운로드 링크.
+     *  ① system_config/app_distribution.apkDownloadUrl
+     *  ② 비어 있으면 system_config/app_release.apkDownloadUrl
+     *  ③ 그래도 없거나 읽지 못하면 DEFAULT_APK_DOWNLOAD_URL
+     * 어느 단계에서 예외가 나도 빈 문자열을 돌려주지 않아, 문자가 안내 문구로 대체되는 일이 없습니다.
+     */
+    suspend fun getApkDownloadUrl(): String {
+        val fromDistribution = runCatching {
+            col("system_config").document("app_distribution").get().await()
+                .getString("apkDownloadUrl")?.trim().orEmpty()
+        }.getOrDefault("")
+        if (fromDistribution.startsWith("http://") || fromDistribution.startsWith("https://")) {
+            return fromDistribution
+        }
+        val fromRelease = runCatching {
+            col("system_config").document("app_release").get().await()
+                .getString("apkDownloadUrl")?.trim().orEmpty()
+        }.getOrDefault("")
+        if (fromRelease.startsWith("http://") || fromRelease.startsWith("https://")) {
+            return fromRelease
+        }
+        return DEFAULT_APK_DOWNLOAD_URL
+    }
 
     suspend fun saveApkDownloadUrl(urlInput: String): Result<Unit> = runCatching {
         val url = urlInput.trim()
@@ -1252,6 +1285,14 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "updatedAt" to System.currentTimeMillis(),
             )
         ).await()
+        // 초대 문자(getApkDownloadUrl)가 먼저 읽는 app_distribution 에도 같은 링크를 맞춰 둡니다.
+        // (예전에는 app_release 에만 링크가 저장되어 초대 문자가 링크 대신 안내 문구로 나갔습니다.)
+        runCatching {
+            col("system_config").document("app_distribution").set(
+                hashMapOf("apkDownloadUrl" to url, "updatedAt" to FieldValue.serverTimestamp()),
+                SetOptions.merge(),
+            ).await()
+        }
     }
 
     // ======================= 보안: 연속 실패 자동 차단 / 점검 모드 / 감사 로그 =======================

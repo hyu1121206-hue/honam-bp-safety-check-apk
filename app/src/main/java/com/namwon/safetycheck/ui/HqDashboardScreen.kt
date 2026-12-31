@@ -300,7 +300,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
     var editing by remember { mutableStateOf<Branch?>(null) }
     var revokeTarget by remember { mutableStateOf<Branch?>(null) }
     var linkTarget by remember { mutableStateOf<Branch?>(null) }
-    var apkUrl by remember { mutableStateOf("") }
+    var apkUrl by remember { mutableStateOf(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL) }
     var apkSaving by remember { mutableStateOf(false) }
 
     // 실시간 목록 (승인 요청/변경 즉시 반영)
@@ -310,9 +310,15 @@ fun HqBranchesTab(repo: SafetyRepository) {
         }
     }
     LaunchedEffect(reloadKey) {
-        runCatching { repo.getApkDownloadUrl() }
-            .onSuccess { apkUrl = it }
-            .onFailure { message = it.message ?: "배포 링크를 불러오지 못했습니다." }
+        apkUrl = runCatching { repo.getApkDownloadUrl() }
+            .getOrDefault(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL)
+    }
+    // 배포 링크 창을 열 때마다 최신 링크를 다시 확인 (방금 권한을 넣은 직후에도 빈 링크로 열리지 않도록)
+    LaunchedEffect(linkTarget) {
+        if (linkTarget != null) {
+            apkUrl = runCatching { repo.getApkDownloadUrl() }
+                .getOrDefault(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL)
+        }
     }
 
     Column(
@@ -479,7 +485,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
         )
     }
     linkTarget?.let { b ->
-        val url = apkUrl
+        val url = apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL }
         SendLinkDialog(
             title = "${b.displayTeamName} 소팀장 배포 링크 보내기",
             phone = b.managerPhone ?: "",
@@ -598,7 +604,7 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
     var editing by remember { mutableStateOf<HqAdmin?>(null) }
     var deleteTarget by remember { mutableStateOf<HqAdmin?>(null) }
     var inviteTarget by remember { mutableStateOf<HqAdmin?>(null) }
-    var apkUrl by remember { mutableStateOf("") }
+    var apkUrl by remember { mutableStateOf(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL) }
 
     // 실시간 목록: 초대받은 사람이 앱에서 로그인(가입 신청)하면 승인 대기로 바로 올라옴
     LaunchedEffect(Unit) {
@@ -610,7 +616,15 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
         }
     }
     LaunchedEffect(reloadKey) {
-        runCatching { repo.getApkDownloadUrl() }.onSuccess { apkUrl = it }
+        apkUrl = runCatching { repo.getApkDownloadUrl() }
+            .getOrDefault(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL)
+    }
+    // 초대 링크 창을 열 때마다 최신 링크를 다시 확인 (방금 등록한 직후에도 빈 링크로 열리지 않도록)
+    LaunchedEffect(inviteTarget) {
+        if (inviteTarget != null) {
+            apkUrl = runCatching { repo.getApkDownloadUrl() }
+                .getOrDefault(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL)
+        }
     }
 
     Column(
@@ -765,7 +779,11 @@ fun HqAdminsTab(repo: SafetyRepository, session: Session, canManage: Boolean) {
         SendLinkDialog(
             title = "${admin.name} 님께 본부 관리자 초대 링크 보내기",
             phone = admin.phone,
-            message = JoinMessages.forHqInvite(admin.name, admin.phone, apkUrl),
+            message = JoinMessages.forHqInvite(
+                admin.name,
+                admin.phone,
+                apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL },
+            ),
             onDismiss = { inviteTarget = null },
         )
     }
