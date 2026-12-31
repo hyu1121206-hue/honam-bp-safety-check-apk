@@ -124,6 +124,12 @@ def main() -> int:
         print("schedules:", scheds)
         return 0
 
+    if mode == "unbind":
+        for uid in run_query(token, "bindings", "vehicleId", VEHICLE_ID):
+            st, _ = call("DELETE", f"{BASE}/bindings/{uid}", token)
+            print(f"delete bindings/{uid}:", st)
+        return 0
+
     if mode == "cleanup":
         for coll, field in (("submissions", "branchId"), ("daily_schedules", "branchId"),
                             ("push_receipts", "branchId"), ("vehicles", "branchId")):
