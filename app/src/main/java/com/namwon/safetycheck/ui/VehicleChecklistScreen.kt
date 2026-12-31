@@ -170,12 +170,13 @@ fun VehicleChecklistScreen(
         runCatching {
             val v = repo.getVehicle(vehicleId)
             val t = repo.listTemplates().filter { it.active }.sortedBy { it.order }
-            val sc = repo.getSchedule(branchId, today)
+            // v1.0.8: 같은 날 주간·야간 여러 예약이 있을 수 있어 그날 목록에서 대표 예약을 고른다(발송분 우선, 없으면 가장 가까운 예정)
+            val sc = repo.getActiveScheduleOnDate(branchId, today)
             val sub = repo.getSubmission(branchId, today, vehicleId)
             val hist = repo.listVehicleSubmissions(branchId, vehicleId, 14)
-            // 앞으로 7일 로컬 백업 알람 동기화 (FCM 지연/누락 대비)
-            val upcoming = (0..6).mapNotNull { i ->
-                runCatching { repo.getSchedule(branchId, TimeUtils.plusDays(today, i.toLong())) }.getOrNull()
+            // 앞으로 7일 로컬 백업 알람 동기화 (FCM 지연/누락 대비) — 그날 예약이 여러 건이면 모두 등록
+            val upcoming = (0..6).flatMap { i ->
+                runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }.getOrDefault(emptyList())
             }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
             VehicleLoad(v, t, sc, sub, hist)

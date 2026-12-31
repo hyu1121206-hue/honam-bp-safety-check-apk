@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +39,8 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.SelectableDates
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +77,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 /**
  * 지사팀장(소팀장) 화면.
@@ -467,7 +475,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     val today = TimeUtils.today()
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
-    var schedule by remember { mutableStateOf<DailySchedule?>(null) }
+    // v1.0.8: 하루에 주간·야간 여러 예약이 있을 수 있어 목록으로 불러온다
+    var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -484,12 +493,12 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Triple(
                 repo.listVehicles(branchId).filter { it.active },
                 repo.listSubmissionsOfBranchOnDate(branchId, today),
-                repo.getSchedule(branchId, today),
+                repo.listSchedulesOnDate(branchId, today),
             )
-        }.onSuccess { (v, s, sc) ->
+        }.onSuccess { (v, s, scs) ->
             vehicles = v
             submissions = s
-            schedule = sc
+            schedules = scs
             message = null
         }.onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
@@ -497,7 +506,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
 
     val subMap = submissions.associateBy { it.vehicleId }
     val done = vehicles.count { it.id in subMap }
-    val sc = schedule
+    val scs = schedules
+    val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
     // 가입 완료(앱 연결됨) 차량 우선, 그 다음 호출부호 순
     val sortedVehicles = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
 
@@ -522,37 +532,51 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(6.dp))
         }
 
-        // 오늘의 알림 + 안전 문구
+        // 오늘의 알림 + 안전 문구 (v1.0.8: 오늘 예약이 여러 건이면 모두 표시)
         SectionCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("오늘의 알림", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 when {
-                    sc == null -> StatusPill("미설정", PillGrayBg, PillGrayFg)
-                    sc.isSent -> StatusPill("발송 완료" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                    sc.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                    scs.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
+                    scs.size > 1 -> StatusPill("${scs.size}건", PillBlueBg, PillBlueFg)
+                    sc?.isSent == true -> StatusPill("발송 완료" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                    sc?.isMissed == true -> StatusPill("놓침", PillRedBg, PillRedFg)
                     else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
                 }
             }
             Spacer(Modifier.height(4.dp))
-            if (sc == null) {
+            if (scs.isEmpty()) {
                 Text(
                     "오늘 알림 시각이 아직 설정되지 않았습니다. [알림 시간표] 탭에서 설정하세요.",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             } else {
-                Text(sc.time, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(4.dp))
-                Text("오늘의 안전 문구 ${sc.safetyMessages.size}개", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                sc.safetyMessages.forEachIndexed { i, m ->
-                    Text("${i + 1}. $m", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
+                scs.forEachIndexed { idx, item ->
+                    if (idx > 0) Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.time, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        DayNightPill(repo.isDaytime(item.time))
+                        Spacer(Modifier.weight(1f))
+                        when {
+                            item.isSent -> StatusPill("발송 완료" + (item.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                            item.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                            else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("안전 문구 ${item.safetyMessages.size}개", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    item.safetyMessages.forEachIndexed { i, m ->
+                        Text("${i + 1}. $m", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "미제출 재알림: ${item.repeatIntervalMinutes}분 간격 · 최대 ${item.maxRepeatCount}회 (발송 ${item.repeatCount}회) · 제출 완료 차량은 자동 제외",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -703,36 +727,71 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     }
 }
 
+@Composable
+private fun DayNightPill(isDay: Boolean) {
+    if (isDay) StatusPill("☀ 주간", PillAmberBg, PillAmberFg) else StatusPill("🌙 야간", PillBlueBg, PillBlueFg)
+}
+
+/** 날짜(yyyy-MM-dd) → DatePicker 가 쓰는 UTC 자정 밀리초 */
+private fun dateToUtcMillis(date: String): Long =
+    LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+/** DatePicker 의 UTC 밀리초 → 날짜(yyyy-MM-dd) */
+private fun utcMillisToDate(ms: Long): String =
+    Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
+
 // =====================================================================
-// 탭 2: 알림 시간표 (매일 다른 시각 + 안전 문구 최대 5개)
+// 탭 2: 알림 시간표 (v1.0.8)
+//   - 위: [스케줄 시작] 예약 폼 (날짜 선택 · 과거 불가 / 주간·야간 제한 없는 시각 + 주간·야간 배지 / 안전 문구 최대 5개)
+//   - 아래: 요청 리스트 (날짜 · 주간/야간 · 발송 시각 · 문구 요약 · 상태, 발송 전 예약은 취소)
+//   - 보조: 7일치 랜덤 자동 생성(접기/펴기)
 // =====================================================================
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var rows by remember { mutableStateOf<List<Pair<String, DailySchedule?>>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val today = TimeUtils.today()
+    var selectedDate by remember { mutableStateOf(today) }
+    var time by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf(DEFAULT_SAFETY_MESSAGES) }
+    var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
+    var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var cancelTarget by remember { mutableStateOf<DailySchedule?>(null) }
+    // 보조: 7일치 랜덤 자동 생성
+    var showRandom by remember { mutableStateOf(false) }
     var rangeStart by remember { mutableStateOf("04:00") }
     var rangeEnd by remember { mutableStateOf("06:00") }
-    var randomMessages by remember { mutableStateOf(DEFAULT_SAFETY_MESSAGES) }
     var generating by remember { mutableStateOf(false) }
-    var editingDate by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(reloadKey) {
         loading = true
-        runCatching {
-            val today = TimeUtils.today()
-            (0..6).map { i ->
-                val d = TimeUtils.plusDays(today, i.toLong())
-                d to repo.getSchedule(branchId, d)
-            }
-        }.onSuccess { rows = it }
+        runCatching { repo.listSchedules(branchId) }
+            .onSuccess { schedules = it }
             .onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
     }
+
+    // 자정이 지나 오늘 날짜가 바뀌면 선택 날짜가 과거가 되지 않도록 오늘로 되돌림
+    LaunchedEffect(today) { if (selectedDate < today) selectedDate = today }
+
+    val daytime = repo.isDaytime(time)
+    val timePassedToday = time.isNotEmpty() && selectedDate == today &&
+        (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()
+    val duplicateTime = time.isNotEmpty() && schedules.any { it.date == selectedDate && it.time == time }
+    val messagesBlank = messages.none { it.trim().isNotEmpty() }
+    val canStart = selectedDate >= today && time.isNotEmpty() && !timePassedToday && !duplicateTime && !messagesBlank && !saving
+
+    val upcoming = schedules.filter { it.id.isNotEmpty() && it.status == "scheduled" }
+        .sortedWith(compareBy({ it.date }, { it.time }))
+    val history = schedules.filter { it.id.isNotEmpty() && it.status != "scheduled" }
+        .sortedWith(compareByDescending<DailySchedule> { it.date }.thenByDescending { it.time })
+        .take(20)
 
     Column(
         Modifier
@@ -740,10 +799,10 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Text("매일 다른 알림 시각 · 안전 문구", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("알림 시간표 · 스케줄 시작", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "날짜별로 시각과 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 직접 정하거나, 시간 범위를 정해 7일치를 무작위로 만들 수 있습니다. 전날과 같은 시각은 저장되지 않습니다.",
+            "날짜와 시각(주간·야간 모두 가능), 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 정하고 [스케줄 시작]을 누르면 그 날짜·시각에 안전점검 알림이 발송됩니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -751,112 +810,313 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
         MessageBanner(message)
         MessageBanner(info, isError = false)
 
-        // ---- 범위 내 랜덤 자동 생성 ----
+        // ---- 스케줄 시작 예약 폼 ----
         SectionCard {
-            Text("범위 내 랜덤 자동 생성 (오늘부터 7일)", fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            // 1) 날짜 선택 (오늘부터, 과거 날짜 불가)
+            Text("1. 날짜 선택", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { openTimePicker(context, rangeStart) { rangeStart = it } }) { Text("시작 $rangeStart") }
-                Text("  ~  ", fontWeight = FontWeight.Bold)
-                OutlinedButton(onClick = { openTimePicker(context, rangeEnd) { rangeEnd = it } }) { Text("종료 $rangeEnd") }
+                OutlinedButton(
+                    onClick = { if (selectedDate > today) selectedDate = TimeUtils.minusDay(selectedDate) },
+                    enabled = selectedDate > today,
+                ) { Text("◀ 이전 날") }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(TimeUtils.dayLabel(selectedDate), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Text(selectedDate, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton(onClick = { selectedDate = TimeUtils.plusDays(selectedDate, 1) }) { Text("다음 날 ▶") }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { showDatePicker = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("📅 달력에서 날짜 선택")
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "오늘($today)부터 선택할 수 있습니다. 과거 날짜는 선택할 수 없습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // 2) 시각 (주간·야간 제한 없음 + 자동 구분 배지)
+            Spacer(Modifier.height(12.dp))
+            Text("2. 발송 시각 (주간·야간 모두 가능)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = { openTimePicker(context, time.ifEmpty { "06:00" }) { time = it } },
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (time.isEmpty()) "발송 시각 선택" else "발송 시각 : $time") }
+                if (time.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    DayNightPill(daytime)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("06:00", "12:00", "18:00", "22:00").forEach { t ->
+                    WeatherChip(text = t, selected = time == t, onClick = { time = t })
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "☀ 주간 = 06:00~17:59 · 🌙 야간 = 18:00~05:59 (배지는 자동 표시)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (timePassedToday) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (duplicateTime) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "이미 같은 날짜·시각(${selectedDate} ${time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            // 3) 안전 문구 (최대 5개) + 템플릿
+            Spacer(Modifier.height(12.dp))
             SafetyMessageEditor(
                 repo = repo,
-                messages = randomMessages,
-                onChange = { randomMessages = it },
-                label = "이 알림들에 넣을 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
+                messages = messages,
+                onChange = { messages = it },
+                label = "3. 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
             )
-            Spacer(Modifier.height(8.dp))
+            if (messagesBlank) {
+                Spacer(Modifier.height(4.dp))
+                Text("안전 문구를 최소 1개 입력하세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Spacer(Modifier.height(12.dp))
             Button(
-                enabled = !generating,
+                enabled = canStart,
                 onClick = {
-                    val s = TimeUtils.parseMinutes(rangeStart)
-                    val e = TimeUtils.parseMinutes(rangeEnd)
-                    if (s == null || e == null || s > e) {
-                        message = "시간 범위를 확인하세요. 시작이 종료보다 늦을 수 없습니다."
-                        return@Button
-                    }
-                    if (e - s < 1) {
-                        message = "랜덤으로 만들려면 범위를 2분 이상으로 넓혀 주세요."
-                        return@Button
-                    }
-                    generating = true
+                    saving = true
                     message = null
                     info = null
                     scope.launch {
-                        repo.generateRandomSchedules(branchId, rangeStart, rangeEnd, TimeUtils.today(), 7, randomMessages)
-                            .onSuccess { created ->
-                                info = "7일치 시각을 만들었습니다: " + created.joinToString(", ") { "${it.date.substring(5)} ${it.time}" }
-                                reloadKey++
-                            }
-                            .onFailure { message = it.message ?: "생성 실패" }
-                        generating = false
+                        repo.requestSchedule(
+                            branchId = branchId,
+                            date = selectedDate,
+                            time = time,
+                            safetyMessages = messages,
+                        ).onSuccess {
+                            info = "${TimeUtils.dayLabel(selectedDate)} ${time} (${if (daytime) "주간" else "야간"}) 스케줄을 등록했습니다."
+                            reloadKey++
+                        }.onFailure { message = it.message ?: "등록 실패" }
+                        saving = false
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (generating) "생성 중…" else "7일치 랜덤 시각 생성") }
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(if (saving) "등록 중…" else "스케줄 시작", fontWeight = FontWeight.Bold) }
+            if (!canStart && !saving) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    when {
+                        time.isEmpty() -> "발송 시각을 선택하면 [스케줄 시작]을 누를 수 있습니다."
+                        messagesBlank -> "안전 문구를 입력하면 [스케줄 시작]을 누를 수 있습니다."
+                        timePassedToday -> "오늘 지난 시각은 등록할 수 없습니다."
+                        duplicateTime -> "이미 같은 날짜·시각 예약이 있습니다."
+                        else -> ""
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
-        Spacer(Modifier.height(12.dp))
-        Text("앞으로 7일 시간표", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-
-        rows.forEach { (date, sched) ->
+        // ---- 보조: 7일치 랜덤 자동 생성 (접기/펴기) ----
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = { showRandom = !showRandom }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showRandom) "보조 · 7일치 랜덤 자동 생성 닫기" else "보조 · 7일치 랜덤 자동 생성")
+        }
+        if (showRandom) {
             Spacer(Modifier.height(8.dp))
             SectionCard {
+                Text("범위 내 랜덤 자동 생성 (오늘부터 7일)", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "위 3번에 입력한 안전 문구로 오늘부터 7일치 시각을 무작위로 만듭니다. 이미 예약이 있는 날은 기존 예약을 덮지 않고 추가됩니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(TimeUtils.dayLabel(date), fontWeight = FontWeight.SemiBold)
-                        Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (sched == null) {
-                        StatusPill("미설정", PillGrayBg, PillGrayFg)
-                    } else {
-                        Text(sched.time, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
+                    OutlinedButton(onClick = { openTimePicker(context, rangeStart) { rangeStart = it } }) { Text("시작 $rangeStart") }
+                    Text("  ~  ", fontWeight = FontWeight.Bold)
+                    OutlinedButton(onClick = { openTimePicker(context, rangeEnd) { rangeEnd = it } }) { Text("종료 $rangeEnd") }
                 }
-                if (sched != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "안전 문구 ${sched.safetyMessages.size}개 · ${sched.messageSummary}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        when {
-                            sched.isSent -> StatusPill("발송 완료" + (sched.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                            sched.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
-                            sched.mode == "random" -> StatusPill("랜덤 예정", PillBlueBg, PillBlueFg)
-                            else -> StatusPill("예정", PillBlueBg, PillBlueFg)
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    enabled = !generating,
+                    onClick = {
+                        val s = TimeUtils.parseMinutes(rangeStart)
+                        val e = TimeUtils.parseMinutes(rangeEnd)
+                        if (s == null || e == null || s > e) {
+                            message = "시간 범위를 확인하세요. 시작이 종료보다 늦을 수 없습니다."
+                            return@Button
                         }
-                        Spacer(Modifier.weight(1f))
-                        if (!sched.isSent) {
-                            OutlinedButton(onClick = { editingDate = date }) { Text("시각·문구 변경") }
+                        if (e - s < 1) {
+                            message = "랜덤으로 만들려면 범위를 2분 이상으로 넓혀 주세요."
+                            return@Button
                         }
-                    }
-                } else {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(onClick = { editingDate = date }, modifier = Modifier.fillMaxWidth()) { Text("시각·안전 문구 설정") }
-                }
+                        generating = true
+                        message = null
+                        info = null
+                        scope.launch {
+                            repo.generateRandomSchedules(branchId, rangeStart, rangeEnd, TimeUtils.today(), 7, messages)
+                                .onSuccess { created ->
+                                    info = "7일치 시각을 만들었습니다: " + created.joinToString(", ") { "${it.date.substring(5)} ${it.time}" }
+                                    reloadKey++
+                                }
+                                .onFailure { message = it.message ?: "생성 실패" }
+                            generating = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (generating) "생성 중…" else "7일치 랜덤 시각 생성") }
+            }
+        }
+
+        // ---- 하단: 요청 리스트 ----
+        Spacer(Modifier.height(14.dp))
+        Text("요청 리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소]로 삭제할 수 있습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (loading) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (!loading && schedules.isEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            EmptyHint("등록된 예약이 없습니다. 위에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요.")
+        }
+        if (upcoming.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text("예정 (${upcoming.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            upcoming.forEach { item ->
+                Spacer(Modifier.height(8.dp))
+                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+            }
+        }
+        if (history.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("최근 내역 (${history.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            history.forEach { item ->
+                Spacer(Modifier.height(8.dp))
+                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
             }
         }
         Spacer(Modifier.height(24.dp))
     }
 
-    editingDate?.let { date ->
-        ScheduleEditDialog(
-            repo = repo,
-            branchId = branchId,
-            date = date,
-            existing = rows.firstOrNull { it.first == date }?.second,
-            onDismiss = { editingDate = null },
-            onSaved = {
-                editingDate = null
-                message = null
-                info = "$date 알림 설정을 저장했습니다."
-                reloadKey++
+    // ---- 달력 선택 다이얼로그 (오늘 이전 날짜는 선택 불가) ----
+    if (showDatePicker) {
+        val todayUtc = dateToUtcMillis(today)
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = dateToUtcMillis(selectedDate),
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis >= todayUtc
+                override fun isSelectableYear(year: Int): Boolean = year >= LocalDate.now().year
             },
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { ms ->
+                        val picked = utcMillisToDate(ms)
+                        selectedDate = if (picked < today) today else picked
+                    }
+                    showDatePicker = false
+                }) { Text("선택", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("취소") } },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
+    // ---- 발송 전 예약 취소 확인 ----
+    cancelTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { cancelTarget = null },
+            title = { Text("예약 취소") },
+            text = {
+                Text(
+                    "${TimeUtils.dayLabel(target.date)} ${target.time} (${if (repo.isDaytime(target.time)) "주간" else "야간"}) 예약을 취소할까요?\n" +
+                        "취소하면 그 시각에 알림이 발송되지 않습니다."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        val item = target
+                        cancelTarget = null
+                        scope.launch {
+                            repo.deleteSchedule(item)
+                                .onSuccess {
+                                    message = null
+                                    info = "${TimeUtils.dayLabel(item.date)} ${item.time} 예약을 취소했습니다."
+                                    reloadKey++
+                                }
+                                .onFailure { message = it.message ?: "취소 실패" }
+                        }
+                    },
+                ) { Text("예약 취소", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { cancelTarget = null }) { Text("닫기") } },
+        )
+    }
+}
+
+/** 요청 리스트 카드 하나 — 날짜 · 주간/야간 배지 · 발송 시각 · 문구 요약 · 상태(예정/발송 완료/놓침) · 예약 취소 */
+@Composable
+private fun ScheduleRequestCard(
+    repo: SafetyRepository,
+    schedule: DailySchedule,
+    onCancel: (DailySchedule) -> Unit,
+) {
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(TimeUtils.dayLabel(schedule.date), fontWeight = FontWeight.SemiBold)
+                Text(schedule.date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DayNightPill(repo.isDaytime(schedule.time))
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(schedule.time, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            when {
+                schedule.isSent -> StatusPill("발송 완료" + (schedule.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                schedule.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                else -> StatusPill("예정", PillBlueBg, PillBlueFg)
+            }
+            Spacer(Modifier.weight(1f))
+            if (schedule.status == "scheduled") {
+                OutlinedButton(onClick = { onCancel(schedule) }) { Text("취소") }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "안전 문구 ${schedule.safetyMessages.size}개 · ${schedule.messageSummary}",
+            style = MaterialTheme.typography.bodySmall,
         )
     }
 }
@@ -1051,127 +1311,6 @@ fun SafetyMessageEditor(
             }
         }
     }
-}
-
-@Composable
-private fun ScheduleEditDialog(
-    repo: SafetyRepository,
-    branchId: String,
-    date: String,
-    existing: DailySchedule?,
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var time by remember { mutableStateOf(existing?.time ?: "") }
-    var messages by remember { mutableStateOf(existing?.safetyMessages ?: DEFAULT_SAFETY_MESSAGES) }
-    var prevTime by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var repeatIntervalText by remember { mutableStateOf((existing?.repeatIntervalMinutes ?: 5).toString()) }
-    var maxRepeatText by remember { mutableStateOf((existing?.maxRepeatCount ?: 6).toString()) }
-
-    // 전날 같은 시각 경고용
-    LaunchedEffect(time) {
-        prevTime = if (time.isNotEmpty()) {
-            runCatching { repo.getSchedule(branchId, TimeUtils.minusDay(date))?.time }.getOrNull()
-        } else null
-    }
-    val duplicate = time.isNotEmpty() && prevTime != null && time == prevTime
-    val passed = date == TimeUtils.today() && time.isNotEmpty() && (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()
-    val validMessages = messages.map { it.trim() }.filter { it.isNotEmpty() }
-    val messagesBlank = validMessages.isEmpty()
-    val canSave = time.isNotEmpty() && !duplicate && !passed && !messagesBlank && !saving
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("알림 설정 · " + TimeUtils.dayLabel(date)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedButton(
-                    onClick = { openTimePicker(context, time.ifEmpty { "04:00" }) { time = it } },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (time.isEmpty()) "알림 시각 선택" else "알림 시각: $time") }
-                if (duplicate) {
-                    Text(
-                        "전날과 같은 시각($prevTime)입니다. 다른 시각을 선택하세요.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (passed) {
-                    Text(
-                        "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                SafetyMessageEditor(
-                    repo = repo,
-                    messages = messages,
-                    onChange = { messages = it },
-                    label = "그날 보낼 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
-                )
-                if (messagesBlank) {
-                    Text("안전 문구를 최소 1개 입력하세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("미제출 차량 재알림 (제출 완료 차량은 자동 제외)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = repeatIntervalText,
-                        onValueChange = { repeatIntervalText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("간격(분)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedTextField(
-                        value = maxRepeatText,
-                        onValueChange = { maxRepeatText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("최대 횟수(회)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Text(
-                    "GitHub 무료 Cron 은 최소 5분 간격이라 간격은 5분 이상만 가능합니다. 기본 5분 · 6회(30분).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                MessageBanner(error)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = canSave,
-                onClick = {
-                    saving = true
-                    error = null
-                    scope.launch {
-                        repo.saveSchedule(
-                            branchId = branchId,
-                            date = date,
-                            time = time,
-                            mode = "manual",
-                            safetyMessages = messages,
-                            repeatIntervalMinutes = repeatIntervalText.toIntOrNull() ?: 5,
-                            maxRepeatCount = maxRepeatText.toIntOrNull() ?: 6,
-                        )
-                            .onSuccess { onSaved() }
-                            .onFailure { error = it.message ?: "저장 실패" }
-                        saving = false
-                    }
-                },
-            ) { Text("저장") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
 }
 
 // =====================================================================

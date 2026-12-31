@@ -49,7 +49,8 @@ export async function renderVehicle(root, { session, onLogout }) {
       const [v, tAll, sc, sub, hist, news] = await Promise.all([
         core.getVehicle(vehicleId).catch(() => null),
         core.listTemplates().catch(() => []),
-        core.getSchedule(branchId, todayStr).catch(() => null),
+        // v1.0.8: 같은 날 주간·야간 여러 예약이 있을 수 있어 그날 목록에서 대표 예약을 고른다(발송분 우선, 없으면 가장 가까운 예정)
+        core.getActiveScheduleOnDate(branchId, todayStr).catch(() => null),
         core.getSubmission(branchId, todayStr, vehicleId).catch(() => null),
         core.listVehicleSubmissions(branchId, vehicleId, 14).catch(() => []),
         core.getSafetyNews().catch(() => null),

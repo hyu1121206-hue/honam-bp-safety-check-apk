@@ -875,6 +875,79 @@ export async function getSchedule(branchId, date) {
   return snap.exists() ? parseSchedule(snap.id, snap.data()) : null;
 }
 
+/* ---------------- v1.0.8: 스케줄 시작(요청 리스트) ---------------- */
+// 같은 날 추가 예약(주간·야간 등) 문서 ID = {branchId}_{date}_{HH:mm} — 첫 예약은 기존 {branchId}_{date} 그대로
+const scheduleSlotId = (branchId, date, time) => `${branchId}_${date}_${time}`;
+/** 주간(06:00~17:59) / 야간(18:00~05:59) — 배지 표시용 */
+export function isDaytime(time) { const m = parseMinutes(time); return m != null && m >= 360 && m < 1080; }
+/** 하루에 예약이 여러 건일 때 지금 보여 줄 예약 하나 — 발송분 우선, 없으면 가장 가까운 예정, 없으면 첫 예약 */
+export function pickScheduleOnDate(list) {
+  if (!list || !list.length) return null;
+  const sent = list.filter((s) => s.status === "sent").sort((a, b) => (b.sentAt || 0) - (a.sentAt || 0))[0];
+  if (sent) return sent;
+  const now = nowMinutes();
+  const upcoming = list.filter((s) => s.status === "scheduled" && (parseMinutes(s.time) ?? 0) >= now).sort((a, b) => a.time.localeCompare(b.time))[0];
+  return upcoming || [...list].sort((a, b) => a.time.localeCompare(b.time))[0];
+}
+export async function listSchedules(branchId) {
+  const snap = await getDocs(query(collection(db, "daily_schedules"), where("branchId", "==", branchId)));
+  return snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean);
+}
+export async function listSchedulesOnDate(branchId, date) {
+  const snap = await getDocs(query(collection(db, "daily_schedules"), where("branchId", "==", branchId), where("date", "==", date)));
+  return snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean).sort((a, b) => a.time.localeCompare(b.time));
+}
+export async function getActiveScheduleOnDate(branchId, date) {
+  return pickScheduleOnDate(await listSchedulesOnDate(branchId, date));
+}
+/** 스케줄 시작 — 선택한 날짜·시각·안전 문구로 status="scheduled" 예약 등록 (기존 dispatch_pushes.py 와 100% 호환) */
+export async function requestSchedule(branchId, date, time, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
+  try {
+    if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    if (!isValidTime(time)) throw new Error("시각 형식이 올바르지 않습니다. (예: 04:30)");
+    const t0 = today();
+    if (date < t0) throw new Error("과거 날짜는 선택할 수 없습니다.");
+    if (date === t0 && (parseMinutes(time) ?? 0) <= nowMinutes()) throw new Error("오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요.");
+    if (repeatIntervalMinutes < 5) throw new Error("재알림 간격은 최소 5분입니다.");
+    if (maxRepeatCount < 0 || maxRepeatCount > 12) throw new Error("최대 재알림 횟수는 0~12회 사이로 정하세요.");
+    const messages = normalizeSafetyMessages(safetyMessages);
+    if (!messages.length) throw new Error("안전 문구를 최소 1개 입력하세요.");
+    const legacyId = scheduleId(branchId, date);
+    const legacy = await getSchedule(branchId, date).catch(() => null);
+    let targetId;
+    if (!legacy) targetId = legacyId;
+    else if (legacy.time === time) {
+      if (legacy.status === "sent") throw new Error(`같은 날짜·시각(${date} ${time})에 이미 발송된 예약이 있습니다. 다른 시각을 선택하세요.`);
+      targetId = legacyId;
+    } else {
+      const slotId = scheduleSlotId(branchId, date, time);
+      const slotSnap = await getDoc(doc(db, "daily_schedules", slotId)).catch(() => null);
+      if (slotSnap && slotSnap.exists()) {
+        const slot = parseSchedule(slotSnap.id, slotSnap.data());
+        throw new Error(slot && slot.status === "sent"
+          ? `같은 날짜·시각(${date} ${time})에 이미 발송된 예약이 있습니다. 다른 시각을 선택하세요.`
+          : `이미 같은 날짜·시각(${date} ${time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.`);
+      }
+      targetId = slotId;
+    }
+    await setDoc(doc(db, "daily_schedules", targetId), {
+      branchId, date, time, mode: "manual", rangeStart: null, rangeEnd: null, safetyMessages: messages,
+      repeatIntervalMinutes, maxRepeatCount, repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    return { ok: true, id: targetId };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+/** 발송 전 예약 취소(삭제). 발송 완료(status == "sent") 예약은 규칙·앱 모두에서 취소 불가 */
+export async function deleteSchedule(schedule) {
+  try {
+    if (!schedule || !schedule.id) throw new Error("예약 정보가 없습니다.");
+    if (schedule.status === "sent") throw new Error("이미 발송 완료된 예약은 취소할 수 없습니다.");
+    await deleteDoc(doc(db, "daily_schedules", schedule.id));
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
 export async function saveSchedule(branchId, date, time, mode, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
   try {
     if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
@@ -942,11 +1015,14 @@ export async function generateRandomSchedules(branchId, startTime, endTime, from
       const lo = date === t0 ? Math.max(s, nowMin + 5) : s;
       if (lo > e) { prevTime = existing ? existing.time : prevTime; continue; }
       const rnd = () => Math.floor(Math.random() * (e - lo + 1)) + lo;
+      const taken = new Set([prevTime, existing ? existing.time : null].filter(Boolean));
       let candidate = rnd(), tries = 0;
-      while (formatMinutes(candidate) === prevTime && tries < 40) { candidate = rnd(); tries++; }
-      if (formatMinutes(candidate) === prevTime) candidate = candidate >= e ? lo : candidate + 1;
+      while (taken.has(formatMinutes(candidate)) && tries < 40) { candidate = rnd(); tries++; }
+      if (taken.has(formatMinutes(candidate))) candidate = candidate >= e ? lo : candidate + 1;
       const t = formatMinutes(candidate); prevTime = t;
-      batch.set(doc(db, "daily_schedules", scheduleId(branchId, date)), {
+      // v1.0.8: 그날 예약이 이미 있으면 기존 문서를 덮지 않고 추가 슬롯 ID({branchId}_{date}_{HH:mm})에 저장
+      const docId = !existing ? scheduleId(branchId, date) : scheduleSlotId(branchId, date, t);
+      batch.set(doc(db, "daily_schedules", docId), {
         branchId, date, time: t, mode: "random", rangeStart: startTime, rangeEnd: endTime, safetyMessages: messages,
         repeatIntervalMinutes: Math.max(5, repeatIntervalMinutes), maxRepeatCount: Math.min(12, Math.max(0, maxRepeatCount)),
         repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),

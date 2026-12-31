@@ -1053,6 +1053,133 @@ class SafetyRepository(private val appContext: Context? = null) {
     suspend fun getSchedule(branchId: String, date: String): DailySchedule? =
         DailySchedule.fromDoc(col("daily_schedules").document(scheduleId(branchId, date)).get().await())
 
+    // ======================= v1.0.8: 스케줄 시작(요청 리스트) =======================
+
+    /** 같은 날 추가 예약(주간·야간 등) 문서 ID = {branchId}_{date}_{HH:mm} — 첫 예약은 기존 {branchId}_{date} 그대로 */
+    private fun scheduleSlotId(branchId: String, date: String, time: String) = "${branchId}_${date}_$time"
+
+    /** 한 지사의 모든 예약(오늘 이후 예약 + 지난 내역). 정렬은 화면에서 한다. */
+    suspend fun listSchedules(branchId: String): List<DailySchedule> =
+        col("daily_schedules").whereEqualTo("branchId", branchId).get().await()
+            .documents.mapNotNull { DailySchedule.fromDoc(it) }
+
+    /** 특정 날짜의 모든 예약(그날 주간·야간 여러 건 포함), 시각 오름차순 */
+    suspend fun listSchedulesOnDate(branchId: String, date: String): List<DailySchedule> =
+        col("daily_schedules").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
+            .documents.mapNotNull { DailySchedule.fromDoc(it) }
+            .sortedBy { it.time }
+
+    /**
+     * v1.0.8: 스케줄 시작 — 선택한 날짜·시각·안전 문구로 예약(status = "scheduled")을 등록한다.
+     * - 그날 첫 예약이면 기존 문서 ID `{branchId}_{date}` (기존 dispatch_pushes.py·앱과 100% 호환)
+     * - 같은 날 다른 시각(주간·야간 등) 추가 예약이면 `{branchId}_{date}_{HH:mm}`
+     * - 같은 날짜·같은 시각 예약이 이미 있으면 오류( 아래 요청 리스트에서 취소 후 다시 등록 )
+     * - 과거 날짜는 등록할 수 없다.
+     */
+    suspend fun requestSchedule(
+        branchId: String,
+        date: String,
+        time: String,
+        safetyMessages: List<String>,
+        repeatIntervalMinutes: Int = 5,
+        maxRepeatCount: Int = 6,
+    ): Result<DailySchedule> = runCatching {
+        if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
+        if (!TimeUtils.isValidTime(time)) error("시각 형식이 올바르지 않습니다. (예: 04:30)")
+        val today = TimeUtils.today()
+        if (date < today) error("과거 날짜는 선택할 수 없습니다.")
+        if (date == today && (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()) {
+            error("오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요.")
+        }
+        if (repeatIntervalMinutes < 5) error("재알림 간격은 최소 5분입니다. (GitHub Actions 무료 Cron 최소 주기)")
+        if (maxRepeatCount < 0 || maxRepeatCount > 12) error("최대 재알림 횟수는 0~12회 사이로 정하세요.")
+        val messages = normalizeSafetyMessages(safetyMessages)
+        if (messages.isEmpty()) error("안전 문구를 최소 1개 입력하세요.")
+
+        val legacyId = scheduleId(branchId, date)
+        val legacy = runCatching { DailySchedule.fromDoc(col("daily_schedules").document(legacyId).get().await()) }.getOrNull()
+        val targetId: String
+        if (legacy == null) {
+            targetId = legacyId
+        } else if (legacy.time == time) {
+            if (legacy.status == "sent") error("같은 날짜·시각(${date} ${time})에 이미 발송된 예약이 있습니다. 다른 시각을 선택하세요.")
+            targetId = legacyId // 같은 시각의 예약이 아직 발송 전 → 문구를 새로 저장
+        } else {
+            val slotId = scheduleSlotId(branchId, date, time)
+            val slot = runCatching { DailySchedule.fromDoc(col("daily_schedules").document(slotId).get().await()) }.getOrNull()
+            if (slot != null) {
+                error(
+                    if (slot.status == "sent") "같은 날짜·시각(${date} ${time})에 이미 발송된 예약이 있습니다. 다른 시각을 선택하세요."
+                    else "이미 같은 날짜·시각(${date} ${time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요."
+                )
+            }
+            targetId = slotId
+        }
+
+        col("daily_schedules").document(targetId).set(
+            hashMapOf(
+                "branchId" to branchId,
+                "date" to date,
+                "time" to time,
+                "mode" to "manual",
+                "rangeStart" to null,
+                "rangeEnd" to null,
+                "safetyMessages" to messages,
+                "repeatIntervalMinutes" to repeatIntervalMinutes,
+                "maxRepeatCount" to maxRepeatCount,
+                "repeatCount" to 0,
+                "status" to "scheduled",
+                "sentAt" to null,
+                "sentCount" to null,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        DailySchedule(
+            id = targetId,
+            branchId = branchId,
+            date = date,
+            time = time,
+            mode = "manual",
+            safetyMessages = messages,
+            status = "scheduled",
+            sentAt = null,
+            repeatIntervalMinutes = repeatIntervalMinutes,
+            maxRepeatCount = maxRepeatCount,
+            repeatCount = 0,
+        )
+    }
+
+    /** v1.0.8: 발송 전 예약 취소(삭제). 발송 완료(status == "sent") 예약은 규칙·앱 모두에서 취소할 수 없다. */
+    suspend fun deleteSchedule(schedule: DailySchedule): Result<Unit> = runCatching {
+        if (schedule.status == "sent") error("이미 발송 완료된 예약은 취소할 수 없습니다.")
+        col("daily_schedules").document(schedule.id).delete().await()
+    }
+
+    /** 주간(06:00~17:59) / 야간(18:00~05:59) 구분 — 표시용 배지 */
+    fun isDaytime(time: String): Boolean {
+        val m = TimeUtils.parseMinutes(time) ?: 0
+        return m in 360..1079
+    }
+
+    /**
+     * 하루에 예약이 여러 건(주간·야간 등)일 때 지금 보여 줄 예약 하나.
+     * 발송된 예약이 있으면 가장 최근 발송분, 없으면 지금 이후 가장 가까운 예정, 그것도 없으면 첫 예약.
+     */
+    fun pickScheduleOnDate(list: List<DailySchedule>): DailySchedule? {
+        if (list.isEmpty()) return null
+        val sent = list.filter { it.status == "sent" }.maxByOrNull { it.sentAt ?: 0L }
+        if (sent != null) return sent
+        val now = TimeUtils.nowMinutes()
+        val upcoming = list.filter { it.status == "scheduled" && (TimeUtils.parseMinutes(it.time) ?: 0) >= now }
+            .minByOrNull { TimeUtils.parseMinutes(it.time) ?: 0 }
+        return upcoming ?: list.minByOrNull { it.time }
+    }
+
+    /** 그날 예약 중 지금 기준 대표 예약 하나(차량 화면 등) */
+    suspend fun getActiveScheduleOnDate(branchId: String, date: String): DailySchedule? =
+        pickScheduleOnDate(listSchedulesOnDate(branchId, date))
+
     /** 날짜별 시각·안전 문구 직접 저장 (mode = "manual") */
     suspend fun saveSchedule(
         branchId: String,
@@ -1186,7 +1313,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         val today = TimeUtils.today()
         val nowMin = TimeUtils.nowMinutes()
 
-        var prevTime: String? = getSchedule(branchId, TimeUtils.minusDay(fromDate))?.time
+        var prevTime: String? = runCatching { getSchedule(branchId, TimeUtils.minusDay(fromDate)) }.getOrNull()?.time
         val created = mutableListOf<DailySchedule>()
         val batch = db.batch()
         var writes = 0
@@ -1205,18 +1332,21 @@ class SafetyRepository(private val appContext: Context? = null) {
             }
             var candidate = Random.nextInt(lo, e + 1)
             var tries = 0
-            while (TimeUtils.formatMinutes(candidate) == prevTime && tries < 40) {
+            val takenTimes = listOfNotNull(prevTime, existing?.time).toSet()
+            while (TimeUtils.formatMinutes(candidate) in takenTimes && tries < 40) {
                 candidate = Random.nextInt(lo, e + 1)
                 tries++
             }
-            if (TimeUtils.formatMinutes(candidate) == prevTime) {
+            if (TimeUtils.formatMinutes(candidate) in takenTimes) {
                 candidate = if (candidate >= e) lo else candidate + 1
             }
             val t = TimeUtils.formatMinutes(candidate)
             prevTime = t
 
+            // v1.0.8: 그날 예약이 이미 있으면 기존 문서를 덮지 않고 추가 슬롯 ID({branchId}_{date}_{HH:mm})에 저장
+            val docId = if (existing == null) scheduleId(branchId, date) else scheduleSlotId(branchId, date, t)
             batch.set(
-                col("daily_schedules").document(scheduleId(branchId, date)),
+                col("daily_schedules").document(docId),
                 hashMapOf(
                     "branchId" to branchId,
                     "date" to date,
@@ -1237,7 +1367,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             )
             writes++
             created += DailySchedule(
-                id = scheduleId(branchId, date),
+                id = docId,
                 branchId = branchId,
                 date = date,
                 time = t,

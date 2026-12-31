@@ -290,130 +290,170 @@ export async function renderManager(root, { session, onLogout }) {
     }
   }
 
-  /* ================= 탭 2: 알림 시간표 ================= */
-  function openScheduleDialog(date, existing, onSaved) {
-    let time = existing ? existing.time : "";
-    let msgs = existing ? [...existing.safetyMessages] : [...DEFAULT_SAFETY_MESSAGES];
-    let interval = String(existing ? existing.repeatIntervalMinutes : 5);
-    let maxRepeat = String(existing ? existing.maxRepeatCount : 6);
-    let saving = false;
-    const errEl = el("div", { class: "banner banner-error", hidden: true });
-    const timeInput = el("input", { type: "time", class: "input", value: time });
-    timeInput.addEventListener("change", () => { time = timeInput.value; });
-    const intervalInput = el("input", { type: "number", class: "input", min: "5", max: "60", value: interval });
-    intervalInput.addEventListener("input", () => { interval = intervalInput.value; });
-    const maxInput = el("input", { type: "number", class: "input", min: "0", max: "12", value: maxRepeat });
-    maxInput.addEventListener("input", () => { maxRepeat = maxInput.value; });
-
-    const smeHost = el("div", {});
-    const renderSme = () => {
-      clear(smeHost);
-      smeHost.appendChild(buildSafetyMessageEditor({
-        messages: msgs, label: `그날 보낼 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)`,
-        onChange: (next, quiet) => { msgs = next; if (!quiet) renderSme(); },
-      }));
-    };
-    renderSme();
-
-    const body = el("div", {}, [
-      field("알림 시각 (24시간)", timeInput),
-      el("div", { class: "mt6" }, [smeHost]),
-      el("div", { class: "field-label mt10", text: "미제출 차량 재알림 (제출 완료 차량은 자동 제외)" }),
-      el("div", { class: "row" }, [
-        el("div", { class: "grow" }, [field("간격(분)", intervalInput)]),
-        el("div", { class: "grow" }, [field("최대 횟수(회)", maxInput)]),
-      ]),
-      el("div", { class: "small muted", text: "GitHub 무료 Cron 은 최소 5분 간격이라 간격은 5분 이상만 가능합니다. 기본 5분 · 6회(30분)." }),
-      el("div", { class: "mt6" }, [errEl]),
-    ]);
-    showModal({
-      title: "알림 설정 · " + dayLabel(date),
-      body,
-      actions: [
-        { label: "취소", kind: "outline" },
-        { label: "저장", kind: "primary", onClick: async () => {
-          if (saving) return true;
-          const valid = msgs.map((s) => s.trim()).filter(Boolean);
-          const showErr = (t) => { errEl.textContent = t; errEl.hidden = false; };
-          if (!isValidTime(time)) return showErr("알림 시각을 선택하세요. (예: 04:30)"), true;
-          if (!valid.length) return showErr("안전 문구를 최소 1개 입력하세요."), true;
-          const prev = await core.getSchedule(branchId, minusDay(date)).catch(() => null);
-          if (prev && prev.time === time) return showErr(`전날과 같은 시각(${prev.time})입니다. 다른 시각을 선택하세요.`), true;
-          if (date === today() && (parseMinutes(time) || 0) <= nowMinutes()) return showErr("오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요."), true;
-          const iv = Math.floor(Number(interval) || 5), mr = Math.floor(Number(maxRepeat) || 0);
-          if (iv < 5) return showErr("재알림 간격은 최소 5분입니다."), true;
-          if (mr < 0 || mr > 12) return showErr("최대 재알림 횟수는 0~12회 사이로 정하세요."), true;
-          saving = true;
-          const r = await core.saveSchedule(branchId, date, time, "manual", valid, iv, mr);
-          saving = false;
-          if (!r.ok) return showErr(r.message || "저장 실패"), true;
-          toast(date + " 알림 설정을 저장했습니다.", "ok");
-          onSaved();
-        } },
-      ],
-    });
-  }
-
+  /* ================= 탭 2: 알림 시간표 (v1.0.8 — 스케줄 시작 + 요청 리스트) ================= */
   async function renderScheduleTab(host, token) {
-    const t0 = today();
-    const state = { rows: [], loading: true, message: null, info: null, rangeStart: "04:00", rangeEnd: "06:00", msgs: [...DEFAULT_SAFETY_MESSAGES], generating: false };
+    const state = {
+      schedules: [], loading: true, message: null, info: null,
+      selectedDate: today(), time: "", msgs: [...DEFAULT_SAFETY_MESSAGES], saving: false,
+      showRandom: false, rangeStart: "04:00", rangeEnd: "06:00", generating: false,
+    };
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
-    state.rows = await Promise.all([...Array(7)].map(async (_, i) => { const d = plusDays(t0, i); return [d, await core.getSchedule(branchId, d).catch(() => null)]; }));
+    try { state.schedules = await core.listSchedules(branchId); } catch (e) { state.message = routeError(e); }
     if (token !== tabToken) return;
     state.loading = false;
 
     const rootEl = el("div", {});
     host.appendChild(rootEl);
+
+    const dayNightPill = (t) => (core.isDaytime(t) ? Pill.amber("☀ 주간") : Pill.blue("🌙 야간"));
+
+    const reload = async () => {
+      try { state.schedules = await core.listSchedules(branchId); } catch (e) { state.message = routeError(e); }
+    };
+
+    const scheduleCard = (s) => {
+      const c = card(el("div", { class: "row row-between" }, [
+        el("div", {}, [el("strong", { text: dayLabel(s.date) }), el("div", { class: "small muted", text: s.date })]),
+        dayNightPill(s.time),
+      ]));
+      const pillEl = s.isSent ? Pill.green("발송 완료" + (s.sentAt ? " " + formatClock(s.sentAt) : "")) : s.isMissed ? Pill.red("놓침") : Pill.blue("예정");
+      c.appendChild(el("div", { class: "row row-between mt6" }, [
+        el("strong", { style: { fontSize: "22px", color: "var(--royal)" }, text: s.time }),
+        el("div", { class: "row row-wrap" }, [
+          pillEl,
+          s.status === "scheduled" ? button("취소", async () => {
+            const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.`, { okLabel: "예약 취소", danger: true });
+            if (!ok) return;
+            const r = await core.deleteSchedule(s);
+            if (!r.ok) { state.message = r.message || "취소 실패"; state.info = null; render(); return; }
+            state.message = null;
+            state.info = `${dayLabel(s.date)} ${s.time} 예약을 취소했습니다.`;
+            await reload();
+            render();
+          }, "outline", { class: "btn btn-outline btn-sm" }) : null,
+        ]),
+      ]));
+      c.appendChild(el("div", { class: "small mt6", text: `안전 문구 ${s.safetyMessages.length}개 · ${s.messageSummary}` }));
+      return c;
+    };
+
     const render = () => {
+      if (token !== tabToken) return;
       clear(rootEl);
-      rootEl.appendChild(el("div", { class: "title", text: "매일 다른 알림 시각 · 안전 문구" }));
-      rootEl.appendChild(el("div", { class: "small muted mb6", text: `날짜별로 시각과 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 직접 정하거나, 시간 범위를 정해 7일치를 무작위로 만들 수 있습니다. 전날과 같은 시각은 저장되지 않습니다.` }));
+      const tNow = today();
+      if (state.selectedDate < tNow) state.selectedDate = tNow;
+      rootEl.appendChild(el("div", { class: "title", text: "알림 시간표 · 스케줄 시작" }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: `날짜와 시각(주간·야간 모두 가능), 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 정하고 [스케줄 시작]을 누르면 그 날짜·시각에 안전점검 알림이 발송됩니다.` }));
       if (state.message) rootEl.appendChild(banner(state.message, "error"));
       if (state.info) rootEl.appendChild(banner(state.info, "ok"));
 
-      // 범위 내 랜덤 자동 생성
-      const startIn = el("input", { type: "time", class: "input", value: state.rangeStart });
-      startIn.addEventListener("change", () => { state.rangeStart = startIn.value; });
-      const endIn = el("input", { type: "time", class: "input", value: state.rangeEnd });
-      endIn.addEventListener("change", () => { state.rangeEnd = endIn.value; });
-      const smeHost = el("div", {});
-      smeHost.appendChild(buildSafetyMessageEditor({
-        messages: state.msgs, label: `이 알림들에 넣을 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)`,
-        onChange: (next, quiet) => { state.msgs = next; if (!quiet) { state.rangeStart = startIn.value; state.rangeEnd = endIn.value; render(); } },
-      }));
-      const rcard = card(el("div", { class: "title", text: "범위 내 랜덤 자동 생성 (오늘부터 7일)" }));
-      rcard.appendChild(el("div", { class: "row mt6" }, [el("div", { class: "grow" }, [field("시작 시각", startIn)]), el("div", { class: "grow" }, [field("종료 시각", endIn)])]));
-      rcard.appendChild(el("div", { class: "mt6" }, [smeHost]));
-      rcard.appendChild(el("div", { class: "mt6" }, [button(state.generating ? "생성 중…" : "7일치 랜덤 시각 생성", async () => {
-        state.rangeStart = startIn.value; state.rangeEnd = endIn.value;
-        const s = parseMinutes(state.rangeStart), e = parseMinutes(state.rangeEnd);
-        if (s == null || e == null || s > e) { state.message = "시간 범위를 확인하세요. 시작이 종료보다 늦을 수 없습니다."; render(); return; }
-        if (e - s < 1) { state.message = "랜덤으로 만들려면 범위를 2분 이상으로 넓혀 주세요."; render(); return; }
-        state.generating = true; state.message = null; state.info = null; render();
-        const r = await core.generateRandomSchedules(branchId, state.rangeStart, state.rangeEnd, t0, 7, state.msgs, 5, 6);
-        state.generating = false;
-        if (r.ok) {
-          state.info = "7일치 시각을 만들었습니다: " + r.created.map((c) => `${c.date.slice(5)} ${c.time}`).join(", ");
-          state.rows = await Promise.all([...Array(7)].map(async (_, i) => { const d = plusDays(t0, i); return [d, await core.getSchedule(branchId, d).catch(() => null)]; }));
-        } else state.message = r.message || "생성 실패";
+      // ---- 1) 날짜 선택 (오늘부터 · 과거 날짜 불가) ----
+      const form = card();
+      form.appendChild(el("div", { class: "field-label", text: "1. 날짜 선택" }));
+      form.appendChild(el("div", { class: "row mt6" }, [
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "◀ 이전 날", disabled: state.selectedDate <= tNow, on: { click: () => { if (state.selectedDate > tNow) { state.selectedDate = minusDay(state.selectedDate); render(); } } } }),
+        el("div", { class: "grow", style: { textAlign: "center" } }, [
+          el("strong", { text: dayLabel(state.selectedDate) }),
+          el("div", { class: "small muted", text: state.selectedDate }),
+        ]),
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "다음 날 ▶", on: { click: () => { state.selectedDate = plusDays(state.selectedDate, 1); render(); } } }),
+      ]));
+      const dateIn = el("input", { type: "date", class: "input", value: state.selectedDate, min: tNow });
+      dateIn.addEventListener("change", () => {
+        const v = dateIn.value;
+        if (!v) return;
+        state.selectedDate = v < tNow ? tNow : v;
         render();
-      }, "primary", { class: "btn btn-primary btn-block" })]));
-      rootEl.appendChild(rcard);
+      });
+      form.appendChild(el("div", { class: "mt6" }, [field("달력에서 날짜 선택", dateIn)]));
+      form.appendChild(el("div", { class: "small muted", text: `오늘(${tNow})부터 선택할 수 있습니다. 과거 날짜는 선택할 수 없습니다.` }));
 
-      rootEl.appendChild(el("div", { class: "section-title", text: "앞으로 7일 시간표" }));
-      for (const [date, sched] of state.rows) {
-        const c = card(el("div", { class: "row row-between" }, [
-          el("div", {}, [el("strong", { text: dayLabel(date) }), el("div", { class: "small muted", text: date })]),
-          sched ? el("strong", { style: { fontSize: "22px", color: "var(--royal)" }, text: sched.time }) : Pill.gray("미설정"),
-        ]));
-        if (sched) {
-          c.appendChild(el("div", { class: "small mt6", text: `안전 문구 ${sched.safetyMessages.length}개 · ${sched.messageSummary}` }));
-          const pillEl = sched.isSent ? Pill.green("발송 완료" + (sched.sentAt ? " " + formatClock(sched.sentAt) : "")) : sched.isMissed ? Pill.red("놓침") : sched.mode === "random" ? Pill.blue("랜덤 예정") : Pill.blue("예정");
-          c.appendChild(el("div", { class: "row row-between mt6" }, [pillEl, !sched.isSent ? button("시각·문구 변경", () => openScheduleDialog(date, sched, async () => { state.message = null; state.info = date + " 알림 설정을 저장했습니다."; state.rows = await Promise.all([...Array(7)].map(async (_, i) => { const d = plusDays(t0, i); return [d, await core.getSchedule(branchId, d).catch(() => null)]; })); render(); }), "outline", { class: "btn btn-outline btn-sm" }) : null]));
-        } else {
-          c.appendChild(el("div", { class: "mt6" }, [button("시각·안전 문구 설정", () => openScheduleDialog(date, null, async () => { state.message = null; state.info = date + " 알림 설정을 저장했습니다."; state.rows = await Promise.all([...Array(7)].map(async (_, i) => { const d = plusDays(t0, i); return [d, await core.getSchedule(branchId, d).catch(() => null)]; })); render(); }), "outline", { class: "btn btn-outline btn-block" })]));
-        }
-        rootEl.appendChild(c);
+      // ---- 2) 발송 시각 (주간·야간 제한 없음 + 자동 배지) ----
+      form.appendChild(el("div", { class: "field-label mt10", text: "2. 발송 시각 (주간·야간 모두 가능)" }));
+      const timeIn = el("input", { type: "time", class: "input", value: state.time });
+      timeIn.addEventListener("change", () => { state.time = timeIn.value; render(); });
+      form.appendChild(el("div", { class: "row mt6" }, [
+        el("div", { class: "grow" }, [field("발송 시각 선택", timeIn)]),
+        state.time ? el("div", { style: { alignSelf: "center" } }, [dayNightPill(state.time)]) : null,
+      ]));
+      form.appendChild(el("div", { class: "row row-wrap mt6" }, ["06:00", "12:00", "18:00", "22:00"].map((t) => el("button", { type: "button", class: `chip${state.time === t ? " selected" : ""}`, text: t, on: { click: () => { state.time = t; render(); } } }))));
+      form.appendChild(el("div", { class: "small muted mt6", text: "☀ 주간 = 06:00~17:59 · 🌙 야간 = 18:00~05:59 (배지는 자동 표시)" }));
+      const timePassedToday = state.time && state.selectedDate === tNow && (parseMinutes(state.time) ?? 0) <= nowMinutes();
+      const dupTime = state.time && state.schedules.some((s) => s.date === state.selectedDate && s.time === state.time);
+      if (timePassedToday) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요." }));
+      if (dupTime) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `이미 같은 날짜·시각(${state.selectedDate} ${state.time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.` }));
+
+      // ---- 3) 안전 문구 (최대 5개) + 템플릿 ----
+      form.appendChild(el("div", { class: "mt10" }, [buildSafetyMessageEditor({
+        messages: state.msgs, label: `3. 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)`,
+        onChange: (next, quiet) => { state.msgs = next; if (!quiet) render(); },
+      })]));
+      const messagesBlank = !state.msgs.some((m) => m.trim());
+      if (messagesBlank) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "안전 문구를 최소 1개 입력하세요." }));
+
+      const canStart = state.time && !timePassedToday && !dupTime && !messagesBlank && !state.saving;
+      form.appendChild(button(state.saving ? "등록 중…" : "스케줄 시작", async () => {
+        if (state.saving) return;
+        const valid = state.msgs.map((x) => x.trim()).filter(Boolean);
+        if (!isValidTime(state.time)) { state.message = "발송 시각을 선택하세요. (예: 04:30)"; state.info = null; render(); return; }
+        if (!valid.length) { state.message = "안전 문구를 최소 1개 입력하세요."; state.info = null; render(); return; }
+        state.saving = true;
+        const r = await core.requestSchedule(branchId, state.selectedDate, state.time, valid, 5, 6);
+        state.saving = false;
+        if (!r.ok) { state.message = r.message || "등록 실패"; state.info = null; render(); return; }
+        state.message = null;
+        state.info = `${dayLabel(state.selectedDate)} ${state.time} (${core.isDaytime(state.time) ? "주간" : "야간"}) 스케줄을 등록했습니다.`;
+        state.time = "";
+        await reload();
+        render();
+        toast("스케줄을 등록했습니다.", "ok");
+      }, "primary", { class: "btn btn-primary btn-block btn-big mt10", disabled: !canStart }));
+      if (!canStart && !state.saving) {
+        form.appendChild(el("div", { class: "small muted mt6", text: !state.time ? "발송 시각을 선택하면 [스케줄 시작]을 누를 수 있습니다." : messagesBlank ? "안전 문구를 입력하면 [스케줄 시작]을 누를 수 있습니다." : timePassedToday ? "오늘 지난 시각은 등록할 수 없습니다." : "이미 같은 날짜·시각 예약이 있습니다." }));
+      }
+      rootEl.appendChild(form);
+
+      // ---- 보조: 7일치 랜덤 자동 생성 ----
+      rootEl.appendChild(el("div", { class: "mt10" }, [button(state.showRandom ? "보조 · 7일치 랜덤 자동 생성 닫기" : "보조 · 7일치 랜덤 자동 생성", () => { state.showRandom = !state.showRandom; render(); }, "outline", { class: "btn btn-outline btn-block" })]));
+      if (state.showRandom) {
+        const startIn = el("input", { type: "time", class: "input", value: state.rangeStart });
+        startIn.addEventListener("change", () => { state.rangeStart = startIn.value; });
+        const endIn = el("input", { type: "time", class: "input", value: state.rangeEnd });
+        endIn.addEventListener("change", () => { state.rangeEnd = endIn.value; });
+        rootEl.appendChild(card(
+          el("div", { class: "title", text: "범위 내 랜덤 자동 생성 (오늘부터 7일)" }),
+          el("div", { class: "small muted mt6", text: "위 3번에 입력한 안전 문구로 오늘부터 7일치 시각을 무작위로 만듭니다. 이미 예약이 있는 날은 기존 예약을 덮지 않고 추가됩니다." }),
+          el("div", { class: "row mt6" }, [el("div", { class: "grow" }, [field("시작 시각", startIn)]), el("div", { class: "grow" }, [field("종료 시각", endIn)])]),
+          el("div", { class: "mt6" }, [button(state.generating ? "생성 중…" : "7일치 랜덤 시각 생성", async () => {
+            state.rangeStart = startIn.value; state.rangeEnd = endIn.value;
+            const s = parseMinutes(state.rangeStart), e = parseMinutes(state.rangeEnd);
+            if (s == null || e == null || s > e) { state.message = "시간 범위를 확인하세요. 시작이 종료보다 늦을 수 없습니다."; state.info = null; render(); return; }
+            if (e - s < 1) { state.message = "랜덤으로 만들려면 범위를 2분 이상으로 넓혀 주세요."; state.info = null; render(); return; }
+            state.generating = true; state.message = null; state.info = null;
+            const r = await core.generateRandomSchedules(branchId, state.rangeStart, state.rangeEnd, tNow, 7, state.msgs, 5, 6);
+            state.generating = false;
+            if (r.ok) {
+              state.info = "7일치 시각을 만들었습니다: " + r.created.map((c) => `${c.date.slice(5)} ${c.time}`).join(", ");
+              await reload();
+            } else state.message = r.message || "생성 실패";
+            render();
+          }, "primary", { class: "btn btn-primary btn-block" })]),
+        ));
+      }
+
+      // ---- 하단: 요청 리스트 ----
+      rootEl.appendChild(el("div", { class: "section-title", text: "요청 리스트" }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소]로 삭제할 수 있습니다." }));
+      if (!state.schedules.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 예약이 없습니다. 위에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요." }));
+      const upcoming = state.schedules.filter((s) => s.status === "scheduled").sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+      const history = state.schedules.filter((s) => s.status !== "scheduled").sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)).slice(0, 20);
+      if (upcoming.length) {
+        rootEl.appendChild(el("div", { class: "field-label mt10", text: `예정 (${upcoming.length}건)` }));
+        upcoming.forEach((s) => rootEl.appendChild(scheduleCard(s)));
+      }
+      if (history.length) {
+        rootEl.appendChild(el("div", { class: "field-label mt10", text: `최근 내역 (${history.length}건)` }));
+        history.forEach((s) => rootEl.appendChild(scheduleCard(s)));
       }
     };
     render();

@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.7 (versionCode 8)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.8 (versionCode 9)**
 >
 > 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
@@ -302,6 +302,12 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.0.8 (versionCode 9)** — 2026-12-31
+    - **소팀장 `알림 시간표` 개편**: 맨 위 **`스케줄 시작`** 예약 폼 — ① 날짜 선택(오늘부터, `이전 날` 버튼 비활성·달력은 과거 날짜 선택 불가) ② 발송 시각(주간·야간 제한 없이 자유 선택, `06:00~17:59 ☀ 주간` / `18:00~05:59 🌙 야간` 배지 자동 표시 + 빠른 시각 칩) ③ 안전 문구 최대 5개(템플릿 불러오기/저장 유지) → **[스케줄 시작]** 을 누르면 `daily_schedules` 에 `status = "scheduled"` 로 등록합니다. 하단 **`요청 리스트`** 는 등록한 예약을 날짜·주간/야간 배지·발송 시각·문구 요약·상태(예정/발송 완료/놓침) 카드로 보여 주며, 발송 전(`scheduled`) 예약은 **`취소`**(확인 팝업)로 삭제할 수 있습니다. 기존 `7일치 랜덤` 은 `보조 · 7일치 랜덤 자동 생성` 접기 버튼으로 유지합니다.
+    - **같은 날 여러 건(주간·야간) 예약**: 그날 첫 예약은 기존 문서 ID `{branchId}_{YYYY-MM-DD}`, 추가 예약은 `{branchId}_{YYYY-MM-DD}_{HH:mm}` 로 저장합니다. `dispatch_pushes.py` 는 `date` + `status` 로 조회하므로 100% 호환되고 기존 문서 ID는 바뀌지 않습니다. 차량 화면(Android·웹앱)은 그날 목록에서 발송분 우선·가장 가까운 예정 순으로 대표 예약을 골라 문구를 보여 줍니다.
+    - **`PERMISSION_DENIED` 오류 수정(Firestore 규칙 v1.0.8 게시)**: 일정이 아직 없는 날짜 문서를 `get` 하면 규칙이 `resource.data` 를 읽다 평가 오류를 내 403을 돌려주던 문제를 `resource == null` 허용으로 고쳐, 없는 문서는 404('미설정')로 정상 응답하게 했습니다. 추가로 같은 날 추가 슬롯 ID 생성, 소팀장의 발송 전(`status != "sent"`) 예약 삭제(취소), 차량의 같은 지사 일정 목록 조회를 허용했습니다(발송 완료 문서 수정·삭제, 다른 지사 문서 접근은 그대로 차단).
+    - 웹앱 `sw.js` 캐시 `honam-safety-on-pwa-v108-2`, `APP_VERSION = "1.0.8"`.
+    - `system_config/app_release`: `latestVersionCode = 9`, `latestVersionName = "1.0.8"`, `updatedAt` 은 **숫자(epoch millis, integerValue)** 로 기록.
 - **v1.0.7 (versionCode 8)** — 2026-12-31
     - **차량 사진 = 특이사항 있을 때만(선택)**: 현장 사진 첨부는 평소 사진 없이도 제출되며 `특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)`으로 표기합니다. 폭설·결빙을 고르거나 특이사항 메모를 적은 경우에만 안내 문구가 뜨고, 사진이 없어도 제출이 막히지 않습니다(`firestore.rules` 의 폭설/결빙 사진 강제 조건 제거).
     - **차량 사전 등록 즉시 사용**: 지사(소팀장)가 등록한 활성 차량(`vehicles`, `active == true`, 호출부호·핸드폰번호 일치)은 마스터·소팀장의 추가 승인 없이 바로 로그인·체크리스트를 사용합니다. 미등록 번호·호출부호 또는 비활성 차량은 그대로 차단됩니다(소팀명 입력은 선택).
