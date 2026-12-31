@@ -183,10 +183,10 @@ fun MasterDashboardScreen(
     }
 
     // 보안 관리 탭 인덱스 (알림 배지에서 바로 이동)
-    val securityTabIndex = 6
+    val securityTabIndex = 9
     val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
     val maintenanceOn = securityPolicy?.maintenanceMode == true
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {
@@ -333,9 +333,12 @@ fun MasterDashboardScreen(
                     1 -> HqBranchesTab(repo)
                     2 -> HqAdminsTab(repo, session, canManage = true)
                     3 -> ChecklistTemplateEditor(repo)
-                    4 -> PushLogsTab(repo)
-                    5 -> AppReleaseTab(repo)
-                    6 -> SecurityAdminTab(repo, session)
+                    4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                    5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                    6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                    7 -> PushLogsTab(repo)
+                    8 -> AppReleaseTab(repo)
+                    9 -> SecurityAdminTab(repo, session)
                     else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
                 }
             }

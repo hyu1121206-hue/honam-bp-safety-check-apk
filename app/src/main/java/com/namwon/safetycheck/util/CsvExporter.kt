@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import com.namwon.safetycheck.data.Branch
 import com.namwon.safetycheck.data.CsvDayData
+import com.namwon.safetycheck.data.MonthlyInspection
+import com.namwon.safetycheck.data.inspectionTypeOf
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.Vehicle
 import java.io.File
@@ -158,6 +160,46 @@ object CsvExporter {
                 Intent.createChooser(intent, "엑셀(CSV) 저장·공유").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
+    }
+
+
+    /** v1.2.0 월별/분기별 정기점검 CSV — BP소팀 열 · 항목별 결과 · 기타 · 사진 장수 · 이상 유무 */
+    fun buildInspectionCsv(
+        inspections: List<MonthlyInspection>,
+        type: String,
+        period: String,
+        branchNames: Map<String, String>,
+    ): String {
+        val schema = inspectionTypeOf(type)
+        val headers = listOf("점검일", "BP소팀", "호출부호 [담당지역]", "점검 종류") +
+            schema.items.map { it.label } + listOf("기타(특이사항)", "사진 첨부(장수)", "이상 유무")
+        val sb = StringBuilder()
+        sb.append(csvRow(listOf("호남안전ON 정기점검 결과", "점검 종류: ${schema.label}", "기간: $period")))
+        sb.append(csvRow(headers))
+        inspections.sortedWith(compareBy({ it.date }, { it.createdAtMs })).forEach { insp ->
+            val issues = insp.issues
+            val row = mutableListOf(
+                insp.date,
+                branchNames[insp.branchId] ?: insp.branchName.ifBlank { insp.branchId },
+                insp.displayCallSign,
+                schema.label,
+            )
+            schema.items.forEach { row.add(insp.items[it.key] ?: "") }
+            row.add(insp.notes)
+            row.add("${insp.photos.size}장")
+            row.add(
+                if (issues.isEmpty()) "양호"
+                else "이상 ${issues.size}건 (" + issues.joinToString(", ") { "${it.first.label}=${it.second}" } + ")"
+            )
+            sb.append(csvRow(row))
+        }
+        return sb.toString()
+    }
+
+    fun inspectionFileName(branch: Branch?, period: String, type: String): String {
+        val schema = inspectionTypeOf(type)
+        val scope = if (branch == null) "" else sanitizeFileName(branchDisplayName(branch)) + "_"
+        return "호남안전ON_정기점검_${schema.label}_${scope}${period}.csv"
     }
 
     private fun csvRow(cols: List<String>): String =

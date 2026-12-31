@@ -1,6 +1,9 @@
 package com.namwon.safetycheck.data
 
 import com.google.firebase.firestore.DocumentSnapshot
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * Firestore 문서 필드 읽기 안전 헬퍼 (v1.0.5).
@@ -954,3 +957,194 @@ data class RememberedLogin(
     val masterName: String = "",
     val masterPhone: String = "",
 )
+
+
+// ======================= v1.2.0: 정기점검 (블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검) =======================
+
+/** 정기점검 사진 — 필수 최소 1장 · 최대 2장 · 장당 Base64 300,000자(≈225KB) 이하 */
+const val MAX_INSPECTION_PHOTOS = 2
+const val MAX_INSPECTION_PHOTO_BASE64_CHARS = 300_000
+const val INSPECTION_PHOTO_MAX_SIDE_PX = 800
+
+/** 불량으로 보는 응답 값 */
+val INSPECTION_BAD_VALUES: Set<String> = setOf("불량", "미완료", "이상")
+
+/** 소화기 분기 점검 활성 기간 (KST 1·4·7·10월 1~2일) */
+val EXTINGUISHER_MONTHS: Set<Int> = setOf(1, 4, 7, 10)
+
+data class InspectionItemDef(
+    val key: String,
+    val label: String,
+    val kind: String, // "text" | "choice"
+    val options: List<String> = emptyList(),
+    val placeholder: String = "",
+    val defaultValue: String = "",
+)
+
+data class InspectionTypeDef(
+    val key: String,       // "blackbox" | "ladder" | "extinguisher"
+    val label: String,     // "블랙박스" | "사다리" | "소화기"
+    val menuLabel: String, // "블랙박스 점검" | "사다리 점검" | "차량용 소화기 점검"
+    val icon: String,
+    val period: String,    // "month" | "quarter"
+    val items: List<InspectionItemDef>,
+)
+
+/** 점검표 원문 항목 (웹앱 INSPECTION_TYPES 와 100% 동일) */
+val INSPECTION_TYPES: List<InspectionTypeDef> = listOf(
+    InspectionTypeDef(
+        key = "blackbox", label = "블랙박스", menuLabel = "블랙박스 점검", icon = "📹", period = "month",
+        items = listOf(
+            InspectionItemDef("type", "블랙박스 종류는 무엇인가?", "text", placeholder = "예: 스마트카로졸음", defaultValue = "스마트카로졸음"),
+            InspectionItemDef("power", "블랙박스 작동 상태는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("exterior", "블랙박스 외관상태는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("install", "블랙박스 설치상태는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("attach", "블랙박스 부착상태는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("innercam", "블랙박스 내부카메라 부착상태는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("cushion", "졸음예방 진동방석은 정상 작동하는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("uds", "졸음예방 UDS(눈감지기)는 정상 작동하는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("sd", "예비 SD카드는 구비되어 있는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("update", "안전운전도우미 업데이트는 하였는가?", "choice", listOf("완료", "미완료")),
+            InspectionItemDef("version", "안전운전도우미 버전 일자 작성", "text", placeholder = "예: 12월 14일"),
+        ),
+    ),
+    InspectionTypeDef(
+        key = "ladder", label = "사다리", menuLabel = "사다리 점검", icon = "🪜", period = "month",
+        items = listOf(
+            InspectionItemDef("bolts", "사다리를 구성하는 볼트, 고정나사는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("frame", "사다리 프레임, 발판은 닳거나 깨지지 않았는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("slip", "발판 미끄럼방지 부분은 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("bent", "사다리 프레임이나 발판은 구부러지지 않았는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("hinge", "사다리 안전장치(힌지/안전고리)는 잘 작동되는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("loose", "전체 부품이 느슨하고 흔들리지 않는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("hingejoint", "경첩 이음쇠는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("boardwear", "발판은 깨지거나 닳지 않았는가?", "choice", listOf("양호", "불량")),
+        ),
+    ),
+    InspectionTypeDef(
+        key = "extinguisher", label = "소화기", menuLabel = "차량용 소화기 점검", icon = "🧯", period = "quarter",
+        items = listOf(
+            InspectionItemDef("lost", "소화기는 분실되지 않았는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("pin", "소화기 안전핀은 빠지지 않고 고정되어 있는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("gauge", "소화기 게이지는 초록색에 위치해 있는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("age", "소화기 내구년한 이내에 있는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("use", "소화기 사용에 문제가 없는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("spares", "지사 보유 예비 차량용 소화기는 몇대인가?", "text", placeholder = "예: 2"),
+        ),
+    ),
+)
+
+fun inspectionTypeOf(key: String): InspectionTypeDef = INSPECTION_TYPES.firstOrNull { it.key == key } ?: INSPECTION_TYPES.first()
+
+/** KST(Asia/Seoul) 기준 연·월·일 */
+object InspectionPeriod {
+    private val KST: ZoneId = ZoneId.of("Asia/Seoul")
+    fun kstNow(): LocalDate = LocalDate.now(KST)
+    fun kstDateStr(date: LocalDate = kstNow()): String = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
+    fun monthKey(date: LocalDate = kstNow()): String = "%04d-%02d".format(date.year, date.monthValue)
+    fun quarterKey(date: LocalDate = kstNow()): String = "%04d-Q%d".format(date.year, (date.monthValue - 1) / 3 + 1)
+    fun isExtinguisherActive(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && (date.dayOfMonth == 1 || date.dayOfMonth == 2)
+    /** 다음 분기 점검 기간 안내 (예: "1월 1~2일" / "2027년 1월 1~2일") */
+    fun nextExtinguisherPeriodLabel(date: LocalDate = kstNow()): String {
+        if (isExtinguisherActive(date)) return "${date.monthValue}월 ${date.dayOfMonth}일 (진행 중)"
+        for (i in 1..12) {
+            val t = LocalDate.of(date.year, date.monthValue, 1).plusMonths(i.toLong())
+            if (t.monthValue in EXTINGUISHER_MONTHS) {
+                return (if (t.year == date.year) "" else "${t.year}년 ") + "${t.monthValue}월 1~2일"
+            }
+        }
+        return ""
+    }
+    fun quarterLabel(q: String): String {
+        val m = Regex("^(\\d{4})-Q([1-4])$").matchEntire(q) ?: return q
+        return "${m.groupValues[1]}년 ${m.groupValues[2]}분기"
+    }
+    fun plusQuarters(q: String, n: Int): String {
+        val m = Regex("^(\\d{4})-Q([1-4])$").matchEntire(q) ?: return q
+        val idx = m.groupValues[1].toInt() * 4 + (m.groupValues[2].toInt() - 1) + n
+        return "%04d-Q%d".format(idx / 4, (idx % 4) + 1)
+    }
+    fun monthLabel(monthKey: String): String {
+        val m = Regex("^(\\d{4})-(\\d{2})$").matchEntire(monthKey) ?: return monthKey
+        return "${m.groupValues[1]}년 ${m.groupValues[2].toInt()}월"
+    }
+}
+
+/** 정기점검 1건 (monthly_inspections/{branchId}_{type}_{YYYY-MM}_{vehicleId}_{createdAtMs}) */
+data class MonthlyInspection(
+    val id: String,
+    val type: String,
+    val branchId: String,
+    val branchName: String = "",
+    val vehicleId: String,
+    val callsign: String = "",
+    val area: String = "",
+    val month: String = "",
+    val quarter: String = "",
+    val date: String = "",
+    val createdAtMs: Long = 0L,
+    val blackboxType: String = "",
+    val items: Map<String, String> = emptyMap(),
+    val versionDate: String = "",
+    val notes: String = "",
+    val hasIssue: Boolean = false,
+    val photos: List<String> = emptyList(),
+    val inspectorName: String = "",
+) {
+    val schema: InspectionTypeDef get() = inspectionTypeOf(type)
+    /** 불량·미완료 항목 [{key,label,value}] */
+    val issues: List<Pair<InspectionItemDef, String>>
+        get() = schema.items.mapNotNull { it to (items[it.key] ?: "").trim() }.filter { it.second in INSPECTION_BAD_VALUES }
+    val displayCallSign: String get() = (if (callsign.endsWith("호")) callsign else callsign + "호") + (if (area.isNotBlank()) " [$area]" else "")
+
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): MonthlyInspection? = runCatching {
+            if (!doc.exists()) return null
+            val type = doc.safeString("type") ?: return null
+            val branchId = doc.safeString("branchId") ?: return null
+            val vehicleId = doc.safeString("vehicleId") ?: return null
+            val rawItems = doc.get("items") as? Map<*, *>
+            val itemsMap = mutableMapOf<String, String>()
+            rawItems?.forEach { (k, v) -> if (k is String && v is String) itemsMap[k] = v }
+            val rawPhotos = doc.get("photos") as? List<*>
+            val photos = rawPhotos?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } }?.take(MAX_INSPECTION_PHOTOS) ?: emptyList()
+            MonthlyInspection(
+                id = doc.id, type = type, branchId = branchId,
+                branchName = doc.safeString("branchName") ?: "",
+                vehicleId = vehicleId,
+                callsign = doc.safeString("callsign") ?: "",
+                area = doc.safeString("area") ?: "",
+                month = doc.safeString("month") ?: "",
+                quarter = doc.safeString("quarter") ?: "",
+                date = doc.safeString("date") ?: "",
+                createdAtMs = doc.safeLong("createdAtMs") ?: 0L,
+                blackboxType = doc.safeString("blackboxType") ?: "",
+                items = itemsMap,
+                versionDate = doc.safeString("versionDate") ?: "",
+                notes = doc.safeString("notes") ?: "",
+                hasIssue = doc.safeBool("hasIssue") ?: false,
+                photos = photos,
+                inspectorName = doc.safeString("inspectorName") ?: "",
+            )
+        }.getOrNull()
+    }
+}
+
+/** 이번 기간(월/분기) 기준 해당 종류 점검 목록 (최신순) */
+fun List<MonthlyInspection>.inCurrentPeriod(type: String): List<MonthlyInspection> {
+    val now = InspectionPeriod.kstNow()
+    val period = if (type == "extinguisher") InspectionPeriod.quarterKey(now) else InspectionPeriod.monthKey(now)
+    return filter { it.type == type && (if (type == "extinguisher") it.quarter == period else it.month == period) }
+        .sortedByDescending { it.createdAtMs }
+}
+
+/** 점검 상태: "done" | "issue" | "none" */
+fun inspectionStatusOf(list: List<MonthlyInspection>): String = when {
+    list.isEmpty() -> "none"
+    list.any { it.issues.isNotEmpty() } -> "issue"
+    else -> "done"
+}
+
+fun inspectionStatusLabel(status: String): String = when (status) {
+    "done" -> "완료"; "issue" -> "불량"; else -> "미제출"
+}

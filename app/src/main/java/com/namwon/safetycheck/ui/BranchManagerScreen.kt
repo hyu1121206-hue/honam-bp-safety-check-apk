@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -66,6 +67,7 @@ import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGE_LENGTH
 import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGES
 import com.namwon.safetycheck.data.NewsView
+import com.namwon.safetycheck.data.MonthlyInspection
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
@@ -165,7 +167,7 @@ fun BranchManagerScreen(
         return
     }
 
-    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "체크리스트", "보안 잠금")
+    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "체크리스트", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -180,7 +182,7 @@ fun BranchManagerScreen(
         }
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner)) {
-            TabRow(selectedTabIndex = tab) {
+            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
                 tabs.forEachIndexed { i, t ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
                 }
@@ -189,7 +191,10 @@ fun BranchManagerScreen(
                 0 -> BranchTodayTab(repo, branchId, b)
                 1 -> BranchScheduleTab(repo, branchId)
                 2 -> BranchVehiclesTab(repo, branchId)
-                3 -> ChecklistTemplateEditor(repo, onlyBranchId = branchId)
+                3 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
+                4 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
+                5 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
+                6 -> ChecklistTemplateEditor(repo, onlyBranchId = branchId)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -475,6 +480,7 @@ private data class BranchTodayLoad(
     val submissions: List<CheckSubmission>,
     val schedules: List<DailySchedule>,
     val newsViews: List<NewsView>,
+    val inspections: List<MonthlyInspection> = emptyList(),
 )
 
 @Composable
@@ -487,6 +493,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
     // v1.1.1: 오늘 차량별 안전 뉴스 시청 기록
     var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
+    // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 기록 — 차량 카드 배지 + 상세 모달
+    var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -504,12 +512,14 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             val s = repo.listSubmissionsOfBranchOnDate(branchId, today)
             val scs = repo.listSchedulesOnDate(branchId, today)
             val nvs = runCatching { repo.listNewsViewsOnDate(today, onlyBranchId = branchId) }.getOrDefault(emptyList())
-            BranchTodayLoad(v, s, scs, nvs)
+            val insps = runCatching { repo.listInspectionsForOverview(branchId) }.getOrDefault(emptyList())
+            BranchTodayLoad(v, s, scs, nvs, insps)
         }.onSuccess { load ->
             vehicles = load.vehicles
             submissions = load.submissions
             schedules = load.schedules
             newsViews = load.newsViews
+            inspections = load.inspections
             message = null
         }.onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
@@ -706,6 +716,12 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                                 )
                             }
                         }
+                        // v1.2.0: 블랙박스·사다리·소화기 3종 점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
+                        VehicleInspectionBadges(
+                            vehicle = v,
+                            vehicleInspections = inspections.filter { it.vehicleId == v.id },
+                            branchName = branch.displayTeamName,
+                        )
                         Spacer(Modifier.height(4.dp))
                         if (sub != null) {
                             val totalMsgs = sub.safetyMessages.size

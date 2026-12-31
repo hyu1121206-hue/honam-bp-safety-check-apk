@@ -2129,4 +2129,133 @@ class SafetyRepository(private val appContext: Context? = null) {
             detail = "${session.role.label}(${session.name})가 자동 잠금 해제 · 대상 UID ${block.uid.take(8)}… · 사유 ${block.reason}",
         )
     }
+    // ======================= v1.2.0: 정기점검 (monthly_inspections/{branchId}_{type}_{YYYY-MM}_{vehicleId}_{createdAtMs}) =======================
+
+    private fun inspectionDocId(branchId: String, type: String, month: String, vehicleId: String, ts: Long) =
+        "${branchId}_${type}_${month}_${vehicleId}_$ts"
+
+    /** 내 차량의 정기점검 기록 (최신순 · type null 이면 3종 전체) */
+    suspend fun listVehicleInspections(branchId: String, vehicleId: String, type: String? = null): List<MonthlyInspection> = runCatching {
+        var q = col("monthly_inspections").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId)
+        if (type != null) q = q.whereEqualTo("type", type)
+        q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedByDescending { it.createdAtMs }
+    }.getOrDefault(emptyList())
+
+    suspend fun listInspectionsByMonth(month: String, type: String, onlyBranchId: String? = null): List<MonthlyInspection> = runCatching {
+        var q = col("monthly_inspections").whereEqualTo("month", month).whereEqualTo("type", type)
+        if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+        q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedBy { it.createdAtMs }
+    }.getOrDefault(emptyList())
+
+    suspend fun listInspectionsByQuarter(quarter: String, type: String, onlyBranchId: String? = null): List<MonthlyInspection> = runCatching {
+        var q = col("monthly_inspections").whereEqualTo("quarter", quarter).whereEqualTo("type", type)
+        if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+        q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedBy { it.createdAtMs }
+    }.getOrDefault(emptyList())
+
+    /** 현황 탭용: 이번 달(블랙박스·사다리) + 이번 분기(소화기) 정기점검 통합 조회 */
+    suspend fun listInspectionsForOverview(onlyBranchId: String? = null): List<MonthlyInspection> {
+        val now = InspectionPeriod.kstNow()
+        val month = InspectionPeriod.monthKey(now)
+        val quarter = InspectionPeriod.quarterKey(now)
+        return listInspectionsByMonth(month, "blackbox", onlyBranchId) +
+            listInspectionsByMonth(month, "ladder", onlyBranchId) +
+            listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId)
+    }
+
+    private fun validateInspectionItems(schema: InspectionTypeDef, itemsIn: Map<String, String>): Map<String, String> {
+        val clean = linkedMapOf<String, String>()
+        schema.items.forEach { it ->
+            val v = (itemsIn[it.key] ?: "").trim().take(120)
+            if (v.isEmpty()) error("'${it.label}' 항목에 답해 주세요.")
+            if (it.kind == "choice" && v !in it.options) error("'${it.label}' 항목 값이 올바르지 않습니다.")
+            clean[it.key] = v
+        }
+        return clean
+    }
+
+    private fun validateInspectionPhotos(photos: List<String>): List<String> {
+        val clean = photos.filter { it.isNotBlank() }
+        if (clean.isEmpty()) error("사진을 최소 1장 이상 첨부해 주세요")
+        if (clean.size > MAX_INSPECTION_PHOTOS) error("사진은 최대 ${MAX_INSPECTION_PHOTOS}장까지 첨부할 수 있습니다.")
+        clean.forEach { if (it.length > MAX_INSPECTION_PHOTO_BASE64_CHARS) error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.") }
+        return clean
+    }
+
+    /** 차량이 정기점검 제출 (블랙박스·사다리 월 1회 · 소화기 분기 1회 · 사진 필수 최소 1장 최대 2장) */
+    suspend fun submitInspection(
+        session: Session,
+        type: String,
+        date: String,
+        callsign: String,
+        area: String,
+        branchName: String,
+        itemsIn: Map<String, String>,
+        notes: String,
+        photos: List<String>,
+    ): Result<MonthlyInspection> = runCatching {
+        if (session.role != Role.VEHICLE) error("차량 계정만 정기점검을 제출할 수 있습니다.")
+        val branchId = session.branchId ?: error("지사 정보가 없습니다.")
+        val vehicleId = session.vehicleId ?: error("차량 정보가 없습니다.")
+        val schema = INSPECTION_TYPES.firstOrNull { it.key == type } ?: error("점검 종류가 올바르지 않습니다.")
+        if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
+        val month = date.take(7)
+        val q = (date.substring(5, 7).toInt() - 1) / 3 + 1
+        val quarter = "${date.take(4)}-Q$q"
+        val clean = validateInspectionItems(schema, itemsIn)
+        val cleanPhotos = validateInspectionPhotos(photos)
+        val now = System.currentTimeMillis()
+        val docId = inspectionDocId(branchId, type, month, vehicleId, now)
+        val hasIssue = schema.items.any { (clean[it.key] ?: "") in INSPECTION_BAD_VALUES }
+        val callSignValue = callsign.trim().take(40).ifBlank { session.name }
+        val areaValue = area.trim().take(30)
+        val branchNamValue = branchName.trim().take(60)
+        val notesValue = notes.trim().take(1000)
+        val data = hashMapOf<String, Any?>(
+            "type" to type, "branchId" to branchId, "branchName" to branchNamValue,
+            "vehicleId" to vehicleId, "callsign" to callSignValue, "area" to areaValue,
+            "month" to month, "quarter" to quarter, "date" to date, "createdAtMs" to now,
+            "blackboxType" to (clean["type"] ?: ""), "items" to clean, "versionDate" to (clean["version"] ?: ""),
+            "notes" to notesValue, "hasIssue" to hasIssue, "photos" to cleanPhotos,
+            "inspectorName" to callSignValue,
+        )
+        col("monthly_inspections").document(docId).set(data).await()
+        MonthlyInspection(
+            id = docId, type = type, branchId = branchId, branchName = branchNamValue, vehicleId = vehicleId,
+            callsign = callSignValue, area = areaValue, month = month, quarter = quarter, date = date,
+            createdAtMs = now, blackboxType = clean["type"] ?: "", items = clean, versionDate = clean["version"] ?: "",
+            notes = notesValue, hasIssue = hasIssue, photos = cleanPhotos, inspectorName = callSignValue,
+        )
+    }
+
+    /** 제출기록 상세 → [내용 수정]: 차량 본인 문서의 항목·기타·사진만 다시 저장 (type·기간·작성시각 유지) */
+    suspend fun updateInspection(
+        session: Session,
+        existing: MonthlyInspection,
+        itemsIn: Map<String, String>,
+        notes: String,
+        photos: List<String>,
+    ): Result<MonthlyInspection> = runCatching {
+        if (session.role != Role.VEHICLE) error("차량 계정만 정기점검을 수정할 수 있습니다.")
+        val schema = existing.schema
+        val clean = validateInspectionItems(schema, itemsIn)
+        val cleanPhotos = validateInspectionPhotos(photos)
+        val notesValue = notes.trim().take(1000)
+        val hasIssue = schema.items.any { (clean[it.key] ?: "") in INSPECTION_BAD_VALUES }
+        val data = hashMapOf<String, Any?>(
+            "type" to existing.type, "branchId" to existing.branchId, "branchName" to existing.branchName,
+            "vehicleId" to existing.vehicleId, "callsign" to existing.callsign, "area" to existing.area,
+            "month" to existing.month, "quarter" to existing.quarter, "date" to existing.date,
+            "createdAtMs" to existing.createdAtMs,
+            "blackboxType" to (clean["type"] ?: ""), "items" to clean, "versionDate" to (clean["version"] ?: ""),
+            "notes" to notesValue, "hasIssue" to hasIssue, "photos" to cleanPhotos,
+            "inspectorName" to existing.inspectorName,
+        )
+        col("monthly_inspections").document(existing.id).set(data).await()
+        existing.copy(
+            items = clean, blackboxType = clean["type"] ?: "", versionDate = clean["version"] ?: "",
+            notes = notesValue, hasIssue = hasIssue, photos = cleanPhotos,
+        )
+    }
+
 }

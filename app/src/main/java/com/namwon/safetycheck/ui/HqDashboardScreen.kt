@@ -1,5 +1,10 @@
 package com.namwon.safetycheck.ui
 
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -58,6 +64,10 @@ import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
+import com.namwon.safetycheck.data.MonthlyInspection
+import com.namwon.safetycheck.data.INSPECTION_TYPES
+import com.namwon.safetycheck.data.inCurrentPeriod
+import com.namwon.safetycheck.data.inspectionStatusOf
 import com.namwon.safetycheck.util.CsvExporter
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -77,7 +87,7 @@ fun HqDashboardScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "보안 잠금")
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
 
     Scaffold(
         topBar = {
@@ -91,7 +101,7 @@ fun HqDashboardScreen(
         }
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner)) {
-            TabRow(selectedTabIndex = tab) {
+            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
                 tabs.forEachIndexed { i, t ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
                 }
@@ -101,6 +111,9 @@ fun HqDashboardScreen(
                 1 -> HqBranchesTab(repo)
                 2 -> HqAdminsTab(repo, session, canManage = false)
                 3 -> ChecklistTemplateEditor(repo)
+                4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -120,6 +133,7 @@ private data class OverviewLoad(
     val schedules: Map<String, DailySchedule?>,
     val receipts: List<PushReceipt>,
     val newsViews: List<NewsView> = emptyList(),
+    val inspections: List<MonthlyInspection> = emptyList(),
 )
 
 @Composable
@@ -133,6 +147,9 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
     // v1.1.1: 날짜별 차량 안전 뉴스 시청 기록
     var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
+    // v1.2.0: 3종 정기점검 기록 + 소팀 필터(전체/각 소팀명)
+    var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
+    var branchFilter by remember { mutableStateOf("all") }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -154,7 +171,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
             }
             val recs = runCatching { repo.listPushReceiptsOnDate(date) }.getOrDefault(emptyList())
             val nvs = runCatching { repo.listNewsViewsOnDate(date) }.getOrDefault(emptyList())
-            OverviewLoad(bs, vMap, subs, schedMap, recs, nvs)
+            val insps = runCatching { repo.listInspectionsForOverview(null) }.getOrDefault(emptyList())
+            OverviewLoad(bs, vMap, subs, schedMap, recs, nvs, insps)
         }.onSuccess { load ->
             branches = load.branches
             vehiclesByBranch = load.vehiclesByBranch
@@ -162,12 +180,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
             schedules = load.schedules
             receipts = load.receipts
             newsViews = load.newsViews
+            inspections = load.inspections
         }.onFailure { message = it.message ?: "데이터를 불러오지 못했습니다." }
         loading = false
     }
 
-    val activeBranches = branches.filter { it.active }
-    val activeVehicles = vehiclesByBranch.values.flatten().filter { it.active }
+    val allActiveBranches = branches.filter { it.active }
+    val activeBranches = if (branchFilter == "all") allActiveBranches else allActiveBranches.filter { it.id == branchFilter }
+    val activeVehicles = activeBranches.flatMap { vehiclesByBranch[it.id] ?: emptyList() }.filter { it.active }
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
     val submittedIds = submissions.map { it.vehicleId }.filter { it in activeVehicleIds }.toSet()
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
@@ -195,6 +215,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 fontWeight = FontWeight.Bold,
             )
             OutlinedButton(onClick = { date = TimeUtils.plusDays(date, 1) }) { Text("다음날 ▶") }
+        }
+        // v1.2.0: 소팀 필터 칩 (전체 + 각 소팀명) — 전체 선택 시에도 소팀별 섹션으로 구분
+        if (allActiveBranches.size > 1) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HqFilterChip("전체", branchFilter == "all") { branchFilter = "all" }
+                allActiveBranches.forEach { b -> HqFilterChip(b.displayTeamName, branchFilter == b.id) { branchFilter = b.id } }
+            }
         }
         Spacer(Modifier.height(8.dp))
         MessageBanner(message)
@@ -336,6 +364,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
                     },
                     fontWeight = FontWeight.SemiBold,
                 )
+                // v1.2.0: 소팀별 정기점검 요약 — 남원BP소팀 · 대상 N대 · 완료 X · 불량 Y · 미제출 Z
+                val (iDone, iIssue, iNone) = inspectionStatusCounts(vehicles, inspections)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(branch.displayTeamName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Text("· 대상 ${vehicles.size}대 · 완료 $iDone · 불량 $iIssue · 미제출 $iNone", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
+                Text("정기점검(블랙박스·사다리 이번 달 · 소화기 이번 분기) 3종 모두 제출 시 '완료', 불량 1건 이상은 '불량'", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
                 LinearProgressIndicator(
                     progress = { if (vehicles.isEmpty()) 0f else bDone.toFloat() / vehicles.size },
@@ -400,6 +436,12 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                     )
                                 }
                             }
+                            // v1.2.0: 3종 점검 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
+                            VehicleInspectionBadges(
+                                vehicle = v,
+                                vehicleInspections = inspections.filter { it.vehicleId == v.id },
+                                branchName = branch.displayTeamName,
+                            )
                             if (sub != null) {
                                 Text(
                                     "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 ${sub.checkedMessageIndices.size}/${sub.safetyMessages.size} 체크 · ${sub.confirmText}",
@@ -1066,4 +1108,29 @@ private fun HqAdminDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
     )
+}
+
+/** v1.2.0: 소팀별 3종 정기점검 상태 요약 (완료 = 3종 모두 제출·이상 없음 / 불량 = 1건 이상 불량 / 그 외 미제출) */
+private fun inspectionStatusCounts(vehicles: List<Vehicle>, inspections: List<MonthlyInspection>): Triple<Int, Int, Int> {
+    var done = 0; var issue = 0; var none = 0
+    vehicles.forEach { v ->
+        val list = inspections.filter { it.vehicleId == v.id }
+        val statuses = INSPECTION_TYPES.map { t -> inspectionStatusOf(list.inCurrentPeriod(t.key)) }
+        when {
+            statuses.any { it == "issue" } -> issue++
+            statuses.all { it == "done" } -> done++
+            else -> none++
+        }
+    }
+    return Triple(done, issue, none)
+}
+
+@Composable
+private fun HqFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onClick() },
+    ) { Text(label, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) }
 }

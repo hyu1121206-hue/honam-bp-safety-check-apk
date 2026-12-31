@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,6 +70,14 @@ import com.namwon.safetycheck.data.ChecklistItem
 import com.namwon.safetycheck.data.DEFAULT_SAFETY_MESSAGES
 import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.LocalAlarmScheduler
+import com.namwon.safetycheck.data.InspectionPeriod
+import com.namwon.safetycheck.data.MonthlyInspection
+import com.namwon.safetycheck.data.inCurrentPeriod
+import com.namwon.safetycheck.data.inspectionStatusOf
+import com.namwon.safetycheck.data.inspectionStatusLabel
+import com.namwon.safetycheck.data.inspectionTypeOf
+import com.namwon.safetycheck.data.INSPECTION_TYPES
+import androidx.compose.material3.AlertDialog
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PHOTO_REQUIRED_WEATHERS
 import com.namwon.safetycheck.data.Role
@@ -88,10 +99,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** v1.1.0: 차량 화면 4개 탭 (홈 · 안전체크 · 안전뉴스 · 제출기록) */
+/** v1.2.0: 차량 화면 7개 탭 (홈 · 안전체크 · 블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검 · 안전뉴스 · 제출기록) */
 private enum class VehicleTab(val label: String, val icon: String) {
     HOME("홈", "🏠"),
     CHECK("안전체크", "✅"),
+    INSPECT_BLACKBOX("블랙박스 점검", "📹"),
+    INSPECT_LADDER("사다리 점검", "🪜"),
+    INSPECT_EXTINGUISHER("차량용 소화기 점검", "🧯"),
     NEWS("안전뉴스", "📺"),
     HISTORY("제출기록", "📋"),
 }
@@ -104,6 +118,7 @@ private data class VehicleLoad(
     val history: List<CheckSubmission>,
     val branchName: String,
     val newsView: NewsView? = null,
+    val inspections: List<MonthlyInspection> = emptyList(),
 )
 
 /** 안전체크 작성 폼 상태 (회차 다이얼로그가 열릴 때마다 새로 생성 → BP근무자 빈칸 시작) */
@@ -160,6 +175,16 @@ fun VehicleChecklistScreen(
     // 알림 탭으로 진입했을 때 미제출 회차 작성창을 자동으로 열어 줄지
     var autoOpenCheck by remember { mutableStateOf(false) }
 
+    // v1.2.0: 내 정기점검 기록(블랙박스·사다리·소화기) · 소화기 분기 자동 팝업 · 상세/수정 다이얼로그 상태
+    var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
+    var extPopupChecked by remember { mutableStateOf(false) }
+    var showExtPopup by remember { mutableStateOf(false) }
+    var extCreateSignal by remember { mutableIntStateOf(0) }
+    var historyDetailCheck by remember { mutableStateOf<CheckSubmission?>(null) }
+    var historyEditCheck by remember { mutableStateOf<CheckSubmission?>(null) }
+    var historyDetailInsp by remember { mutableStateOf<MonthlyInspection?>(null) }
+    var historyEditInsp by remember { mutableStateOf<MonthlyInspection?>(null) }
+
     // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
     var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
     var playingNews by remember { mutableStateOf<SafetyNewsItem?>(null) }
@@ -187,13 +212,15 @@ fun VehicleChecklistScreen(
             val br = runCatching { repo.getBranch(branchId) }.getOrNull()
             // v1.1.1: 오늘 내 안전 뉴스 시청 기록(재생 열람 횟수)
             val nv = runCatching { repo.getNewsView(today, branchId, vehicleId) }.getOrNull()
+            // v1.2.0: 내 정기점검 기록 전체(블랙박스·사다리·소화기 · 최신순)
+            val insps = runCatching { repo.listVehicleInspections(branchId, vehicleId, null) }.getOrDefault(emptyList())
             // 앞으로 7일 로컬 백업 알람 동기화 (FCM 지연/누락 대비) — 그날 예약이 여러 건이면 모두 등록
             val upcoming = (0..6).flatMap { i ->
                 runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }
                     .getOrDefault(emptyList())
             }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
-            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty(), nv)
+            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty(), nv, insps)
         }.onSuccess { load ->
             vehicle = load.vehicle
             templates = load.templates
@@ -202,6 +229,7 @@ fun VehicleChecklistScreen(
             history = load.history
             branchName = load.branchName
             newsView = load.newsView
+            inspections = load.inspections
             message = null
             val sentSched = load.schedules.filter { it.isSent }.maxByOrNull { it.sentAt ?: 0L }
             if (sentSched != null) {
@@ -225,6 +253,16 @@ fun VehicleChecklistScreen(
     LaunchedEffect(Unit) {
         repo.observeSafetyNews().collect { news ->
             if (news != null) safetyNews = news
+        }
+    }
+
+    // v1.2.0: 분기 1·4·7·10월 1~2일(KST) 동안 이번 분기 소화기 점검 제출이 0건이면 자동 팝업
+    LaunchedEffect(loading, inspections) {
+        if (!loading && !extPopupChecked) {
+            extPopupChecked = true
+            if (InspectionPeriod.isExtinguisherActive() && inspections.inCurrentPeriod("extinguisher").isEmpty()) {
+                showExtPopup = true
+            }
         }
     }
 
@@ -353,6 +391,8 @@ fun VehicleChecklistScreen(
                     roleIga = roleIga,
                     onRefresh = { reloadKey++ },
                     onOpenMessageCard = { goCheckTab(true) },
+                    onOpenNews = { tab = VehicleTab.NEWS },
+                    newsView = newsView,
                     onRoundClick = { r ->
                         if (r.isSubmitted) { tab = VehicleTab.CHECK; openRoundDialog(r, false) }
                         else { tab = VehicleTab.CHECK; openRoundDialog(r, true) }
@@ -366,12 +406,30 @@ fun VehicleChecklistScreen(
                     onWrite = { r -> openRoundDialog(r, true) },
                     onView = { r -> openRoundDialog(r, false) },
                 )
+                VehicleTab.INSPECT_BLACKBOX -> InspectionVehicleTab(
+                    repo = repo, session = session, vehicle = vehicle, branchName = branchName,
+                    allInspections = inspections, type = "blackbox", onChanged = { reloadKey++ },
+                )
+                VehicleTab.INSPECT_LADDER -> InspectionVehicleTab(
+                    repo = repo, session = session, vehicle = vehicle, branchName = branchName,
+                    allInspections = inspections, type = "ladder", onChanged = { reloadKey++ },
+                )
+                VehicleTab.INSPECT_EXTINGUISHER -> InspectionVehicleTab(
+                    repo = repo, session = session, vehicle = vehicle, branchName = branchName,
+                    allInspections = inspections, type = "extinguisher", onChanged = { reloadKey++ },
+                    openCreateSignal = extCreateSignal,
+                )
                 VehicleTab.NEWS -> NewsTabContent(
                     news = safetyNews,
                     newsView = newsView,
                     onPlay = requestNewsPlay,
                 )
-                VehicleTab.HISTORY -> HistoryTabContent(history = history)
+                VehicleTab.HISTORY -> HistoryTabContent(
+                    history = history,
+                    inspections = inspections,
+                    onCheckClick = { sub -> historyDetailCheck = sub },
+                    onInspectClick = { insp -> historyDetailInsp = insp },
+                )
             }
         }
     }
@@ -414,30 +472,92 @@ fun VehicleChecklistScreen(
             onDismiss = { stationaryItem = null },
         )
     }
+
+    // v1.2.0: 제출기록 상세 → [내용 수정]
+    historyDetailCheck?.let { sub ->
+        CheckHistoryDetailDialog(
+            sub = sub,
+            onDismiss = { historyDetailCheck = null },
+            onEdit = { historyDetailCheck = null; historyEditCheck = sub },
+        )
+    }
+    historyEditCheck?.let { sub ->
+        CheckRoundDialog(
+            repo = repo, session = session, date = sub.date,
+            round = SafetyRound(null, sub, sub.id, sub.safetyMessages.ifEmpty { DEFAULT_SAFETY_MESSAGES }, true),
+            vehicle = vehicle, templates = templates, roleLabel = roleLabel, roleIga = roleIga,
+            startEdit = true,
+            onDismiss = { submitted ->
+                historyEditCheck = null
+                if (submitted) { info = "안전체크를 수정했습니다."; reloadKey++ }
+            },
+        )
+    }
+    historyDetailInsp?.let { insp ->
+        InspectionDetailDialog(
+            branchName = branchName,
+            callsign = vehicle?.callsign ?: insp.callsign,
+            area = vehicle?.area ?: insp.area,
+            inspections = inspections.filter { it.vehicleId == insp.vehicleId },
+            type = insp.type,
+            onDismiss = { historyDetailInsp = null },
+            onEdit = { historyDetailInsp = null; historyEditInsp = it },
+        )
+    }
+    historyEditInsp?.let { insp ->
+        InspectionFormDialog(
+            repo = repo, session = session, vehicle = vehicle, branchName = branchName,
+            type = insp.type, existing = insp,
+            onDismiss = { historyEditInsp = null },
+            onSaved = {
+                historyEditInsp = null
+                info = "${insp.schema.menuLabel}을(를) 수정했습니다."
+                reloadKey++
+            },
+        )
+    }
+
+    // v1.2.0: 분기 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출 자동 팝업
+    if (showExtPopup) {
+        AlertDialog(
+            onDismissRequest = { showExtPopup = false },
+            title = { Text("🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 1~2일)", fontWeight = FontWeight.Bold) },
+            text = { Text("이번 분기 소화기 점검을 아직 제출하지 않았습니다. 정차 중 점검 후 제출해 주세요.") },
+            confirmButton = {
+                Button(onClick = {
+                    showExtPopup = false
+                    tab = VehicleTab.INSPECT_EXTINGUISHER
+                    extCreateSignal += 1
+                }) { Text("지금 작성하기") }
+            },
+            dismissButton = { TextButton(onClick = { showExtPopup = false }) { Text("나중에") } },
+        )
+    }
 }
 
-/* ======================= 상단 4개 탭 바 ======================= */
+/* ======================= 상단 7개 탭 바 (가로 스크롤 LazyRow 칩 바) ======================= */
 @Composable
 private fun VehicleTabBar(tab: VehicleTab, onSelect: (VehicleTab) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            VehicleTab.values().forEach { t ->
+            items(VehicleTab.values().toList()) { t ->
                 val selected = tab == t
+                val text = if (t.label.endsWith("점검")) t.label else "${t.icon} ${t.label}"
                 Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     shape = RoundedCornerShape(50),
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable { onSelect(t) },
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onSelect(t) },
                 ) {
                     Text(
-                        "${t.icon} ${t.label}",
-                        modifier = Modifier.padding(vertical = 8.dp),
+                        text,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         maxLines = 1,
                     )
                 }
@@ -475,6 +595,8 @@ private fun HomeTabContent(
     onRefresh: () -> Unit,
     onOpenMessageCard: () -> Unit,
     onRoundClick: (SafetyRound) -> Unit,
+    onOpenNews: () -> Unit,
+    newsView: NewsView?,
 ) {
     val sc = currentRound?.schedule
     val msgs = currentRound?.messages ?: DEFAULT_SAFETY_MESSAGES
@@ -547,6 +669,27 @@ private fun HomeTabContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        // ---- v1.2.0: 오늘의 안전 뉴스 바로가기 (카드 클릭 → 안전뉴스 탭) + 오늘 시청 현황 배지 ----
+        Surface(
+            color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenNews),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("📺 오늘의 안전 뉴스 바로가기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    val done = if (newsView != null && newsView.viewCount > 0) newsView.distinctCount else 0
+                    if (done > 0) StatusPill("오늘 시청 ${done}/3건", PillBlueBg, PillBlueFg)
+                    else StatusPill("오늘 시청 0/3건", PillGrayBg, PillGrayFg)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "공식 방송사 교통·안전사고 뉴스 영상을 확인하세요. 눌러서 안전뉴스 탭으로 이동.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -810,44 +953,130 @@ private fun NewsTabContent(
     }
 }
 
-/* ======================= 탭 4: 제출기록 ======================= */
+/* ======================= 탭: 제출기록 (v1.2.0: 일일 안전체크 + 정기점검 3종 → 상세 팝업 · 내용 수정) ======================= */
+private data class HistoryEntry(val at: Long, val sub: CheckSubmission?, val insp: MonthlyInspection?)
+
 @Composable
-private fun HistoryTabContent(history: List<CheckSubmission>) {
+private fun HistoryTabContent(
+    history: List<CheckSubmission>,
+    inspections: List<MonthlyInspection>,
+    onCheckClick: (CheckSubmission) -> Unit,
+    onInspectClick: (MonthlyInspection) -> Unit,
+) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
         Text("내 최근 제출 기록", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "카드를 누르면 상세 보기 · [내용 수정]으로 다시 고칠 수 있습니다. (일일 안전체크 + 블랙박스·사다리·소화기 점검)",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(Modifier.height(6.dp))
-        if (history.isEmpty()) EmptyHint("아직 제출 기록이 없습니다.")
-        history.forEach { h ->
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(TimeUtils.dayLabel(h.date), fontWeight = FontWeight.SemiBold)
-                        if (!h.scheduledTime.isNullOrBlank()) {
-                            Text(
-                                "알림 시각 ${h.scheduledTime}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+        val entries = (history.map { HistoryEntry(it.submittedAt, it, null) } + inspections.map { HistoryEntry(it.createdAtMs, null, it) })
+            .sortedByDescending { it.at }
+        if (entries.isEmpty()) EmptyHint("아직 제출 기록이 없습니다.")
+        entries.take(30).forEach { e ->
+            val sub = e.sub
+            val insp = e.insp
+            if (sub != null) {
+                SectionCard(Modifier.clickable { onCheckClick(sub) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(TimeUtils.dayLabel(sub.date), fontWeight = FontWeight.SemiBold)
+                            if (!sub.scheduledTime.isNullOrBlank()) {
+                                Text("알림 시각 ${sub.scheduledTime}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
+                        StatusPill("제출 완료 ${TimeUtils.formatClock(sub.submittedAt)}", PillGreenBg, PillGreenFg)
                     }
-                    StatusPill("제출 완료 ${TimeUtils.formatClock(h.submittedAt)}", PillGreenBg, PillGreenFg)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "일일 안전체크 · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 체크 ${sub.checkedMessageIndices.size}/${sub.safetyMessages.size}" +
+                            (if (sub.weather.isNotBlank()) " · 날씨 ${sub.weather}" else "") +
+                            (if (sub.hasPhoto) " · 사진 있음" else ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (sub.memo.isNotBlank()) Text("메모: ${sub.memo}", style = MaterialTheme.typography.bodySmall)
+                    Text("눌러서 상세 보기 · 내용 수정 ▸", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "BP근무자 ${h.workerName.ifBlank { "-" }} · 문구 체크 ${h.checkedMessageIndices.size}/${h.safetyMessages.size} · " +
-                        "'$CONFIRM_TEXT' 입력 " + (if (isConfirmTextValid(h.confirmText)) "✓" else "-") +
-                        (if (h.weather.isNotBlank()) " · 날씨 ${h.weather}" else "") +
-                        (if (h.hasPhoto) " · 사진 있음" else " · 사진 없음"),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (h.memo.isNotBlank()) Text("메모: ${h.memo}", style = MaterialTheme.typography.bodySmall)
+            } else if (insp != null) {
+                val schema = insp.schema
+                SectionCard(Modifier.clickable { onInspectClick(insp) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${schema.icon} ${schema.menuLabel}", fontWeight = FontWeight.SemiBold)
+                            Text("${insp.date} · 제출 ${TimeUtils.formatClock(insp.createdAtMs)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (insp.issues.isNotEmpty()) StatusPill("이상 ${insp.issues.size}건", PillRedBg, PillRedFg)
+                        else StatusPill("양호", PillGreenBg, PillGreenFg)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    if (insp.issues.isNotEmpty()) {
+                        Text("불량 ${insp.issues.size}건 · " + insp.issues.joinToString(", ") { it.first.label }, style = MaterialTheme.typography.bodySmall, color = PillRedFg, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("${schema.items.size}개 항목 모두 양호", style = MaterialTheme.typography.bodySmall, color = PillGreenFg, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (insp.notes.isNotBlank()) Text("기타: ${insp.notes}", style = MaterialTheme.typography.bodySmall)
+                    Text("눌러서 상세 보기 · 내용 수정 ▸", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** 일일 안전체크 제출 상세 팝업 — 전체 항목·날씨·사진 확대 + [내용 수정] */
+@Composable
+private fun CheckHistoryDetailDialog(sub: CheckSubmission, onDismiss: () -> Unit, onEdit: () -> Unit) {
+    var zoom by remember { mutableStateOf<String?>(null) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
+                Text("안전체크 제출 상세", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    TimeUtils.dayLabel(sub.date) + (sub.scheduledTime?.takeIf { it.isNotBlank() }?.let { " · 알림 $it" } ?: "") + " · 제출 ${TimeUtils.formatStamp(sub.submittedAt)}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                SectionCard {
+                    Text("BP근무자 ${sub.workerName.ifBlank { "-" }}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("확인한 안전 문구 (${sub.checkedMessageIndices.size}/${sub.safetyMessages.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    sub.safetyMessages.forEachIndexed { i, m ->
+                        val ok = i in sub.checkedMessageIndices
+                        Text((if (ok) "✓ " else "- ") + m, style = MaterialTheme.typography.bodySmall, color = if (ok) PillGreenFg else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (sub.checkedItems.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("오늘의 안전 체크리스트", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        sub.checkedItems.forEach { Text("✓ $it", style = MaterialTheme.typography.bodySmall, color = PillGreenFg) }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("✓ '$CONFIRM_TEXT' 입력 완료 (${sub.confirmText})", style = MaterialTheme.typography.bodySmall)
+                    if (sub.weather.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        StatusPill("날씨·환경 ${sub.weather}", PillBlueBg, PillBlueFg)
+                    }
+                    if (sub.memo.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("특이사항: ${sub.memo}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (sub.hasPhoto && sub.photoBase64 != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("현장 사진 (눌러서 확대)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        PhotoThumbnail(photoBase64 = sub.photoBase64, size = 120, onClick = { zoom = sub.photoBase64 })
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onEdit, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("내용 수정", fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+            }
+        }
+    }
+    zoom?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoom = null }) }
 }
 
 /* ======================= 회차 작성 / 보기 / 수정 다이얼로그 ======================= */
