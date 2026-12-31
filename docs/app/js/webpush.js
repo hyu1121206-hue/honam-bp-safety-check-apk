@@ -3,7 +3,20 @@
 // Firestore web_push_subscriptions/{uid} 에 저장합니다.
 import { WEB_PUSH_VAPID_PUBLIC_KEY } from "./config.js";
 import * as core from "./core.js";
-import { el, clear, Pill, toast, routeError } from "./util.js";
+import { el, clear, Pill, toast, routeError, showModal } from "./util.js";
+
+// 차량 로그인 직후 "알림 켜기" 유도 팝업 — '나중에'를 누르면 이번 세션(탭) 동안만 다시 안 띄웁니다.
+const PUSH_PROMPT_SNOOZE_KEY = "honam_push_prompt_snoozed";
+export const PUSH_PROMPT_TITLE = "🔔 안전 알림 켜기 (딱 1번만 설정)";
+export const PUSH_PROMPT_TEXT = "출동 전 예약 시각에 잠금화면으로 안전 확인 알림을 받으려면 아래 [알림 켜기]를 누르고 허용해 주세요. 한 번만 켜면 다음부터는 자동으로 알림이 옵니다.";
+export const PUSH_PROMPT_IOS_TEXT = "아이폰은 Safari 공유(□↑) → [홈 화면에 추가] 후 켜 주세요.";
+
+export function isPushPromptSnoozed() {
+  try { return sessionStorage.getItem(PUSH_PROMPT_SNOOZE_KEY) === "1"; } catch { return false; }
+}
+export function snoozePushPrompt() {
+  try { sessionStorage.setItem(PUSH_PROMPT_SNOOZE_KEY, "1"); } catch {}
+}
 
 export function isIOS() {
   const ua = navigator.userAgent || "";
@@ -77,6 +90,80 @@ export async function enableWebPush(session) {
   } catch (e) {
     return { ok: false, message: "알림 설정 실패: " + routeError(e) };
   }
+}
+
+/**
+ * 차량(호출부) 로그인 직후 알림 유도 팝업을 띄워야 하는지 판단합니다.
+ * - 이미 구독이 완료돼 있고 권한이 granted 이면 절대 안 띄움.
+ * - 권한이 denied(차단)면 다시 요청할 수 없으므로 안 띄움.
+ * - 이번 세션에서 '나중에'를 눌렀으면 안 띄움.
+ * - 아이폰 비-standalone(사파리 탭)은 홈 화면 추가 안내가 필요하므로 띄움.
+ * - 그 외(구독 전 / 권한 default)는 띄움.
+ */
+export async function needsPushOnboarding(session) {
+  if (!session || session.role !== "vehicle") return false;
+  if (isPushPromptSnoozed()) return false;
+  if (isIOS() && !isStandalone()) return true;
+  if (!pushSupported()) return false;
+  if (Notification.permission === "denied") return false;
+  if (Notification.permission === "granted") {
+    const sub = await getCurrentSubscription();
+    if (sub) return false;
+  }
+  return true;
+}
+
+/**
+ * 차량 로그인 직후 자동으로 띄우는 알림 켜기 유도 팝업.
+ * [알림 켜기] → enableWebPush(기존 구독 로직) → 성공 시 팝업 닫고 완료 토스트.
+ * [나중에] → 이번 세션 동안 닫음(위쪽 '🔔 알림 받기' 카드로 언제든 다시 켤 수 있음).
+ */
+export async function showPushOnboardingPrompt(session, { onEnabled } = {}) {
+  if (!(await needsPushOnboarding(session))) return false;
+  if (document.querySelector(".modal-overlay[data-push-prompt]")) return false;
+
+  const body = el("div", {});
+  body.appendChild(el("p", {
+    style: { margin: "0", fontWeight: "700", lineHeight: "1.55", color: "var(--navy)" },
+    text: PUSH_PROMPT_TEXT,
+  }));
+  if (isIOS() && !isStandalone()) {
+    body.appendChild(el("div", { class: "banner banner-info mt10", style: { fontWeight: "700" }, text: PUSH_PROMPT_IOS_TEXT }));
+  }
+  const noteEl = el("div", { class: "small mt10", style: { color: "var(--red)", fontWeight: "700", display: "none" } });
+  body.appendChild(noteEl);
+
+  const modal = showModal({
+    title: PUSH_PROMPT_TITLE,
+    body,
+    dismissable: false,
+    actions: [
+      {
+        label: "알림 켜기",
+        kind: "primary",
+        onClick: async () => {
+          noteEl.style.display = "none"; noteEl.textContent = "";
+          const r = await enableWebPush(session);
+          if (r.ok) {
+            toast(r.message || "알림을 켰습니다. 예약 시각에 잠금화면 알림이 옵니다.", "ok");
+            if (onEnabled) { try { onEnabled(); } catch {} }
+            return undefined; // 팝업 닫기
+          }
+          toast(r.message, "error");
+          noteEl.textContent = r.message;
+          noteEl.style.display = "block";
+          return true; // 실패 시 팝업 유지(다시 시도 또는 나중에)
+        },
+      },
+      {
+        label: "나중에",
+        kind: "outline",
+        onClick: () => { snoozePushPrompt(); },
+      },
+    ],
+  });
+  if (modal && modal.overlay) modal.overlay.dataset.pushPrompt = "1";
+  return true;
 }
 
 export async function disableWebPush(session) {

@@ -7,7 +7,7 @@ import {
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, routeError, showModal,
 } from "./util.js";
 import * as core from "./core.js";
-import { buildWebPushCard } from "./webpush.js";
+import { buildWebPushCard, showPushOnboardingPrompt } from "./webpush.js";
 
 export async function renderVehicle(root, { session, onLogout }) {
   const todayStr = today();
@@ -33,6 +33,7 @@ export async function renderVehicle(root, { session, onLogout }) {
   root.appendChild(bodyEl);
 
   let submitBtn = null, hintEl = null, workerLabel = null, confirmHint = null;
+  let pushPromptChecked = false;
 
   if (!branchId || !vehicleId) {
     bodyEl.appendChild(el("div", { class: "card" }, [
@@ -68,6 +69,11 @@ export async function renderVehicle(root, { session, onLogout }) {
     }
     state.loading = false;
     render();
+    // 차량 로그인 직후 알림(웹 푸시)이 아직 안 켜져 있으면 '알림 켜기' 유도 팝업을 자동 표시 (세션당 1번 확인)
+    if (!pushPromptChecked) {
+      pushPromptChecked = true;
+      showPushOnboardingPrompt(session, { onEnabled: () => { render(); } }).catch(() => {});
+    }
   }
 
   function messages() {
