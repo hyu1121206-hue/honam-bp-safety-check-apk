@@ -108,12 +108,14 @@ fun roundStatusSummary(rounds: List<SafetyRound>): RoundStatusSummary {
     return RoundStatusSummary(total, done, unsubmitted, missed, pending, submittedAny)
 }
 
-/** v1.2.8: 차량 상태 배지 — 실제 회차별 미제출이 있으면 '제출 완료'가 아니라 '미제출 N회' */
+/** v1.2.8: 차량 상태 배지 — 실제 회차별 미제출이 있으면 '제출 완료'가 아니라 '미제출 N회'
+ *  v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 '발송 알림 없음'(회색) */
 fun vehicleStatusBadge(
     rounds: List<SafetyRound>,
     submissions: List<CheckSubmission>,
     hasReceipt: Boolean = false,
 ): StatusBadge {
+    if (rounds.isEmpty()) return StatusBadge("발송 알림 없음", PillGrayBg, PillGrayFg)
     val st = roundStatusSummary(rounds)
     return when {
         st.unsubmitted > 0 -> StatusBadge("미제출 ${st.unsubmitted}회", PillRedBg, PillRedFg)
@@ -180,7 +182,7 @@ fun VehicleRoundBadges(
         total > 0 -> "안전메시지 체크: $done / ${total}회 완료"
         summary.pending > 0 -> "안전메시지 체크: 발송 전 (예정 ${summary.pending}회)"
         summary.missed > 0 -> "안전메시지 체크: 발송 놓침 ${summary.missed}회"
-        else -> "안전메시지 체크: 발송 회차 없음"
+        else -> "안전메시지 체크: 발송 알림 없음"
     }
     val (sumBg, sumFg) = when {
         total > 0 -> when {
@@ -209,7 +211,7 @@ fun VehicleRoundBadges(
             Spacer(Modifier.height(5.dp))
             if (rounds.isEmpty()) {
                 Text(
-                    "이 날짜에는 알림 회차가 없습니다.",
+                    "이 날짜에는 발송된 안전 알림이 없습니다.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

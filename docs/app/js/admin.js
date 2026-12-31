@@ -281,26 +281,29 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
     const newsViewByVehicle = new Map((state.newsViews || []).map((n) => [n.vehicleId, n]));
     const subsAllByVehicle = groupSubmissionsByVehicle(state.submissions);
     // v1.2.8: 상단 전체 제출 현황도 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다(모순 수정)
-    let done = 0;
+    // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 '미제출'이 아니라 '발송 알림 없음'(회색)으로 따로 집계
+    let done = 0, noAlarm = 0;
     for (const v of activeVehicles) {
       const vRounds = roundsOfVehicle(v.branchId, state.date, v.id, state.schedules.get(v.branchId) || [], subsAllByVehicle.get(v.id) || []);
       const vst = roundStatusSummary(vRounds);
+      if (!vRounds.length) { noAlarm += 1; continue; }
       if (vst.unsubmitted === 0 && (subsAllByVehicle.get(v.id) || []).length > 0) done += 1;
     }
     const total = activeVehicles.length;
+    const targetTotal = total - noAlarm;
     const receivedCount = activeVehicles.filter((v) => receiptByVehicle.has(v.id)).length;
     const sentVehicleIds = activeVehicles.filter((v) => (state.schedules.get(v.branchId) || []).some((s) => s.isSent)).map((v) => v.id);
     const notReceived = sentVehicleIds.filter((id) => !receiptByVehicle.has(id) && !submittedIds.has(id)).length;
-    const rate = total ? Math.round((done / total) * 100) : 0;
+    const rate = targetTotal ? Math.round((done / targetTotal) * 100) : 0;
 
     const sum = card(
       el("div", { class: "row row-between" }, [
         el("div", { class: "title", style: { margin: 0 }, text: "전체 제출 현황" }),
         button("새로고침", load, "outline", { class: "btn btn-outline btn-sm" }),
       ]),
-      el("div", { class: "small mt6", text: `${state.date} · 등록 차량 ${total}대 중 ${done}대 제출 (${rate}%)` }),
+      el("div", { class: "small mt6", text: `${state.date} · 등록 차량 ${total}대 · 발송 대상 ${targetTotal}대 중 ${done}대 제출 (${rate}%)` }),
       el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: rate + "%" } })]),
-      el("div", { class: "small muted", text: `미제출 ${total - done}대 · 지사 ${activeBranches.length}곳` }),
+      el("div", { class: "small muted", text: `미제출 ${targetTotal - done}대 · 발송 알림 없음 ${noAlarm}대 · 지사 ${activeBranches.length}곳` }),
       el("div", { class: "small muted", text: `가입 완료 ${activeVehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${activeVehicles.filter((v) => !v.joinCompleted).length}대 · 로그인 중 ${activeVehicles.filter((v) => v.isLoggedIn).length}대` }),
       el("div", { class: "mt6", style: { fontWeight: "800", color: "var(--royal)" }, text: `대상 ${total}대 · 수신 ${receivedCount}대 · 제출 ${done}대 · 미수신 ${notReceived}대` }),
       el("div", { class: "small muted", text: "수신 = 푸시 수신·알림 열람·체크리스트 화면 열기 기록 있음 / 미수신 = 발송 완료 후 수신 기록 없음(발송 전 소팀 제외)" }),
@@ -340,7 +343,7 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
         el("div", { class: "small", style: { fontWeight: "700", color: sched && sched.isSent ? "var(--green)" : sched && sched.isMissed ? "var(--red)" : "var(--muted)" }, text: schedText }),
       ]);
       if (collapsed) {
-        headMain.appendChild(el("div", { class: "small muted", style: { marginTop: "2px" }, text: `안전메시지 체크 ${brSum.doneSlots} / ${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대 · 예정 ${brSum.pendingSlots}회` }));
+        headMain.appendChild(el("div", { class: "small muted", style: { marginTop: "2px" }, text: `안전메시지 체크 ${brSum.doneSlots} / ${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대 · 예정 ${brSum.pendingSlots}회` + (vehicles.length - brSum.targetVehicles > 0 ? ` · 발송 알림 없음 ${vehicles.length - brSum.targetVehicles}대` : "") }));
       }
       const head = el("div", {
         class: "branch-head", role: "button", tabindex: "0", "aria-expanded": collapsed ? "false" : "true",

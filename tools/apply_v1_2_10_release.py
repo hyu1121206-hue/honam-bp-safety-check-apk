@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "03fe1705e5c5bbfc41679994b7db00a1e7275f90d1b663f549bff661794826e4"
+APK_SHA256 = "080351a2c2c3491c4c404c9632fa9d27d9dfccb583bda9c396ad6c6181b785ad"
 RELEASE_NOTES = "소화기 점검 해당 월 전체 개방: 1·4·7·10월 해당 월 내내 작성·제출 · 미제출 자동 팝업은 1~2일만"
 
 

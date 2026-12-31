@@ -62,6 +62,8 @@ export function vehicleStatusBadge(vehicle, { branchId, date, schedules, submiss
   const subs = submissions || [];
   const rounds = roundsOfVehicle(branchId, date, vehicle.id, schedules, subs);
   const st = roundStatusSummary(rounds);
+  // v1.2.10: 그날 이 차량을 대상으로 한 스케줄이 0건이면 '미제출' 대신 '발송 알림 없음'(회색)
+  if (!rounds.length) return { text: "발송 알림 없음", cls: "pill-gray" };
   if (st.unsubmitted > 0) return { text: `미제출 ${st.unsubmitted}회`, cls: "pill-red" };
   if (st.total > 0 && st.done === st.total) return { text: "제출 완료", cls: "pill-green" };
   if (st.total === 0 && subs.length > 0) return { text: "제출 완료", cls: "pill-green" };
@@ -97,7 +99,7 @@ export function branchStatusBadge(sum, { hasSchedule = false } = {}) {
 
 /**
  * 차량 카드 안전메시지 체크 구역 (v1.2.8: 별도 박스 · 날짜+시각 칩 · 제출 시각 초까지).
- *  - 요약: "안전메시지 체크: X / N회 완료" (완료 초록 · 일부 주황/빨강 · 발송 회차 없음 회색)
+ *  - 요약: "안전메시지 체크: X / N회 완료" (완료 초록 · 일부 주황/빨강 · 발송 알림 없음 회색)
  *  - 칩: ✅ MM-DD HH:mm 완료 (MM-DD HH:mm:ss) / ❌ MM-DD HH:mm 미제출 / ⚠ MM-DD HH:mm 놓침 / ⏳ MM-DD HH:mm 예정
  *  - subInfo: 예정/발송/확인(앱 열기) 시각 한 줄 서브 정보
  *  - 칩을 누르면 해당 회차 제출 상세 팝업
@@ -112,14 +114,14 @@ export function buildRoundBadges(vehicle, { branchId, date, schedules, submissio
   // v1.2.8: 발송 전(예정)만 있거나 놓침만 있는 경우도 모순 없이 안내
   const summaryText = total > 0 ? `안전메시지 체크: ${done} / ${total}회 완료`
     : (st.pending > 0 ? `안전메시지 체크: 발송 전 (예정 ${st.pending}회)`
-      : (st.missed > 0 ? `안전메시지 체크: 발송 놓침 ${st.missed}회` : "안전메시지 체크: 발송 회차 없음"));
+      : (st.missed > 0 ? `안전메시지 체크: 발송 놓침 ${st.missed}회` : "안전메시지 체크: 발송 알림 없음"));
   const summaryCls = total > 0 ? (done === total ? "pill-green" : (done === 0 ? "pill-red" : "pill-amber"))
     : (st.missed > 0 && st.pending === 0 ? "pill-red" : "pill-gray");
   block.appendChild(el("span", { class: `pill ${summaryCls} round-summary`, text: summaryText }));
 
   const row = el("div", { class: "round-chips" });
   if (!rounds.length) {
-    row.appendChild(el("span", { class: "small muted", text: "이 날짜에는 알림 회차가 없습니다." }));
+    row.appendChild(el("span", { class: "small muted", text: "이 날짜에는 발송된 안전 알림이 없습니다." }));
   }
   for (const r of rounds) {
     const sub = r.submission;

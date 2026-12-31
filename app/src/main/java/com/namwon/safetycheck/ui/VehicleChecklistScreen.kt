@@ -302,19 +302,13 @@ fun VehicleChecklistScreen(
     }
 
     // v1.2.4: 특정 날짜의 알림 회차 + 내 제출 상태 목록 (날짜별 넘김)
-    //  · 알림 예약이 하나도 없는 "오늘"은 기본 문구의 빈 회차 1개를 보여 준다(기존 동작 유지)
+    //  v1.2.10: 소팀장이 등록한 스케줄이 없는 날은 임의의 기본 회차를 만들지 않는다 — 발송 알림 없음(빈 상태)
     fun roundsForDate(date: String): List<SafetyRound> {
         if (branchId == null || vehicleId == null) return emptyList()
         val scs = allSchedules.filter { it.date == date }.sortedBy { it.time }
         val subs = allSubmissions.filter { it.date == date }
         // v1.2.5: 관리자가 삭제한 알림(스케줄)의 흔적(제출 전용 회차)은 안전체크·홈 회차 목록에서 제외 — 제출기록 탭에는 그대로 남습니다.
-        val built = repo.buildVehicleRounds(branchId, date, vehicleId, scs, subs).filter { it.schedule != null }
-        if (built.isNotEmpty()) return built
-        if (date == today) {
-            val msgs = scs.firstOrNull()?.safetyMessages?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAFETY_MESSAGES
-            return listOf(SafetyRound(null, null, "${branchId}_${today}_${vehicleId}", msgs, true))
-        }
-        return emptyList()
+        return repo.buildVehicleRounds(branchId, date, vehicleId, scs, subs).filter { it.schedule != null }
     }
     // 오늘 회차 구성(홈·알림 진입 등 기존 화면용)
     val rounds: List<SafetyRound> = remember(schedules, submissions, allSchedules, allSubmissions) {
@@ -338,8 +332,7 @@ fun VehicleChecklistScreen(
                     if (at < from || at > to) continue
                     val sentish = r.isSent || r.isSubmitted || r.schedule?.isMissed == true
                     val todayScheduled = date == today && r.schedule?.status == "scheduled"
-                    val todaySlot = date == today && r.schedule == null && r.submission == null
-                    if (sentish || todayScheduled || todaySlot) out += (date to r)
+                    if (sentish || todayScheduled) out += (date to r)
                 }
             }
             out.sortedWith(compareBy({ it.first }, { it.second.time }))
@@ -419,10 +412,16 @@ fun VehicleChecklistScreen(
     }
 
     val openRoundDialog: (SafetyRound, Boolean, String) -> Unit = { r, edit, date ->
-        message = null; info = null
-        dialogStartEdit = edit
-        dialogRoundDate = date
-        dialogRoundKey = r.key
+        // v1.2.10: 소팀장이 등록·발송한 스케줄이 없는 회차는 새로 작성할 수 없습니다 (제출기록 열람·수정은 기존처럼 허용)
+        if (r.submission == null && r.schedule == null) {
+            message = null
+            info = "오늘 발송된 안전 알림이 없습니다."
+        } else {
+            message = null; info = null
+            dialogStartEdit = edit
+            dialogRoundDate = date
+            dialogRoundKey = r.key
+        }
     }
     val goCheckTab: (Boolean) -> Unit = { openSingleIfOne ->
         tab = VehicleTab.CHECK
@@ -721,58 +720,89 @@ private fun HomeTabContent(
     val sc = currentRound?.schedule
     val msgs = currentRound?.messages ?: DEFAULT_SAFETY_MESSAGES
     val todayRounds = rounds.filter { it.schedule != null || it.submission != null }
+    // v1.2.10: 소팀장이 등록한 오늘(대상 차량 포함) 스케줄 존재 여부 — 없으면 작성 카드·버튼을 표시하지 않는다
+    val hasSchedule = todayRounds.any { it.schedule != null }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
-        // ---- 오늘(대표) 알림 시각 ----
-        SectionCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "오늘 알림 시각" + (if (todayRounds.size > 1) " · 오늘 ${todayRounds.size}회차" else ""),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                when {
-                    sc == null && currentRound?.submission == null && todayRounds.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
-                    currentRound?.isSubmitted == true && currentRound.schedule?.isSent != true -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
-                    sc?.isSent == true -> StatusPill("알림 발송됨" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                    sc?.isMissed == true -> StatusPill("알림 놓침", PillRedBg, PillRedFg)
-                    sc != null -> StatusPill("알림 예정", PillBlueBg, PillBlueFg)
-                    else -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
+        if (!hasSchedule) {
+            // ---- v1.2.10: 발송된 안전 알림이 없는 날 — 깔끔한 빈 상태만 안내 ----
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "오늘 알림",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusPill("발송 알림 없음", PillGrayBg, PillGrayFg)
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = onRefresh) { Text("새로고침") }
                 }
-                Spacer(Modifier.width(4.dp))
-                TextButton(onClick = onRefresh) { Text("새로고침") }
-            }
-            Spacer(Modifier.height(4.dp))
-            val timeText = currentRound?.time?.takeIf { it.isNotBlank() } ?: "미설정"
-            Text(
-                timeText,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (sc == null && currentRound?.submission == null) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "${roleLabel}${roleIga} 아직 오늘 알림 시각을 설정하지 않았습니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    "🔕 오늘 발송된 안전 알림이 없습니다.",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                 )
-            }
-            if (sc != null) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)",
+                    "${roleLabel}${roleIga} 오늘 안전 알림을 등록하지 않았습니다. 소팀장이 알림을 등록하면 이 화면과 [안전체크] 탭에 표시됩니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(2.dp))
+            }
+        } else {
+            // ---- 오늘(대표) 알림 시각 ----
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "오늘 알림 시각" + (if (todayRounds.size > 1) " · 오늘 ${todayRounds.size}회차" else ""),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    when {
+                        sc == null && currentRound?.submission == null && todayRounds.isEmpty() -> StatusPill("발송 알림 없음", PillGrayBg, PillGrayFg)
+                        currentRound?.isSubmitted == true && currentRound.schedule?.isSent != true -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
+                        sc?.isSent == true -> StatusPill("알림 발송됨" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                        sc?.isMissed == true -> StatusPill("알림 놓침", PillRedBg, PillRedFg)
+                        sc != null -> StatusPill("알림 예정", PillBlueBg, PillBlueFg)
+                        else -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = onRefresh) { Text("새로고침") }
+                }
+                Spacer(Modifier.height(4.dp))
+                val timeText = currentRound?.time?.takeIf { it.isNotBlank() } ?: "미설정"
                 Text(
-                    "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    timeText,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
                 )
+                if (sc == null && currentRound?.submission == null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "오늘 발송된 안전 알림이 없습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (sc != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -810,6 +840,11 @@ private fun HomeTabContent(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+
+        if (!hasSchedule) {
+            Spacer(Modifier.height(24.dp))
+            return@Column
         }
 
         Spacer(Modifier.height(10.dp))
@@ -852,7 +887,7 @@ private fun HomeTabContent(
             Spacer(Modifier.height(4.dp))
             if (todayRounds.isEmpty()) {
                 Text(
-                    "아직 오늘 알림 회차가 없습니다.",
+                    "오늘 발송된 안전 알림이 없습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -960,8 +995,8 @@ private fun CheckListTabContent(
         if (rounds.isEmpty()) {
             Spacer(Modifier.height(10.dp))
             Text(
-                if (isLast24h) "최근 24시간 안에 표시할 알림 회차가 없습니다. [◀ 이전날]로 지난 알림을 확인할 수 있습니다."
-                else "${TimeUtils.dayLabel(viewDate ?: today)}에는 알림 회차가 없습니다.",
+                if (isLast24h) "오늘 발송된 안전 알림이 없습니다. 소팀장이 안전 알림을 등록하면 이 화면에 표시됩니다."
+                else "${TimeUtils.dayLabel(viewDate ?: today)}에는 발송된 안전 알림이 없습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -974,7 +1009,7 @@ private fun CheckListTabContent(
                     DayNightPill(r.time)
                     if (r.time.isNotBlank()) Spacer(Modifier.width(6.dp))
                     Text(
-                        if (r.time.isNotBlank()) "${r.time} 알림" else "오늘 안전체크",
+                        if (r.time.isNotBlank()) "${r.time} 알림" else "안전 알림",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
@@ -1015,7 +1050,7 @@ private fun CheckListTabContent(
                         Text("보기 / 수정")
                     }
                 } else {
-                    Button(onClick = { onWrite(r, roundDate) }, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { onWrite(r, roundDate) }, enabled = r.schedule != null, modifier = Modifier.fillMaxWidth()) {
                         Text("▶ 안전체크 작성하기")
                     }
                 }
@@ -1339,7 +1374,7 @@ private fun CheckRoundDialog(
                     DayNightPill(round.time)
                     if (round.time.isNotBlank()) Spacer(Modifier.width(6.dp))
                     Text(
-                        if (round.time.isNotBlank()) "${round.time} 알림 · 안전체크" else "오늘 안전체크",
+                        if (round.time.isNotBlank()) "${round.time} 알림 · 안전체크" else "안전 알림 · 안전체크",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),

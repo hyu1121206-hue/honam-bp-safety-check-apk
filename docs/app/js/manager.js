@@ -303,14 +303,19 @@ export async function renderManager(root, { session, onLogout }) {
     host.appendChild(sumCard);
     // v1.2.6: 제출 현황 요약을 실시간 데이터로 갱신
     // v1.2.8: 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다
+    // v1.2.10: 오늘 대상 스케줄이 0건인 차량은 미제출이 아니라 '발송 알림 없음'(회색)으로 따로 집계
     const updateSummary = () => {
-      const doneNow = vehicles.filter((v) => {
+      let doneNow = 0, noAlarmNow = 0;
+      for (const v of vehicles) {
         const vSubs = subs.filter((s) => s.vehicleId === v.id);
-        const vst = roundStatusSummary(roundsOfVehicle(branchId, t0, v.id, todaySchedules, vSubs));
-        return vst.unsubmitted === 0 && vSubs.length > 0;
-      }).length;
-      const pctNow = vehicles.length ? Math.round((doneNow / vehicles.length) * 100) : 0;
-      sumTitleEl.textContent = `오늘 제출 현황  ${doneNow}/${vehicles.length}`;
+        const vRounds = roundsOfVehicle(branchId, t0, v.id, todaySchedules, vSubs);
+        if (!vRounds.length) { noAlarmNow += 1; continue; }
+        const vst = roundStatusSummary(vRounds);
+        if (vst.unsubmitted === 0 && vSubs.length > 0) doneNow += 1;
+      }
+      const targetNow = vehicles.length - noAlarmNow;
+      const pctNow = targetNow ? Math.round((doneNow / targetNow) * 100) : 0;
+      sumTitleEl.textContent = `오늘 제출 현황  ${doneNow}/${targetNow}` + (noAlarmNow ? ` · 발송 알림 없음 ${noAlarmNow}대` : "");
       sumBarEl.style.width = pctNow + "%";
       joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
     };

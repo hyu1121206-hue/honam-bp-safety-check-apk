@@ -6,7 +6,7 @@ import {
   newsViewBadge, newsViewRecentLine,
 } from "./util.js";
 import * as core from "./core.js";
-import { buildRoundBadges, vehicleStatusBadge } from "./rounds.js";
+import { buildRoundBadges, vehicleStatusBadge, roundsOfVehicle } from "./rounds.js";
 import { buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 
@@ -43,6 +43,8 @@ export function buildVehicleCardSections(vehicle, {
   const wrap = el("div", { class: "v-card" });
   const subs = submissions || [];
   const status = vehicleStatusBadge(vehicle, { branchId, date, schedules, submissions: subs, receipt });
+  // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 마지막 제출 구역도 '미제출' 대신 '발송 알림 없음'으로 안내
+  const hasScheduleToday = roundsOfVehicle(branchId, date, vehicle.id, schedules, subs).length > 0;
 
   // ---- ① 헤더 줄: [호출부호] + 가입·로그인 배지 + 우측 상태 배지 · [로그인 기록] · [전화] ----
   const main = el("div", { class: "v-head-main" }, [
@@ -113,7 +115,7 @@ export function buildVehicleCardSections(vehicle, {
     if (extras.childNodes.length) lastSec.appendChild(extras);
     if (sub.memo) lastSec.appendChild(el("div", { class: "small", style: { marginTop: "4px" }, text: "메모: " + sub.memo }));
   } else {
-    lastSec.appendChild(el("div", { class: "v-last-empty", text: `미제출 · ${prettyPhone(vehicle.phone || "")}` }));
+    lastSec.appendChild(el("div", { class: "v-last-empty", text: `${hasScheduleToday ? "미제출" : "발송 알림 없음"} · ${prettyPhone(vehicle.phone || "")}` }));
   }
   wrap.appendChild(lastSec);
 

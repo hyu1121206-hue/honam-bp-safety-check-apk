@@ -573,10 +573,17 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
     // v1.2.8: 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다
+    // v1.2.10: 오늘 대상 스케줄이 0건인 차량은 미제출이 아니라 '발송 알림 없음'(회색)으로 따로 집계
+    val roundsByVehicle = vehicles.associate { v ->
+        v.id to vehicleRoundsOf(repo, branchId, today, v.id, schedules, subsByVehicle[v.id] ?: emptyList())
+    }
+    val noAlarm = vehicles.count { (roundsByVehicle[it.id] ?: emptyList()).isEmpty() }
+    val targetTotal = vehicles.size - noAlarm
     val done = vehicles.count { v ->
         val vSubs = subsByVehicle[v.id] ?: emptyList()
-        val vst = roundStatusSummary(vehicleRoundsOf(repo, branchId, today, v.id, schedules, vSubs))
-        vst.unsubmitted == 0 && vSubs.isNotEmpty()
+        val vRounds = roundsByVehicle[v.id] ?: emptyList()
+        val vst = roundStatusSummary(vRounds)
+        vRounds.isNotEmpty() && vst.unsubmitted == 0 && vSubs.isNotEmpty()
     }
     val scs = schedules
     val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
@@ -661,10 +668,13 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
 
         Spacer(Modifier.height(8.dp))
         SectionCard {
-            Text("오늘 제출 현황  $done/${vehicles.size}", fontWeight = FontWeight.Bold)
+            Text(
+                "오늘 제출 현황  $done/$targetTotal" + (if (noAlarm > 0) " · 발송 알림 없음 ${noAlarm}대" else ""),
+                fontWeight = FontWeight.Bold,
+            )
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
-                progress = { if (vehicles.isEmpty()) 0f else done.toFloat() / vehicles.size },
+                progress = { if (targetTotal == 0) 0f else done.toFloat() / targetTotal },
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(4.dp))

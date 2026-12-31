@@ -150,23 +150,14 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return true;
   }
 
-  /** 특정 날짜(YYYY-MM-DD)의 알림 회차 + 내 제출 상태 목록 (v1.2.4: 날짜별 넘김) */
+  /** 특정 날짜(YYYY-MM-DD)의 알림 회차 + 내 제출 상태 목록 (v1.2.4: 날짜별 넘김)
+   *  v1.2.10: 소팀장이 등록한 스케줄이 없는 날은 임의의 기본 회차를 만들지 않는다 — 발송 알림 없음(빈 상태) */
   function roundsForDate(date) {
     const scs = state.allSchedules.filter((x) => x.date === date);
     const subs = state.allSubmissions.filter((x) => x.date === date);
     let list = core.buildVehicleRounds(branchId, date, vehicleId, scs, subs);
     // v1.2.5: 관리자가 삭제한 알림(스케줄)의 흔적(제출 전용 회차)은 안전체크·홈 회차 목록에서 제외 — 제출기록 탭에는 그대로 남습니다.
     list = list.filter((r) => !!r.schedule);
-    if (!list.length && date === todayStr) {
-      // 알림 예약이 하나도 없는 오늘은 기본 문구의 빈 회차 1개를 보여 준다(기존 동작 유지)
-      const msgs = [...DEFAULT_SAFETY_MESSAGES];
-      const docId = `${branchId}_${todayStr}_${vehicleId}`;
-      list = [{
-        key: docId, docId, schedule: null, submission: null, messages: msgs, isLegacySlot: true, time: "",
-        summary: msgs.length > 1 ? `${msgs[0]} 외 ${msgs.length - 1}건` : (msgs[0] || ""),
-        isSubmitted: false, isSent: false, isMissed: false,
-      }];
-    }
     return list.map((r) => Object.assign({ roundDate: date }, r));
   }
 
@@ -196,8 +187,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         if (at == null || at < from || at > to) continue;
         const isSentish = r.isSent || r.isSubmitted || r.isMissed;
         const todayScheduled = date === todayStr && !!(r.schedule && r.schedule.status === "scheduled");
-        const todaySlot = date === todayStr && !r.schedule && !r.submission; // 예약 없는 오늘 기본 빈 회차
-        if (isSentish || todayScheduled || todaySlot) out.push(Object.assign({ scheduledAtMs: at }, r));
+        if (isSentish || todayScheduled) out.push(Object.assign({ scheduledAtMs: at }, r));
       }
     }
     return out.sort((a, b) => (a.scheduledAtMs || 0) - (b.scheduledAtMs || 0));
@@ -235,27 +225,41 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const cur = core.pickCurrentRound(rs);
     const sc = cur && cur.schedule;
     const todayRounds = rs.filter((r) => r.schedule || r.submission);
+    // v1.2.10: 소팀장이 등록한 오늘(대상 차량 포함) 스케줄 존재 여부 — 없으면 작성 카드·버튼을 절대 표시하지 않는다
+    const hasSchedule = todayRounds.some((r) => !!r.schedule);
     const msgs = (cur && cur.messages) || [...DEFAULT_SAFETY_MESSAGES];
     const rl = roleLabel(), ri = roleIga();
 
-    // ---- 오늘(대표) 알림 시각 ----
-    let scPill;
-    if (!todayRounds.length) scPill = Pill.gray("미설정");
-    else if (cur.isSubmitted && !(sc && sc.isSent)) scPill = Pill.green("제출 완료");
-    else if (sc && sc.isSent) scPill = Pill.green("알림 발송됨" + (sc.sentAt ? " " + formatClock(sc.sentAt) : ""));
-    else if (sc && sc.isMissed) scPill = Pill.red("알림 놓침");
-    else if (sc) scPill = Pill.blue("알림 예정");
-    else scPill = Pill.green("제출 완료");
-    bodyEl.appendChild(card(
-      el("div", { class: "row row-between" }, [
-        el("span", { class: "small muted", text: "오늘 알림 시각" + (todayRounds.length > 1 ? ` · 오늘 ${todayRounds.length}회차` : "") }),
-        el("div", { class: "row" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
-      ]),
-      el("div", { class: "big-time", text: (cur && cur.time) || "미설정" }),
-      (!sc && !(cur && cur.submission)) ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${rl}${ri} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
-      sc ? el("div", { class: "small muted", text: `제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)` }) : null,
-      sc ? el("div", { class: "small muted mt6", text: "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다." }) : null,
-    ));
+    if (!hasSchedule) {
+      // ---- v1.2.10: 발송된 안전 알림이 없는 날 — 깔끔한 빈 상태만 안내 ----
+      bodyEl.appendChild(card(
+        el("div", { class: "row row-between" }, [
+          el("span", { class: "small muted", text: "오늘 알림" }),
+          el("div", { class: "row" }, [Pill.gray("발송 알림 없음"), el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+        ]),
+        el("div", { class: "title", style: { margin: "8px 0 0" }, text: "🔕 오늘 발송된 안전 알림이 없습니다." }),
+        el("div", { class: "small muted mt6", text: `${rl}${ri} 오늘 안전 알림을 등록하지 않았습니다. 소팀장이 알림을 등록하면 이 화면과 [안전체크] 탭에 표시됩니다.` }),
+      ));
+    } else {
+      // ---- 오늘(대표) 알림 시각 ----
+      let scPill;
+      if (!todayRounds.length) scPill = Pill.gray("발송 알림 없음");
+      else if (cur.isSubmitted && !(sc && sc.isSent)) scPill = Pill.green("제출 완료");
+      else if (sc && sc.isSent) scPill = Pill.green("알림 발송됨" + (sc.sentAt ? " " + formatClock(sc.sentAt) : ""));
+      else if (sc && sc.isMissed) scPill = Pill.red("알림 놓침");
+      else if (sc) scPill = Pill.blue("알림 예정");
+      else scPill = Pill.green("제출 완료");
+      bodyEl.appendChild(card(
+        el("div", { class: "row row-between" }, [
+          el("span", { class: "small muted", text: "오늘 알림 시각" + (todayRounds.length > 1 ? ` · 오늘 ${todayRounds.length}회차` : "") }),
+          el("div", { class: "row" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+        ]),
+        el("div", { class: "big-time", text: (cur && cur.time) || "미설정" }),
+        (!sc && !(cur && cur.submission)) ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${rl}${ri} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
+        sc ? el("div", { class: "small muted", text: `제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)` }) : null,
+        sc ? el("div", { class: "small muted mt6", text: "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다." }) : null,
+      ));
+    }
 
     // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
     bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
@@ -280,6 +284,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       el("div", { class: "small mt6 tap-hint", style: { color: "var(--royal)", fontWeight: "700" }, text: "눌러서 안전뉴스 보기 ▸" }),
     ]));
 
+    if (!hasSchedule) return; // v1.2.10: 스케줄이 없으면 오늘의 안전 메시지 카드·회차 요약을 표시하지 않습니다
+
     // ---- 오늘의 안전 메시지 (탭하면 안전체크 탭으로 이동 · 미제출 회차가 1건이면 바로 작성창) ----
     bodyEl.appendChild(el("div", {
       class: "card card-yellow card-clickable",
@@ -302,7 +308,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     // ---- 오늘 회차별 제출 현황 요약 ----
     const sum = card(el("div", { class: "title", text: "오늘 회차별 제출 현황" }));
     if (!todayRounds.length) {
-      sum.appendChild(el("div", { class: "small muted", text: "아직 오늘 알림 회차가 없습니다." }));
+      sum.appendChild(el("div", { class: "small muted", text: "오늘 발송된 안전 알림이 없습니다." }));
     } else {
       for (const r of [...todayRounds].sort((a, b) => String(a.time).localeCompare(String(b.time)))) {
         sum.appendChild(el("div", {
@@ -325,11 +331,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   function goCheck() {
     state.tab = "check"; state.message = null; state.info = null;
     render();
-    const unsubmitted = computeRounds().filter((r) => !r.isSubmitted);
+    // v1.2.10: 소팀장 스케줄이 있는 회차만 작성 모달을 연다
+    const unsubmitted = computeRounds().filter((r) => r.schedule && !r.isSubmitted);
     if (unsubmitted.length === 1) openCheckDialog(unsubmitted[0], true);
   }
 
   function openRoundFromHome(r) {
+    if (!r || !r.schedule) return; // v1.2.10: 스케줄 없는 임의 회차는 열지 않음
     state.tab = "check"; state.message = null; state.info = null;
     render();
     openCheckDialog(r, !r.isSubmitted);
@@ -368,7 +376,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       bodyEl.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: `체크리스트 항목이 아직 없습니다. ${roleLabel()} 또는 본부 관리자에게 문의하세요.` }));
     }
     if (!rs.length) {
-      bodyEl.appendChild(el("div", { class: "empty mt6", text: is24 ? "최근 24시간 안에 표시할 알림 회차가 없습니다. [◀ 이전날]로 지난 알림을 확인할 수 있습니다." : `${dayLabel(viewDate)}에는 알림 회차가 없습니다.` }));
+      bodyEl.appendChild(el("div", { class: "empty mt6", text: is24
+        ? "오늘 발송된 안전 알림이 없습니다. 소팀장이 안전 알림을 등록하면 이 화면에 표시됩니다."
+        : `${dayLabel(viewDate)}에는 발송된 안전 알림이 없습니다.` }));
     }
     for (const r of rs) {
       const sub = r.submission;
@@ -377,7 +387,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       c.appendChild(el("div", { class: "row row-between" }, [
         el("div", { class: "row row-wrap" }, [
           timeBadge(r.time),
-          el("strong", { style: { fontSize: "16px" }, text: r.time ? `${r.time} 알림` : "오늘 안전체크" }),
+          el("strong", { style: { fontSize: "16px" }, text: r.time ? `${r.time} 알림` : "안전 알림" }),
         ]),
         roundStatusPill(r),
       ]));
@@ -393,7 +403,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       c.appendChild(el("div", { class: "mt10" }, [
         r.isSubmitted
           ? button("보기 / 수정", () => openCheckDialog(r, false, rDate), "outline", { class: "btn btn-outline btn-block" })
-          : button("▶ 안전체크 작성하기", () => openCheckDialog(r, true, rDate), "primary", { class: "btn btn-primary btn-block" }),
+          : button("▶ 안전체크 작성하기", () => openCheckDialog(r, true, rDate), "primary", { class: "btn btn-primary btn-block", disabled: !r.schedule }),
       ]));
       bodyEl.appendChild(c);
     }
@@ -892,6 +902,11 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   /* ---------------- 회차 작성 / 보기 / 수정 모달 ---------------- */
   function openCheckDialog(round, startEdit, dateOverride = null) {
     if (dialogOpen) return;
+    // v1.2.10: 소팀장이 등록·발송한 스케줄이 없는 회차는 새로 작성할 수 없습니다 (제출기록 열람·수정은 기존처럼 허용)
+    if (!round || (!round.submission && !round.schedule)) {
+      toast("오늘 발송된 안전 알림이 없습니다.", "info");
+      return;
+    }
     dialogOpen = true;
     const subDate = dateOverride || todayStr; // v1.2.0: 제출기록(과거 날짜) 상세 → 내용 수정 시 원래 날짜 문서를 갱신
     const sub0 = round.submission;
@@ -905,7 +920,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
     const activeScheduleId = round.schedule ? round.schedule.id : null;
     const modal = showModal({
-      title: round.time ? `${round.time} 알림 · 안전체크` : "오늘 안전체크",
+      title: round.time ? `${round.time} 알림 · 안전체크` : "안전 알림 · 안전체크",
       body,
       actions: [],
       onClose: () => {

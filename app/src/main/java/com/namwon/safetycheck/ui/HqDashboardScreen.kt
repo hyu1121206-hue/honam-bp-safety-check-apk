@@ -243,15 +243,22 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val submissionsByVehicle = submissions.groupBy { it.vehicleId }
     val total = activeVehicles.size
     // v1.2.8: 상단 전체 제출 현황도 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다(모순 수정)
+    // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 '미제출'이 아니라 '발송 알림 없음'(회색)으로 따로 집계
+    val roundsByVehicle = activeVehicles.associate { v ->
+        v.id to vehicleRoundsOf(repo, v.branchId, date, v.id, schedules[v.branchId] ?: emptyList(), submissionsByVehicle[v.id] ?: emptyList())
+    }
+    val noAlarm = activeVehicles.count { (roundsByVehicle[it.id] ?: emptyList()).isEmpty() }
+    val targetTotal = total - noAlarm
     val done = activeVehicles.count { v ->
         val vSubs = submissionsByVehicle[v.id] ?: emptyList()
-        val vst = roundStatusSummary(vehicleRoundsOf(repo, v.branchId, date, v.id, schedules[v.branchId] ?: emptyList(), vSubs))
-        vst.unsubmitted == 0 && vSubs.isNotEmpty()
+        val vRounds = roundsByVehicle[v.id] ?: emptyList()
+        val vst = roundStatusSummary(vRounds)
+        vRounds.isNotEmpty() && vst.unsubmitted == 0 && vSubs.isNotEmpty()
     }
     val receivedCount = activeVehicles.count { it.id in receiptByVehicle }
     val sentVehicleIds = activeVehicles.filter { v -> (schedules[v.branchId] ?: emptyList()).any { it.isSent } }.map { it.id }.toSet()
     val notReceivedCount = sentVehicleIds.count { it !in receiptByVehicle && it !in submittedIds }
-    val rate = if (total == 0) 0f else done.toFloat() / total
+    val rate = if (targetTotal == 0) 0f else done.toFloat() / targetTotal
 
     Column(
         Modifier
@@ -317,14 +324,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 IconButton(onClick = { reloadKey++ }) { Icon(Icons.Default.Refresh, contentDescription = "새로고침") }
             }
             Text(
-                "${date} · 등록 차량 ${total}대 중 ${done}대 제출 (${(rate * 100).toInt()}%)",
+                "${date} · 등록 차량 ${total}대 · 발송 대상 ${targetTotal}대 중 ${done}대 제출 (${(rate * 100).toInt()}%)",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(progress = { rate }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
             Text(
-                "미제출 ${total - done}대 · 지사 ${activeBranches.size}곳",
+                "미제출 ${targetTotal - done}대 · 발송 알림 없음 ${noAlarm}대 · 지사 ${activeBranches.size}곳",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -468,7 +475,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
                         )
                         if (collapsed) {
                             Text(
-                                "안전메시지 체크 ${brSum.doneSlots} / ${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대 · 예정 ${brSum.pendingSlots}회",
+                                "안전메시지 체크 ${brSum.doneSlots} / ${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대 · 예정 ${brSum.pendingSlots}회" +
+                                    (if (vehicles.size - brSum.targetVehicles > 0) " · 발송 알림 없음 ${vehicles.size - brSum.targetVehicles}대" else ""),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

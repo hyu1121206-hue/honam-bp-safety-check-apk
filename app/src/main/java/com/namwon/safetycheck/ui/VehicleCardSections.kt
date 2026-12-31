@@ -217,10 +217,12 @@ fun VehicleCardSections(
                         Text("메모: ${latest.memo}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
                     }
                 } else {
+                    // v1.2.10: 그날 대상 스케줄이 0건인 차량은 '미제출' 대신 '발송 알림 없음'(회색)
+                    val noAlarm = rounds.isEmpty()
                     Text(
-                        "미제출 · ${PhoneUtils.pretty(vehicle.phone)}",
+                        (if (noAlarm) "발송 알림 없음" else "미제출") + " · ${PhoneUtils.pretty(vehicle.phone)}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (noAlarm) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 3.dp),
                     )
