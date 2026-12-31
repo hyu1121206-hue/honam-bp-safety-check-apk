@@ -241,7 +241,12 @@ def send_web_pushes(subscriptions, title, body, data, tag):
     if not subscriptions:
         return 0, 0, []
     raw_key = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
-    subject = os.environ.get("VAPID_SUBJECT", "").strip() or "https://honam-safety-on.web.app/"
+    raw_subject = os.environ.get("VAPID_SUBJECT", "").strip()
+    # pywebpush 일부 버전은 https:// URL 대신 mailto: 형식을 요구하거나 claims dict를 변조함
+    if raw_subject.startswith("mailto:"):
+        subject = raw_subject
+    else:
+        subject = "mailto:honam-safety-on@users.noreply.github.com"
     if not raw_key:
         print("    · VAPID_PRIVATE_KEY 없음 → 웹 푸시 건너뜀 (GitHub Secrets 에 등록하세요)")
         return 0, 0, []
