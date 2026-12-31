@@ -329,7 +329,7 @@ fun InspectionFormDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     (if (isEdit) "제출한 기록을 다시 고칠 수 있습니다." else
-                        if (schema.period == "quarter") "분기 1회 정기점검 (1·4·7·10월 1~2일 작성)" else "월 1회 정기점검"),
+                        if (schema.period == "quarter") "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업)" else "월 1회 정기점검"),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -496,13 +496,13 @@ fun InspectionVehicleTab(
     val schema = inspectionTypeOf(type)
     val isExt = type == "extinguisher"
     val now = InspectionPeriod.kstNow()
-    val active = !isExt || InspectionPeriod.isExtinguisherActive(now)
+    val isOpen = !isExt || InspectionPeriod.isExtinguisherOpen(now)
     val periodText = if (isExt) InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey(now))
     else InspectionPeriod.monthLabel(InspectionPeriod.monthKey(now))
     val allOfType = allInspections.filter { it.type == type }.sortedByDescending { it.createdAtMs }
     val thisPeriod = allInspections.inCurrentPeriod(type)
     val hasPreviousIssue = allOfType.any { it.issues.isNotEmpty() }
-    val canCreate = !isExt || active || hasPreviousIssue
+    val canCreate = !isExt || isOpen || hasPreviousIssue
 
     var expandedIds by remember { mutableStateOf(setOf<String>()) }
     var formOpen by remember { mutableStateOf(false) }
@@ -516,16 +516,16 @@ fun InspectionVehicleTab(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("${schema.icon} ${schema.menuLabel}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(
-            if (isExt) "분기 1회 정기점검 (1·4·7·10월 1~2일 작성) · 차량용 소화기 점검표"
+            if (isExt) "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) · 차량용 소화기 점검표"
             else "월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
         if (isExt) {
-            if (active) {
-                InspectionBanner("🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 1~2일) — ${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey(now))} 점검을 작성해 주세요.", PillGreenBg, PillGreenFg)
+            if (isOpen) {
+                InspectionBanner("🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 해당 월 내내 작성) — ${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey(now))} 점검을 ${now.monthValue}월 안에 작성해 주세요.", PillGreenBg, PillGreenFg)
             } else {
-                InspectionBanner("지금은 소화기 점검 기간이 아닙니다. 다음 분기 점검 기간: ${InspectionPeriod.nextExtinguisherPeriodLabel(now)} (1·4·7·10월 1~2일)", PillBlueBg, PillBlueFg)
+                InspectionBanner("지금은 소화기 점검 기간이 아닙니다. 다음 분기 점검 기간: ${InspectionPeriod.nextExtinguisherPeriodLabel(now)} — 1·4·7·10월 해당 월 내내 작성할 수 있습니다.", PillBlueBg, PillBlueFg)
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -557,14 +557,20 @@ fun InspectionVehicleTab(
             if (!canCreate) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "소화기 점검은 분기 기간(1·4·7·10월 1~2일)에만 작성할 수 있습니다. 이전 점검에 불량이 있으면 재점검(새 점검 생성)이 가능합니다.",
+                    "소화기 점검은 1·4·7·10월 해당 월에만 작성할 수 있습니다. 이전 점검에 불량이 있으면 재점검(새 점검 생성)이 가능합니다.",
                     style = MaterialTheme.typography.bodySmall, color = PillAmberFg, fontWeight = FontWeight.Bold,
                 )
-            } else if (isExt && !active) {
+            } else if (isExt && !isOpen) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "이전 점검에 불량이 있어 재점검(새 점검 생성)을 만들 수 있습니다.",
                     style = MaterialTheme.typography.bodySmall, color = PillAmberFg, fontWeight = FontWeight.Bold,
+                )
+            } else if (isExt) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "1·4·7·10월 해당 월 내내 점검·재점검을 만들 수 있습니다. 사진은 필수(최소 1장 · 최대 2장)입니다.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Spacer(Modifier.height(4.dp))
@@ -752,7 +758,7 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                if (isQuarter) "분기 1회 정기점검(1·4·7·10월 1~2일 작성) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
+                if (isQuarter) "분기 1회 정기점검(1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
                 else "월 1회 정기점검 기준 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -164,7 +164,7 @@ export async function renderInspectionAdminTab(host, opts = {}) {
       ]),
       el("div", { class: "small mt6", style: { fontWeight: "800", color: "var(--royal)" }, text: `대상 ${totalSum.target}대 · 완료 ${totalSum.done}대 · 불량 ${totalSum.issue}대 · 미제출 ${totalSum.none}대` }),
       el("div", { class: "small muted", text: isQuarter
-        ? "분기 1회 정기점검(1·4·7·10월 1~2일 작성) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
+        ? "분기 1회 정기점검(1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
         : "월 1회 정기점검 기준 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다." }),
     );
     // ---- 월별/분기별 엑셀(CSV) — 현재 소팀 필터 반영 ----

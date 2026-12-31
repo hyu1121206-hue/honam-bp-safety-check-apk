@@ -566,18 +566,26 @@ export function inspectionPhotoFileName(insp, index) {
   const key = sanitizeFileName(`${insp && insp.callsign ? insp.callsign : "차량"}_${String((insp && insp.date) || "").replace(/-/g, "")}_${insp ? insp.type : ""}_${index + 1}`);
   return `정기점검_${key}.jpg`;
 }
-/* ---------------- v1.2.0: 소화기 분기 점검 기간 (KST 1·4·7·10월 1~2일) ---------------- */
+/* ---------------- v1.2.0 / v1.2.10: 소화기 분기 점검 기간 (KST 1·4·7·10월) ----------------
+   v1.2.10: ① 작성·업로드 가능 기간 = 1·4·7·10월 해당 월 전체(1일~말일) · ② 미제출 자동 팝업 기간 = 1~2일 로 분리 */
 /** KST(UTC+9) 기준 연·월·일 — 기기 시간대와 무관하게 한국 시간으로 판단 */
 export function kstParts(d = new Date()) {
   const t = new Date(d.getTime() + 9 * 3600 * 1000);
   return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
 }
 export function kstDateStr(d = new Date()) { const p = kstParts(d); return `${p.y}-${pad2(p.m)}-${pad2(p.d)}`; }
-/** 소화기 분기 점검 활성 기간: 1·4·7·10월의 1일~2일(KST) */
-export function isExtinguisherActive(d = new Date()) {
+/** v1.2.10: 소화기 분기 점검 작성·업로드 가능 기간 — 1·4·7·10월 해당 월 전체(KST · 1일~말일) */
+export function isExtinguisherOpen(d = new Date()) {
+  const p = kstParts(d);
+  return EXTINGUISHER_MONTHS.includes(p.m);
+}
+/** v1.2.10: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월의 1일~2일(KST) */
+export function isExtinguisherPopupDay(d = new Date()) {
   const p = kstParts(d);
   return EXTINGUISHER_MONTHS.includes(p.m) && (p.d === 1 || p.d === 2);
 }
+/** (이전 이름 호환) isExtinguisherActive = 미제출 자동 팝업 기간 (1·4·7·10월 1~2일) */
+export function isExtinguisherActive(d = new Date()) { return isExtinguisherPopupDay(d); }
 /** 날짜 문자열("YYYY-MM-DD") → 분기 키 "YYYY-Q1" */
 export function quarterOfDateStr(dateStr) {
   const m = /^(\d{4})-(\d{2})/.exec(String(dateStr || ""));
@@ -596,14 +604,17 @@ export function plusQuarters(q, n) {
   const idx = Number(m[1]) * 4 + (Number(m[2]) - 1) + n;
   return `${Math.floor(idx / 4)}-Q${(idx % 4) + 1}`;
 }
-/** 다음 분기 점검 기간 안내 (예: "1월 1~2일" / "2027년 1월 1~2일") */
+/** 다음 분기 점검 기간 안내 (예: "4월(1~30일)" / "2027년 4월(1~30일)") — 해당 월 내내 작성 가능 */
 export function nextExtinguisherPeriodLabel(d = new Date()) {
   const p = kstParts(d);
-  if (isExtinguisherActive(d)) return `${p.m}월 ${p.d}일 (진행 중)`;
+  if (isExtinguisherOpen(d)) return `${p.m}월 (진행 중)`;
   for (let i = 1; i <= 12; i++) {
     const t = new Date(Date.UTC(p.y, p.m - 1 + i, 1));
     const mm = t.getUTCMonth() + 1, yy = t.getUTCFullYear();
-    if (EXTINGUISHER_MONTHS.includes(mm)) return `${yy === p.y ? "" : yy + "년 "}${mm}월 1~2일`;
+    if (EXTINGUISHER_MONTHS.includes(mm)) {
+      const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+      return `${yy === p.y ? "" : yy + "년 "}${mm}월(1~${last}일)`;
+    }
   }
   return "";
 }

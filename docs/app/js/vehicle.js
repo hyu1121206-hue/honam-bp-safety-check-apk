@@ -9,7 +9,7 @@ import {
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, compressInspectionImage, routeError, showModal,
   managerRoleLabel, josaIga, newsViewSummary, newsViewDistinct,
   inspectionType, inspectionLabel, inspectionIssues, inspectionItemLines, inspectionBadge, inspectionPhotoFileName,
-  kstDateStr, kstParts, isExtinguisherActive, nextExtinguisherPeriodLabel, currentQuarter, quarterLabel, quarterOfDateStr,
+  kstDateStr, kstParts, isExtinguisherOpen, isExtinguisherPopupDay, nextExtinguisherPeriodLabel, currentQuarter, quarterLabel, quarterOfDateStr,
   monthLabel, formatCallSign,
 } from "./util.js";
 import * as core from "./core.js";
@@ -413,19 +413,19 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return inspectionsOfType(type).filter((i) => (type === "extinguisher" ? i.quarter === period : i.month === period));
   }
 
-  // 분기 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출이면 자동 팝업 (한 번만)
+  // v1.2.10: 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출이면 자동 팝업 (한 번만 · 작성 기간은 해당 월 전체)
   function maybeShowExtinguisherPopup() {
     if (extPopupShown || state.loading || dialogOpen) return;
     const now = new Date();
-    if (!isExtinguisherActive(now)) return;
+    if (!isExtinguisherPopupDay(now)) return;
     const q = currentQuarter(now);
     const done = (state.inspections || []).some((i) => i.type === "extinguisher" && i.quarter === q);
     if (done) return;
     extPopupShown = true;
     const modal = showModal({
-      title: "🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 1~2일)",
+      title: "🧯 이번 분기 소화기 점검 기간입니다! (1월·4월·7월·10월)",
       body: el("div", {}, [
-        el("div", { style: { fontWeight: "700" }, text: "이번 분기 소화기 점검을 아직 제출하지 않았습니다. 정차 중 점검 후 제출해 주세요." }),
+        el("div", { style: { fontWeight: "700" }, text: "이번 분기 소화기 점검을 아직 제출하지 않았습니다. 해당 월 내 점검 후 제출해 주세요." }),
         el("div", { class: "small muted mt6", text: `${quarterLabel(q)} · 차량용 소화기 점검 ${inspectionType("extinguisher").items.length}개 항목 · 사진 필수(최대 2장)` }),
         el("div", { class: "mt10" }, [button("지금 작성하기", () => {
           modal.close();
@@ -507,12 +507,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const schema = inspectionType(type);
     const isExt = type === "extinguisher";
     const now = new Date();
-    const active = isExt ? isExtinguisherActive(now) : true;
+    const open = isExt ? isExtinguisherOpen(now) : true;
     const period = currentInspectionPeriod(type);
     const allType = inspectionsOfType(type);
     const thisPeriod = periodInspections(type);
     const hasPreviousIssue = allType.some((i) => inspectionIssues(i).length > 0);
-    const canCreate = !isExt || active || hasPreviousIssue;
+    const canCreate = !isExt || open || hasPreviousIssue;
     const periodText = isExt ? quarterLabel(period) : monthLabel(`${period}-01`);
 
     // 팝업은 기간 중 미제출 차량에게만 자동 표시 (탭 진입 시에도 재확인)
@@ -520,12 +520,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
     bodyEl.appendChild(el("div", { class: "title", text: `${schema.icon} ${schema.menuLabel}` }));
     bodyEl.appendChild(el("div", { class: "small muted mb6", text: isExt
-      ? "분기 1회 정기점검 (1·4·7·10월 1~2일 작성) · 차량용 소화기 점검표"
+      ? "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) · 차량용 소화기 점검표"
       : `월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)` }));
 
     if (isExt) {
-      if (active) bodyEl.appendChild(banner(`🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 1~2일) — ${quarterLabel(period)} 점검을 작성해 주세요.`, "ok"));
-      else bodyEl.appendChild(banner(`지금은 소화기 점검 기간이 아닙니다. 다음 분기 점검 기간: ${nextExtinguisherPeriodLabel(now)} (1·4·7·10월 1~2일)`, "info"));
+      const p = kstParts(now);
+      if (open) bodyEl.appendChild(banner(`🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 해당 월 내내 작성) — ${quarterLabel(period)} 점검을 ${p.m}월 안에 작성해 주세요.`, "ok"));
+      else bodyEl.appendChild(banner(`지금은 소화기 점검 기간이 아닙니다. 다음 분기 점검 기간: ${nextExtinguisherPeriodLabel(now)} — 1·4·7·10월 해당 월 내내 작성할 수 있습니다.`, "info"));
     }
 
     const statusCard = card(
@@ -544,9 +545,11 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
     statusCard.appendChild(el("div", { class: "mt10" }, [button("＋ 새 점검 생성", () => openInspectionForm(type), "primary", { class: "btn btn-primary btn-block btn-big", disabled: !canCreate })]));
     if (!canCreate) {
-      statusCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, text: "소화기 점검은 분기 기간(1·4·7·10월 1~2일)에만 작성할 수 있습니다. 이전 점검에 불량이 있으면 재점검(새 점검 생성)이 가능합니다." }));
-    } else if (isExt && !active) {
+      statusCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, text: "소화기 점검은 1·4·7·10월 해당 월에만 작성할 수 있습니다. 이전 점검에 불량이 있으면 재점검(새 점검 생성)이 가능합니다." }));
+    } else if (isExt && !open) {
       statusCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, text: "이전 점검에 불량이 있어 재점검(새 점검 생성)을 만들 수 있습니다." }));
+    } else if (isExt) {
+      statusCard.appendChild(el("div", { class: "small muted mt6", text: "1·4·7·10월 해당 월 내내 점검·재점검을 만들 수 있습니다. 사진은 필수(최소 1장 · 최대 2장)입니다." }));
     } else {
       statusCard.appendChild(el("div", { class: "small muted mt6", text: "매월 1회 기본 점검 · 이상이 있으면 [＋ 새 점검 생성]으로 언제든 다시 점검할 수 있습니다. 사진은 필수(최소 1장 · 최대 2장)입니다." }));
     }
@@ -564,8 +567,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const isExt = type === "extinguisher";
     const isEdit = !!existing;
     const now = new Date();
-    if (isExt && !isEdit && !isExtinguisherActive(now) && !inspectionsOfType(type).some((i) => inspectionIssues(i).length > 0)) {
-      toast("소화기 점검은 분기 기간(1·4·7·10월 1~2일)에만 작성할 수 있습니다.", "error");
+    if (isExt && !isEdit && !isExtinguisherOpen(now) && !inspectionsOfType(type).some((i) => inspectionIssues(i).length > 0)) {
+      toast("소화기 점검은 1·4·7·10월 해당 월 내내 작성할 수 있습니다. 지금은 작성 기간이 아닙니다.", "error");
       return;
     }
     dialogOpen = true;

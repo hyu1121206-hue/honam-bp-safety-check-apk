@@ -705,7 +705,7 @@ service cloud.firestore {
     }
 
     // ---------------- v1.2.0: 정기점검 (monthly_inspections/{branchId}_{type}_{YYYY-MM}_{vehicleId}_{createdAtMs}) ----------------
-    // type: blackbox(블랙박스 11항목) | ladder(사다리 8항목) | extinguisher(차량용 소화기 6항목 · 분기 1·4·7·10월 1~2일)
+    // type: blackbox(블랙박스 11항목) | ladder(사다리 8항목) | extinguisher(차량용 소화기 6항목 · 분기 1·4·7·10월 해당 월 전체 작성 · 1~2일 미제출 알림 팝업)
     //  - 차량 본인: 자기 branchId·vehicleId 문서만 get / list / create (타 차량·타 지사 403)
     //  - 소팀장: 자기 지사만 get / list · 본부·마스터: 전체 get / list / delete
     //  - 사진 필수: 최소 1장 · 최대 2장 (합계 600,000자 이하 → Firestore 1MB 문서 한도 안전)

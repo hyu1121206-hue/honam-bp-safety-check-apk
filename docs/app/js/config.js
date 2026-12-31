@@ -9,7 +9,7 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.9";
+export const APP_VERSION = "1.2.10";
 
 // v1.2.0: 차량·관리자 '정기점검' 메뉴 (월 1회 · 블랙박스/사다리 공통 구조)
 //  - 사진 필수(최소 1장 · 최대 2장) · 장당 Base64 300,000자(≈225KB) 이하로 압축 → Firestore 1MB 문서 한도 안전
@@ -62,7 +62,7 @@ export const INSPECTION_TYPES = [
     label: "소화기",
     menuLabel: "차량용 소화기 점검",
     icon: "🧯",
-    period: "quarter", // 분기 1회 (1·4·7·10월 1~2일 KST 활성)
+    period: "quarter", // 분기 1회 (1·4·7·10월 해당 월 전체 작성 · 1~2일 미제출 알림 팝업 KST)
     items: [
       { key: "lost", kind: "choice", label: "소화기는 분실되지 않았는가?", options: ["양호", "불량"] },
       { key: "pin", kind: "choice", label: "소화기 안전핀은 빠지지 않고 고정되어 있는가?", options: ["양호", "불량"] },
@@ -74,7 +74,7 @@ export const INSPECTION_TYPES = [
   },
 ];
 
-// 소화기 분기 점검 활성 기간 (KST 기준 1·4·7·10월 1~2일)
+// 소화기 분기 점검 해당 월 (KST 기준 1·4·7·10월 — v1.2.10: 작성은 해당 월 전체 · 미제출 자동 팝업은 1~2일)
 export const EXTINGUISHER_MONTHS = [1, 4, 7, 10];
 
 export function inspectionTypeOf(key) {

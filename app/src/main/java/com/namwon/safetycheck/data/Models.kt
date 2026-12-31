@@ -1089,7 +1089,7 @@ const val INSPECTION_PHOTO_MAX_SIDE_PX = 800
 /** 불량으로 보는 응답 값 */
 val INSPECTION_BAD_VALUES: Set<String> = setOf("불량", "미완료", "이상")
 
-/** 소화기 분기 점검 활성 기간 (KST 1·4·7·10월 1~2일) */
+/** 소화기 분기 점검 해당 월 (KST 1·4·7·10월 — v1.2.10: 작성은 해당 월 전체 · 미제출 자동 팝업은 1~2일) */
 val EXTINGUISHER_MONTHS: Set<Int> = setOf(1, 4, 7, 10)
 
 data class InspectionItemDef(
@@ -1163,14 +1163,17 @@ object InspectionPeriod {
     fun kstDateStr(date: LocalDate = kstNow()): String = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
     fun monthKey(date: LocalDate = kstNow()): String = "%04d-%02d".format(date.year, date.monthValue)
     fun quarterKey(date: LocalDate = kstNow()): String = "%04d-Q%d".format(date.year, (date.monthValue - 1) / 3 + 1)
-    fun isExtinguisherActive(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && (date.dayOfMonth == 1 || date.dayOfMonth == 2)
-    /** 다음 분기 점검 기간 안내 (예: "1월 1~2일" / "2027년 1월 1~2일") */
+    /** v1.2.10: 소화기 분기 점검 작성·업로드 가능 기간 — 1·4·7·10월 해당 월 전체(KST · 1일~말일) */
+    fun isExtinguisherOpen(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS
+    /** v1.2.10: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월 1~2일(KST) */
+    fun isExtinguisherPopupDay(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && (date.dayOfMonth == 1 || date.dayOfMonth == 2)
+    /** 다음 분기 점검 기간 안내 (예: "4월(1~30일)" / "2027년 4월(1~30일)") — 해당 월 내내 작성 가능 */
     fun nextExtinguisherPeriodLabel(date: LocalDate = kstNow()): String {
-        if (isExtinguisherActive(date)) return "${date.monthValue}월 ${date.dayOfMonth}일 (진행 중)"
+        if (isExtinguisherOpen(date)) return "${date.monthValue}월 (진행 중)"
         for (i in 1..12) {
             val t = LocalDate.of(date.year, date.monthValue, 1).plusMonths(i.toLong())
             if (t.monthValue in EXTINGUISHER_MONTHS) {
-                return (if (t.year == date.year) "" else "${t.year}년 ") + "${t.monthValue}월 1~2일"
+                return (if (t.year == date.year) "" else "${t.year}년 ") + "${t.monthValue}월(1~${t.lengthOfMonth()}일)"
             }
         }
         return ""

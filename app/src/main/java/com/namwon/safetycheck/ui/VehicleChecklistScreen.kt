@@ -291,11 +291,11 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // v1.2.0: 분기 1·4·7·10월 1~2일(KST) 동안 이번 분기 소화기 점검 제출이 0건이면 자동 팝업
+    // v1.2.10: 1·4·7·10월 1~2일(KST) 동안 이번 분기 소화기 점검 제출이 0건이면 자동 팝업 (작성 기간은 해당 월 전체)
     LaunchedEffect(loading, inspections) {
         if (!loading && !extPopupChecked) {
             extPopupChecked = true
-            if (InspectionPeriod.isExtinguisherActive() && inspections.inCurrentPeriod("extinguisher").isEmpty()) {
+            if (InspectionPeriod.isExtinguisherPopupDay() && inspections.inCurrentPeriod("extinguisher").isEmpty()) {
                 showExtPopup = true
             }
         }
@@ -637,12 +637,12 @@ fun VehicleChecklistScreen(
         )
     }
 
-    // v1.2.0: 분기 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출 자동 팝업
+    // v1.2.10: 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출 자동 팝업
     if (showExtPopup) {
         AlertDialog(
             onDismissRequest = { showExtPopup = false },
-            title = { Text("🧯 분기 소화기 점검 기간입니다! (1·4·7·10월 1~2일)", fontWeight = FontWeight.Bold) },
-            text = { Text("이번 분기 소화기 점검을 아직 제출하지 않았습니다. 정차 중 점검 후 제출해 주세요.") },
+            title = { Text("🧯 이번 분기 소화기 점검 기간입니다! (1월·4월·7월·10월)", fontWeight = FontWeight.Bold) },
+            text = { Text("이번 분기 소화기 점검을 아직 제출하지 않았습니다. 해당 월 내 점검 후 제출해 주세요.") },
             confirmButton = {
                 Button(onClick = {
                     showExtPopup = false
