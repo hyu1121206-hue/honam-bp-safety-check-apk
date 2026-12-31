@@ -11,7 +11,7 @@
            주행 중(GPS 15km/h 이상) 영상 시청 자동 차단 + 정차 확인 체크 폴백.
    v120-1: v1.2.0 — 차량·관리자 3종 점검 메뉴(블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검 · monthly_inspections) ·
            사진 필수 최대 2장·다운로드/공유·재점검 생성 · 소화기 분기(1·4·7·10월 1~2일) 자동 팝업 · 관리자 현황 3종 배지·소팀 필터. */
-const CACHE = 'honam-safety-on-pwa-v120-1';
+const CACHE = 'honam-safety-on-pwa-v120-2';
 const SHELL = [
   './',
   './index.html',
