@@ -395,6 +395,8 @@ async function boot() {
   if (core.isAutoLoginEnabled() || core.isLocalSessionActive() || core.isTabSessionActive()) {
     session = await core.restoreSession();
     if (!session) { core.clearTabSession(); core.clearLocalSession(); }
+    // v1.2.2: 차량 세션이 복원(앱·웹을 다시 열기만 해도)되면 isLoggedIn=true · lastLoginAtMs 갱신 → 소팀장 화면에 초록 '로그인됨'
+    else if (session.role === "vehicle") core.markVehicleLoggedIn(session).catch(() => {});
   }
   booted = true;
   route(true);

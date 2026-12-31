@@ -84,10 +84,10 @@ class SafetyRepository(private val appContext: Context? = null) {
         fun latestByVehicle(submissions: List<CheckSubmission>): Map<String, CheckSubmission> =
             submissions.groupBy { it.vehicleId }.mapValues { (_, list) -> list.maxByOrNull { it.submittedAt }!! }
 
-        /** 주간(06:00~17:59) / 야간(18:00~05:59) — 회차 배지 표시용 (v1.1.0) */
+        /** 주간(07:00~18:59) / 야간(19:00~06:59) — 회차 배지 표시용 (v1.2.2 기준 변경) */
         fun isDaytimeTime(time: String): Boolean {
             val m = TimeUtils.parseMinutes(time) ?: 0
-            return m in 360..1079
+            return m in 420..1139
         }
     }
 
@@ -413,14 +413,29 @@ class SafetyRepository(private val appContext: Context? = null) {
 
             // 가입 완료 표시 + FCM 토큰 연결 (자동으로 해당 지사 소속 차량으로 연결됨)
             val token = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+            val now = System.currentTimeMillis()
             val updates = mutableMapOf<String, Any>(
                 "registered" to true,
-                "registeredAt" to System.currentTimeMillis(),
+                "registeredAt" to (matched.registeredAt ?: now),
+                // v1.2.2: 가입·로그인 상태 — 웹앱 로그인도 가입 완료로 인정 + 실시간 로그인 배지
+                "joinedAtMs" to (matched.joinedAtMs ?: now),
+                "linkedUid" to uid,
+                "isLoggedIn" to true,
+                "lastLoginAtMs" to now,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!token.isNullOrBlank()) updates["fcmToken"] = token
             // 본인 차량 문서는 바인딩이 생긴 뒤라야 규칙(차량 본인 토큰/가입 필드만 수정)을 통과합니다.
             runCatching { col("vehicles").document(matched.id).update(updates).await() }
+            // v1.2.2: 로그인 기록 (vehicle_login_logs) — 실제 로그인 성공 시에만 기록
+            runCatching {
+                col("vehicle_login_logs").add(
+                    hashMapOf(
+                        "branchId" to matched.branchId, "vehicleId" to matched.id, "callsign" to matched.callsign,
+                        "action" to "login", "platform" to "android", "atMs" to now,
+                    )
+                ).await()
+            }
 
             LoginOutcome.Success(Session(uid, Role.VEHICLE, matched.callsign, phone, matched.branchId, matched.id))
         } catch (e: Exception) {
@@ -551,8 +566,74 @@ class SafetyRepository(private val appContext: Context? = null) {
         // 로그아웃 = 자동 로그인 해제. 다음 실행에서 로그인 화면부터 시작합니다.
         setAutoLoginEnabled(false)
         val uid = auth.currentUser?.uid
-        if (uid != null) runCatching { bindingRef(uid).delete().await() }
+        if (uid != null) {
+            // v1.2.2: 차량이 [로그아웃]을 누르면 바인딩을 지우기 전에 isLoggedIn=false + 로그인 기록(logout) 남김
+            runCatching {
+                val b = bindingRef(uid).get().await()
+                if (b.exists() && b.getString("role") == Role.VEHICLE.wire) {
+                    val vid = b.getString("vehicleId")
+                    if (!vid.isNullOrBlank()) {
+                        recordVehicleLogout(
+                            branchId = b.getString("branchId") ?: "",
+                            vehicleId = vid,
+                            callsign = b.getString("name") ?: "",
+                            platform = "android",
+                        )
+                    }
+                }
+            }
+            runCatching { bindingRef(uid).delete().await() }
+        }
         runCatching { auth.signOut() }
+    }
+
+    /** v1.2.2: 차량 로그아웃 처리 — vehicles/{id}.isLoggedIn=false · lastLogoutAtMs + vehicle_login_logs(logout) */
+    private suspend fun recordVehicleLogout(branchId: String, vehicleId: String, callsign: String, platform: String) {
+        val now = System.currentTimeMillis()
+        runCatching {
+            col("vehicles").document(vehicleId).update(
+                mapOf(
+                    "isLoggedIn" to false, "lastLogoutAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+        runCatching {
+            col("vehicle_login_logs").add(
+                hashMapOf(
+                    "branchId" to branchId, "vehicleId" to vehicleId, "callsign" to callsign,
+                    "action" to "logout", "platform" to platform, "atMs" to now,
+                )
+            ).await()
+        }
+    }
+
+    /**
+     * v1.2.2: 차량 세션 복원(앱을 다시 열었을 때) — isLoggedIn=true · lastLoginAtMs=now 갱신.
+     *  · joinedAtMs / linkedUid / registered 가 없는 기존 문서에도 자동으로 채워 가입 완료로 전환
+     *  · 세션 복원마다 로그인 기록을 도배하지 않도록 vehicle_login_logs 는 남기지 않고,
+     *    이미 로그인 상태이고 1분 이내면 쓰기를 건너뜁니다.
+     */
+    suspend fun markVehicleLoggedIn(session: Session) {
+        if (session.role != Role.VEHICLE) return
+        val vid = session.vehicleId ?: return
+        runCatching {
+            val ref = col("vehicles").document(vid)
+            val d = ref.get().await()
+            if (!d.exists()) return
+            val now = System.currentTimeMillis()
+            val last = d.safeLong("lastLoginAtMs") ?: 0L
+            if (d.safeBool("isLoggedIn") == true && now - last < 60_000L) return
+            val patch = mutableMapOf<String, Any>(
+                "isLoggedIn" to true, "lastLoginAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if ((d.safeLong("joinedAtMs") ?: 0L) <= 0L) patch["joinedAtMs"] = now
+            if (d.safeString("linkedUid").isNullOrBlank()) patch["linkedUid"] = session.uid
+            if (d.safeBool("registered") != true) {
+                patch["registered"] = true
+                if ((d.safeLong("registeredAt") ?: 0L) <= 0L) patch["registeredAt"] = now
+            }
+            ref.update(patch).await()
+        }
     }
 
     // ----------------------- 자동 로그인 설정 -----------------------
@@ -967,6 +1048,38 @@ class SafetyRepository(private val appContext: Context? = null) {
             .documents.mapNotNull { Vehicle.fromDoc(it) }
             .sortedBy { it.callsign }
 
+    /** v1.2.2: 지사 차량 목록 실시간 구독 (로그인 상태 배지 자동 반영) */
+    fun observeVehicles(branchId: String): Flow<List<Vehicle>> = callbackFlow {
+        val registration = col("vehicles").whereEqualTo("branchId", branchId)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { Vehicle.fromDoc(it) }?.sortedBy { it.callsign } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /** v1.2.2: 전체 차량 실시간 구독 (마스터·본부 현황) — branchId 별로 묶어서 사용 */
+    fun observeAllVehicles(): Flow<List<Vehicle>> = callbackFlow {
+        val registration = col("vehicles").addSnapshotListener { snap, _ ->
+            val list = runCatching {
+                snap?.documents?.mapNotNull { Vehicle.fromDoc(it) } ?: emptyList()
+            }.getOrDefault(emptyList())
+            trySend(list)
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /** v1.2.2: 차량 로그인·로그아웃 기록 — 최신순 최대 50건 (소팀장은 branchId 로 자기 지사만 조회) */
+    suspend fun listVehicleLoginLogs(vehicleId: String, branchId: String? = null, maxCount: Int = 50): List<VehicleLoginLog> {
+        val base = col("vehicle_login_logs").whereEqualTo("vehicleId", vehicleId)
+        val q = if (!branchId.isNullOrBlank()) base.whereEqualTo("branchId", branchId) else base
+        return q.get().await().documents.mapNotNull { VehicleLoginLog.fromDoc(it) }
+            .sortedByDescending { it.atMs }
+            .take(maxCount)
+    }
+
     suspend fun getVehicle(vehicleId: String): Vehicle? =
         Vehicle.fromDoc(col("vehicles").document(vehicleId).get().await())
 
@@ -1022,6 +1135,11 @@ class SafetyRepository(private val appContext: Context? = null) {
             data["registered"] = false
             data["registeredAt"] = null
             data["fcmToken"] = null
+            // v1.2.2: 번호가 바뀌면 새 번호로 다시 가입해야 하므로 로그인 상태·가입 정보 초기화
+            data["joinedAtMs"] = null
+            data["linkedUid"] = null
+            data["isLoggedIn"] = false
+            data["lastLoginAtMs"] = null
         }
         ref.set(data, SetOptions.merge()).await()
         val saved = ref.get().await()
@@ -1198,7 +1316,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         col("daily_schedules").document(schedule.id).delete().await()
     }
 
-    /** 주간(06:00~17:59) / 야간(18:00~05:59) 구분 — 표시용 배지 */
+    /** 주간(07:00~18:59) / 야간(19:00~06:59) 구분 — 표시용 배지 (v1.2.2 기준 변경) */
     fun isDaytime(time: String): Boolean = isDaytimeTime(time)
 
     /**

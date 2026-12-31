@@ -105,6 +105,18 @@ a { color: var(--royal); }
 .pill-blue { background: var(--blue-bg); color: var(--blue); }
 .pill-amber { background: var(--amber-bg); color: var(--amber); }
 .pill-gray { background: var(--gray-bg); color: var(--gray); }
+/* v1.2.2: 차량 로그인 상태 배지 — 초록 #16A34A / 빨강 #DC2626 (호잇님 지정 색상) */
+.pill-online { background: #DCFCE7; color: #16A34A; }
+.pill-offline { background: #FEE2E2; color: #DC2626; }
+/* v1.2.2: 로그인 기록 팝업 */
+.login-log-list { display: flex; flex-direction: column; gap: 2px; }
+.login-log-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.login-log-row:first-child { border-top: 0; }
+.login-log-time { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 700; flex: 1; white-space: nowrap; }
+.login-log-action { font-weight: 800; flex: none; }
+.login-log-action.on { color: #16A34A; }
+.login-log-action.off { color: #DC2626; }
+.login-log-platform { color: var(--muted); font-size: 12px; flex: none; white-space: nowrap; }
 
 /* 배너 */
 .banner { border-radius: 10px; padding: 10px 12px; font-size: 13.5px; margin: 8px 0; white-space: pre-wrap; }

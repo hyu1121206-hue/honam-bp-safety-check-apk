@@ -1,4 +1,4 @@
-// 공통 체크리스트 편집기(일괄 발송 예약 + 항목 관리) + 안전 문구 편집기
+// 공통 점검 항목 관리(체크리스트 문항 편집, v1.2.2 일괄 발송 예약 섹션 제거) + 안전 문구 편집기
 import {
   MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES, QUICK_TIMES,
 } from "./config.js";
@@ -97,80 +97,17 @@ export function buildSafetyMessageEditor({ messages, onChange, label = `안전 �
   return wrap;
 }
 
-/* ---------------- 체크리스트 항목 관리 + 일괄 발송(예약) ---------------- */
+/* ---------------- 점검 항목 관리 (v1.2.2: 일괄 발송 예약 섹션 제거 — 알림 예약은 [알림 시간표] 하나로 통일) ---------------- */
 export async function renderChecklistEditor(container, { session, onlyBranchId = null }) {
-  const st = {
-    items: [], branches: [], counts: new Map(), loading: true, message: null, info: null,
-    date: today(), time: "04:00", notice: "", selectedItemIds: new Set(), selectedBranchIds: new Set(), saving: false, batchMsg: null, batchErr: null,
-  };
+  const st = { items: [], loading: true, message: null };
 
   async function load() {
     st.loading = true;
     try {
-      const all = await core.listTemplates();
-      let bs = await core.listBranches();
-      bs = bs.filter((b) => b.active && (!onlyBranchId || b.id === onlyBranchId));
-      const counts = new Map();
-      for (const b of bs) {
-        try { const vs = await core.listVehicles(b.id); counts.set(b.id, vs.filter((v) => v.active).length); } catch { counts.set(b.id, 0); }
-      }
-      st.items = all; st.branches = bs; st.counts = counts;
-      st.selectedItemIds = new Set(all.filter((i) => i.active).map((i) => i.id));
-      st.selectedBranchIds = new Set(bs.map((b) => b.id));
+      st.items = await core.listTemplates();
+      st.message = null;
     } catch (e) { st.message = routeError(e); }
     st.loading = false;
-    render();
-  }
-
-  const activeItems = () => st.items.filter((i) => i.active).sort((a, b) => a.order - b.order);
-  const chosenBranches = () => st.branches.filter((b) => st.selectedBranchIds.has(b.id));
-  const chosenItems = () => activeItems().filter((i) => st.selectedItemIds.has(i.id));
-  const candidates = () => [...chosenItems().map((i) => i.text), ...(st.notice.trim() ? [st.notice] : [])].map((s) => s.trim()).filter(Boolean);
-  const finalMessages = () => packSafetyMessages(candidates());
-
-  let previewEl = null, submitBtn = null, timeWarnEl = null, targetInfoEl = null;
-
-  function updateDynamic() {
-    const fin = finalMessages();
-    const cand = candidates();
-    if (previewEl) {
-      clear(previewEl);
-      if (!fin.length) previewEl.appendChild(el("div", { class: "small", style: { color: "var(--red)" }, text: "체크리스트 항목을 1개 이상 선택하거나 추가 공지를 입력하세요." }));
-      fin.forEach((m, i) => previewEl.appendChild(el("div", { class: "small", text: `${i + 1}. ${m.replace(/\n/g, " ").slice(0, 90)}${m.length > 90 ? "…" : ""}` })));
-      if (cand.length > MAX_SAFETY_MESSAGES) previewEl.appendChild(el("div", { class: "small muted", text: `선택한 항목이 ${MAX_SAFETY_MESSAGES}개를 넘어, 앞 ${MAX_SAFETY_MESSAGES - 1}개는 그대로 · 나머지는 ${MAX_SAFETY_MESSAGES}번째 문구 하나로 합쳐 저장됩니다.` }));
-    }
-    const cb = chosenBranches(), cv = cb.reduce((n, b) => n + (st.counts.get(b.id) || 0), 0);
-    if (targetInfoEl) {
-      clear(targetInfoEl);
-      targetInfoEl.appendChild(el("div", { class: "small", style: { fontWeight: "700" }, text: "선택 소팀의 관리 호출부 전체에 동일하게 발송됩니다" }));
-      targetInfoEl.appendChild(el("div", { class: "small", text: `선택: ${cb.length}개 소팀 · 관리 호출부 ${cv}대 (소팀별 개별 차량 선택 없음)` }));
-    }
-    const passed = st.date === today() && isValidTime(st.time) && (parseMinutes(st.time) || 0) <= nowMinutes();
-    if (timeWarnEl) {
-      timeWarnEl.textContent = passed ? "오늘은 이미 지난 시각입니다. 더 늦은 시각을 고르거나 [내일]을 선택하세요." : "";
-      timeWarnEl.hidden = !passed;
-    }
-    if (submitBtn) submitBtn.disabled = !(isValidTime(st.time) && !passed && cb.length > 0 && fin.length > 0) || st.saving;
-  }
-
-  async function doBatchSend() {
-    const cb = chosenBranches(), fin = finalMessages();
-    const cv = cb.reduce((n, b) => n + (st.counts.get(b.id) || 0), 0);
-    const ok = await confirmDialog(
-      "일괄 발송(예약) 확인",
-      `${st.date} ${st.time}\n대상: ${cb.map((b) => b.displayTeamName).join(", ")} (${cb.length}개 소팀 · 관리 호출부 ${cv}대)\n안전 문구 ${fin.length}개\n미제출 차량 재알림: 5분 간격 · 최대 6회\n\n선택 소팀의 관리 호출부 전체에 동일하게 발송됩니다. 예약할까요?`,
-      { okLabel: "예약 발송" },
-    );
-    if (!ok) return;
-    st.saving = true; st.batchErr = null; st.batchMsg = null; updateDynamic(); render();
-    const res = await core.saveScheduleBatch(cb.map((b) => b.id), st.date, st.time, fin, 5, 6);
-    st.saving = false;
-    if (res.ok) {
-      const okCount = res.succeeded.length;
-      st.batchMsg = `${okCount}개 소팀에 ${st.date} ${st.time} 발송 예약 완료 (관리 호출부 ${cv}대 대상)` + (res.failed.length ? ` · 실패 ${res.failed.length}건` : "");
-      st.batchErr = res.failed.length ? res.failed.map(([bid, reason]) => `${(st.branches.find((b) => b.id === bid) || {}).displayTeamName || bid}: ${reason}`).join("\n") : null;
-      toast("발송 예약을 저장했습니다.", "ok");
-    } else { st.batchErr = res.message || "예약 저장 실패"; }
     render();
   }
 
@@ -186,7 +123,7 @@ export async function renderChecklistEditor(container, { session, onlyBranchId =
     chk.addEventListener("change", () => { active = chk.checked; });
     const errEl = el("div", { class: "banner banner-error", hidden: true });
     showModal({
-      title: item ? "체크리스트 항목 수정" : "체크리스트 항목 추가",
+      title: item ? "점검 항목 수정" : "점검 항목 추가",
       body: el("div", {}, [
         field("항목 내용", ta),
         field("순서", orderInput),
@@ -210,96 +147,17 @@ export async function renderChecklistEditor(container, { session, onlyBranchId =
     if (st.loading) { container.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
     if (st.message) container.appendChild(banner(st.message, "error"));
 
-    // ===== 일괄 발송(예약) 설정 =====
-    const bcard = card(
-      el("div", { class: "title", text: "일괄 발송(예약) 설정" }),
-      el("div", { class: "small muted", text: "체크리스트 항목·발송 시각·대상 소팀을 한 번에 골라 예약 발송합니다. 대상은 선택한 소팀이 관리하는 활성 호출부(차량) 전체이며 모두 동일하게 발송됩니다." }),
-    );
-    // ① 날짜
-    bcard.appendChild(el("div", { class: "field-label mt10", text: "① 발송 날짜" }));
-    bcard.appendChild(el("div", { class: "row" }, [
-      button("◀ 이전", () => { st.date = minusDay(st.date); st.batchErr = null; render(); }, "outline", { class: "btn btn-outline btn-sm" }),
-      el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(st.date) }),
-      button("다음날 ▶", () => { st.date = plusDays(st.date, 1); st.batchErr = null; render(); }, "outline", { class: "btn btn-outline btn-sm" }),
-    ]));
-    const t0 = today();
-    const dateChips = el("div", { class: "wrap-gap mt6" });
-    [["오늘", t0], ["내일", plusDays(t0, 1)], ["모레", plusDays(t0, 2)]].forEach(([lb, d]) => dateChips.appendChild(el("button", { type: "button", class: `chip${st.date === d ? " selected" : ""}`, text: lb, on: { click: () => { st.date = d; st.batchErr = null; render(); } } })));
-    dateChips.appendChild(el("span", { class: "small muted", style: { marginLeft: "auto", alignSelf: "center" }, text: st.date }));
-    bcard.appendChild(dateChips);
-
-    // ② 시각
-    bcard.appendChild(el("div", { class: "field-label mt10", text: "② 발송 시각" }));
-    const timeInput = el("input", { type: "time", class: "input", value: st.time, on: { change: (e) => { if (e.target.value) { st.time = e.target.value; st.batchErr = null; render(); } } } });
-    bcard.appendChild(timeInput);
-    const quick = el("div", { class: "wrap-gap mt6" });
-    for (const t of QUICK_TIMES) quick.appendChild(el("button", { type: "button", class: `chip${st.time === t ? " selected" : ""}`, text: t, on: { click: () => { st.time = t; st.batchErr = null; render(); } } }));
-    bcard.appendChild(quick);
-    timeWarnEl = el("div", { class: "small", style: { color: "var(--red)" } });
-    bcard.appendChild(timeWarnEl);
-
-    // ③ 체크리스트 항목
-    const ai = activeItems();
-    bcard.appendChild(el("div", { class: "row row-between mt10" }, [
-      el("div", { class: "field-label", text: `③ 체크리스트 항목 (선택 ${chosenItems().length}/${ai.length})` }),
-      el("div", { class: "row" }, [
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "전체 선택", on: { click: () => { st.selectedItemIds = new Set(ai.map((i) => i.id)); render(); } } }),
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "전체 해제", on: { click: () => { st.selectedItemIds = new Set(); render(); } } }),
-      ]),
-    ]));
-    if (!ai.length) bcard.appendChild(el("div", { class: "small muted", text: "사용 중인 체크리스트 항목이 없습니다. 아래에서 항목을 추가하거나 다시 사용으로 바꾸세요." }));
-    for (const item of ai) {
-      const cbx = el("input", { type: "checkbox", checked: st.selectedItemIds.has(item.id), on: { change: (e) => { if (e.target.checked) st.selectedItemIds.add(item.id); else st.selectedItemIds.delete(item.id); render(); } } });
-      bcard.appendChild(el("label", { class: "check-row" }, [cbx, el("span", { class: "grow", text: `${item.order}. ${item.text}` })]));
-    }
-
-    // ④ 추가 공지
-    bcard.appendChild(el("div", { class: "field-label mt10", text: "④ 추가 공지 (선택)" }));
-    const notice = el("textarea", { class: "input textarea", placeholder: "예: 폭설 대비 체인 확인 · 지연출발 금지", maxlength: "300" });
-    notice.value = st.notice;
-    notice.style.minHeight = "56px";
-    notice.addEventListener("input", () => { st.notice = notice.value.slice(0, 300); updateDynamic(); });
-    bcard.appendChild(notice);
-
-    // ⑤ 대상 소팀
-    bcard.appendChild(el("div", { class: "row row-between mt10" }, [
-      el("div", { class: "field-label", text: `⑤ 발송 대상 소팀 (선택 ${chosenBranches().length}/${st.branches.length})` }),
-      el("div", { class: "row" }, [
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "전체 선택", on: { click: () => { st.selectedBranchIds = new Set(st.branches.map((b) => b.id)); render(); } } }),
-        el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "전체 해제", on: { click: () => { st.selectedBranchIds = new Set(); render(); } } }),
-      ]),
-    ]));
-    if (!st.branches.length) bcard.appendChild(el("div", { class: "small muted", text: "등록된(활성) 소팀이 없습니다. [지사·소팀장] 탭에서 먼저 등록하세요." }));
-    for (const b of st.branches) {
-      const count = st.counts.get(b.id) || 0;
-      const cbx = el("input", { type: "checkbox", checked: st.selectedBranchIds.has(b.id), on: { change: (e) => { if (e.target.checked) st.selectedBranchIds.add(b.id); else st.selectedBranchIds.delete(b.id); render(); } } });
-      bcard.appendChild(el("label", { class: "check-row" }, [cbx, el("div", { class: "grow" }, [
-        el("div", { style: { fontWeight: "700" }, text: b.displayTeamName }),
-        el("div", { class: "small", style: { color: count === 0 ? "var(--red)" : "var(--muted)" }, text: `관리 호출부 ${count}대` }),
-      ])]));
-    }
-    targetInfoEl = el("div", { class: "card card-info mt6" });
-    bcard.appendChild(targetInfoEl);
-
-    bcard.appendChild(el("div", { class: "field-label mt10", text: `발송될 안전 문구 ${finalMessages().length}개` }));
-    previewEl = el("div", {});
-    bcard.appendChild(previewEl);
-    if (st.batchMsg) bcard.appendChild(banner(st.batchMsg, "ok"));
-    if (st.batchErr) bcard.appendChild(banner(st.batchErr, "error"));
-    submitBtn = button(st.saving ? "저장 중…" : "선택 지사 일괄 발송(예약)", doBatchSend, "primary", { class: "btn btn-primary btn-block mt10" });
-    bcard.appendChild(submitBtn);
-    container.appendChild(bcard);
-
-    // ===== 체크리스트 항목 관리 =====
-    container.appendChild(el("div", { class: "row row-between mt10" }, [
-      el("div", { class: "section-title", style: { margin: 0 }, text: "체크리스트 항목 관리" }),
+    container.appendChild(el("div", { class: "row row-between" }, [
+      el("div", { class: "section-title", style: { margin: 0 }, text: "점검 항목 관리" }),
       button("＋ 항목 추가", () => openItemDialog(null), "primary", { class: "btn btn-primary btn-sm" }),
     ]));
-    container.appendChild(el("div", { class: "small muted mb6", text: "추가·수정·비활성화(숨김) 가능 · 모든 지사·차량에 공통 적용됩니다." }));
+    container.appendChild(el("div", { class: "small muted mb6", text: "차량이 매일 체크하는 체크리스트 문항을 추가·수정·숨김합니다. 모든 지사·차량에 공통 적용됩니다." }));
+    container.appendChild(el("div", { class: "small muted mb6", text: "날짜·시각·안전 문구 알림 예약은 [알림 시간표] 탭에서 설정합니다." }));
+
     const sorted = [...st.items].sort((a, b) => a.order - b.order);
     if (!sorted.length) {
       container.appendChild(card(
-        el("div", { class: "empty", text: "등록된 체크리스트 항목이 없습니다." }),
+        el("div", { class: "empty", text: "등록된 점검 항목이 없습니다." }),
         button("기본 체크리스트 불러오기", async () => {
           const r = await core.seedDefaultTemplates();
           if (r.ok) { toast("기본 체크리스트를 추가했습니다.", "ok"); await load(); } else toast(r.message, "error");
@@ -315,7 +173,6 @@ export async function renderChecklistEditor(container, { session, onlyBranchId =
         button("수정", () => openItemDialog(item), "outline", { class: "btn btn-outline btn-sm" }),
       ])));
     }
-    updateDynamic();
   }
 
   await load();

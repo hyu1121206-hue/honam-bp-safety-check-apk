@@ -284,6 +284,13 @@ data class Vehicle(
     val fcmToken: String? = null,
     /** 마지막으로 제출한 BP근무자 이름 (참고용 · BP근무자는 매일 달라질 수 있음) */
     val workerName: String = "",
+    // v1.2.2: 가입·로그인 상태 (웹앱 로그인도 가입 완료) + 실시간 로그인 배지
+    val joinedAtMs: Long? = null,
+    val linkedUid: String? = null,
+    val isLoggedIn: Boolean = false,
+    val lastLoginAtMs: Long? = null,
+    val lastLogoutAtMs: Long? = null,
+    val webPush: Boolean = false,
 ) {
     /** 예: "592호 [무주]" */
     val displayCallSign: String
@@ -292,9 +299,22 @@ data class Vehicle(
             return if (area.isNotBlank()) "$base [$area]" else base
         }
 
-    /** 가입 완료 = 회원가입 처리 + FCM 토큰 연결 */
+    /** v1.2.2: 카드 제목 — 호출부호와 대상자 이름이 같으면(예: 590호 [남원] · 590호) 한 번만 표시 */
+    val displayTitle: String
+        get() {
+            val dn = driverName?.trim().orEmpty()
+            val dup = dn.isNotEmpty() && (dn == callsign || dn == formatCallSign(callsign) || dn == displayCallSign)
+            return if (dn.isEmpty() || dup) displayCallSign else "$displayCallSign · $dn"
+        }
+
+    /** v1.2.2: 가입 완료 = registered / joinedAtMs / linkedUid / lastLoginAtMs / fcmToken / webPush 중 하나라도 있으면 */
+    val joined: Boolean
+        get() = registered || (joinedAtMs ?: 0L) > 0L || !linkedUid.isNullOrBlank() ||
+            (lastLoginAtMs ?: 0L) > 0L || !fcmToken.isNullOrBlank() || webPush
+
+    /** 가입 완료 (v1.2.2 — 웹앱 로그인도 가입으로 인정) */
     val joinCompleted: Boolean
-        get() = registered && !fcmToken.isNullOrBlank()
+        get() = joined
 
     companion object {
         fun fromDoc(doc: DocumentSnapshot): Vehicle? {
@@ -315,6 +335,43 @@ data class Vehicle(
                 registeredAt = doc.safeLong("registeredAt"),
                 fcmToken = doc.safeString("fcmToken"),
                 workerName = doc.safeString("workerName") ?: "",
+                joinedAtMs = doc.safeLong("joinedAtMs"),
+                linkedUid = doc.safeString("linkedUid"),
+                isLoggedIn = doc.safeBool("isLoggedIn") ?: false,
+                lastLoginAtMs = doc.safeLong("lastLoginAtMs"),
+                lastLogoutAtMs = doc.safeLong("lastLogoutAtMs"),
+                webPush = doc.safeBool("webPush") ?: false,
+            )
+        }
+    }
+}
+
+/** v1.2.2: 차량 로그인·로그아웃 기록 (vehicle_login_logs/{logId}) */
+data class VehicleLoginLog(
+    val id: String,
+    val branchId: String = "",
+    val vehicleId: String = "",
+    val callsign: String = "",
+    val action: String = "login",
+    val platform: String = "android",
+    val atMs: Long = 0L,
+) {
+    val isLogin: Boolean get() = action == "login"
+    val platformLabel: String get() = if (platform == "android") "안드로이드 앱" else "웹앱"
+
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): VehicleLoginLog? {
+            val atMs = doc.safeLong("atMs") ?: return null
+            val action = doc.safeString("action") ?: return null
+            if (action != "login" && action != "logout") return null
+            return VehicleLoginLog(
+                id = doc.id,
+                branchId = doc.safeString("branchId") ?: "",
+                vehicleId = doc.safeString("vehicleId") ?: "",
+                callsign = doc.safeString("callsign") ?: "",
+                action = action,
+                platform = if (doc.safeString("platform") == "android") "android" else "web",
+                atMs = atMs,
             )
         }
     }

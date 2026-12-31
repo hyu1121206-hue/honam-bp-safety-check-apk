@@ -87,7 +87,7 @@ fun HqDashboardScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "점검 항목 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
 
     Scaffold(
         topBar = {
@@ -154,6 +154,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
+    // v1.2.2: [로그인 기록] 팝업 대상 차량
+    var logTarget by remember { mutableStateOf<Vehicle?>(null) }
     val scope = rememberCoroutineScope()
     var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
     var csvBusy by remember { mutableStateOf(false) }
@@ -183,6 +185,11 @@ fun HqOverviewTab(repo: SafetyRepository) {
             inspections = load.inspections
         }.onFailure { message = it.message ?: "데이터를 불러오지 못했습니다." }
         loading = false
+    }
+
+    // v1.2.2: 전체 차량 실시간 구독 — 차량 로그인/로그아웃 즉시 로그인 상태 배지 자동 반영
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeAllVehicles().collect { list -> vehiclesByBranch = list.groupBy { it.branchId } } }
     }
 
     val allActiveBranches = branches.filter { it.active }
@@ -254,6 +261,11 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                "가입 완료 ${activeVehicles.count { it.joinCompleted }}대 · 미가입 ${activeVehicles.count { !it.joinCompleted }}대 · 로그인 중 ${activeVehicles.count { it.isLoggedIn }}대",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 "수신 = 푸시 수신·알림 열람·체크리스트 화면 열기 기록 있음 / 미수신 = 발송 완료 후 수신 기록 없음(발송 전 소팀 제외) · 날짜를 바꿔가며 그날 차량 수신 현황을 확인하세요",
@@ -416,9 +428,22 @@ fun HqOverviewTab(repo: SafetyRepository) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                v.displayCallSign + (if (!v.driverName.isNullOrBlank()) " · ${v.driverName}" else ""),
+                                v.displayTitle,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            // v1.2.2: 가입 완료 · 로그인 상태 배지 (차량 관리 탭과 동일한 판정 · 실시간)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                VehicleJoinPill(v)
+                                VehicleLoginPill(v.isLoggedIn)
+                            }
+                            val loginMeta = vehicleLoginMeta(v)
+                            if (loginMeta.isNotEmpty()) {
+                                Text(loginMeta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { logTarget = v }) { Text("로그인 기록") }
                             Text(
                                 "$schedText · $recvText",
                                 style = MaterialTheme.typography.bodySmall,
@@ -495,6 +520,7 @@ fun HqOverviewTab(repo: SafetyRepository) {
     zoomPhoto?.let { b64 ->
         PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
     }
+    logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
 }
 
 // =====================================================================

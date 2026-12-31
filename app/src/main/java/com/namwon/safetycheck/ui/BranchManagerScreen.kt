@@ -1,6 +1,7 @@
 package com.namwon.safetycheck.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -167,7 +168,7 @@ fun BranchManagerScreen(
         return
     }
 
-    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "체크리스트", "보안 잠금")
+    val tabs = listOf("오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "점검 항목 관리", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -499,6 +500,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
+    // v1.2.2: [로그인 기록] 팝업 대상 차량
+    var logTarget by remember { mutableStateOf<Vehicle?>(null) }
     val scope = rememberCoroutineScope()
     var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
     var csvDate by remember { mutableStateOf(today) }
@@ -523,6 +526,11 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             message = null
         }.onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
+    }
+
+    // v1.2.2: 차량 목록 실시간 구독 — 차량이 로그인/로그아웃하면 새로고침 없이 배지가 바로 바뀝니다.
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
     }
 
     val subsByVehicle = submissions.groupBy { it.vehicleId }
@@ -696,13 +704,18 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(v.displayCallSign + (if (!v.driverName.isNullOrBlank()) " · ${v.driverName}" else ""), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(v.displayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (v.joinCompleted) StatusPill("가입 완료 · 앱 연결됨", PillGreenBg, PillGreenFg)
-                            else StatusPill("미가입 · 설치 대기", PillAmberBg, PillAmberFg)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VehicleJoinPill(v)
+                            VehicleLoginPill(v.isLoggedIn)
                         }
+                        val loginMeta = vehicleLoginMeta(v)
+                        if (loginMeta.isNotEmpty()) {
+                            Text(loginMeta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { logTarget = v }) { Text("로그인 기록") }
                         // v1.1.1: 안전 뉴스 시청 배지 — 안전뉴스 X/3건 (Y회) / 미시청
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -773,6 +786,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         Spacer(Modifier.height(24.dp))
     }
 
+    logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
     zoomPhoto?.let { b64 ->
         PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
     }
@@ -903,14 +917,17 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("06:00", "12:00", "18:00", "22:00").forEach { t ->
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("02:00", "04:00", "06:00", "12:00", "14:00", "18:00", "22:00").forEach { t ->
                     WeatherChip(text = t, selected = time == t, onClick = { time = t })
                 }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "☀ 주간 = 06:00~17:59 · 🌙 야간 = 18:00~05:59 (배지는 자동 표시)",
+                "☀ 주간 = 07:00~18:59 · 🌙 야간 = 19:00~06:59 (배지는 자동 표시)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1381,6 +1398,8 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     var editing by remember { mutableStateOf<Vehicle?>(null) }
     var deleteTarget by remember { mutableStateOf<Vehicle?>(null) }
     var linkTarget by remember { mutableStateOf<Vehicle?>(null) }
+    // v1.2.2: [로그인 기록] 팝업 대상 차량
+    var logTarget by remember { mutableStateOf<Vehicle?>(null) }
 
     LaunchedEffect(reloadKey) {
         loading = true
@@ -1393,6 +1412,11 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
             message = null
         }.onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
+    }
+
+    // v1.2.2: 차량 목록 실시간 구독(onSnapshot) — 차량 로그인/로그아웃 즉시 배지 자동 전환
+    LaunchedEffect(Unit) {
+        runCatching { repo.observeVehicles(branchId).collect { vehicles = it } }
     }
 
     Column(
@@ -1426,23 +1450,29 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
             SectionCard {
                 Column {
                     Text(
-                        v.displayCallSign + (if (!v.driverName.isNullOrBlank()) " · ${v.driverName}" else ""),
+                        v.displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (v.joinCompleted) StatusPill("가입 완료 · 앱 연결됨", PillGreenBg, PillGreenFg)
-                        else StatusPill("미가입 · 설치 대기", PillAmberBg, PillAmberFg)
+                        VehicleJoinPill(v)
+                        VehicleLoginPill(v.isLoggedIn)
                         if (v.pinHash != null) StatusPill("PIN 있음", PillGrayBg, PillGrayFg) else StatusPill("PIN 없음", PillGrayBg, PillGrayFg)
                         if (!v.active) StatusPill("사용 안 함", PillGrayBg, PillGrayFg)
+                    }
+                    val loginMeta = vehicleLoginMeta(v)
+                    if (loginMeta.isNotEmpty()) {
+                        Text(loginMeta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     v.registeredAt?.let { ts ->
                         Text("가입일 ${TimeUtils.formatStamp(ts)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { logTarget = v }, modifier = Modifier.fillMaxWidth()) { Text("로그인 기록") }
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { linkTarget = v }, modifier = Modifier.weight(1f)) { Text("가입 링크 보내기") }
                     Spacer(Modifier.width(6.dp))
@@ -1456,6 +1486,8 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
         }
         Spacer(Modifier.height(24.dp))
     }
+
+    logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
 
     linkTarget?.let { v ->
         val url = apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL }

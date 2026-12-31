@@ -186,7 +186,7 @@ fun MasterDashboardScreen(
     val securityTabIndex = 9
     val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
     val maintenanceOn = securityPolicy?.maintenanceMode == true
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "체크리스트", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "점검 항목 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {
@@ -560,7 +560,7 @@ private fun MasterPreviewTab(
             } else {
                 vehicles.forEach { v ->
                     SelectableRow(
-                        text = v.displayCallSign + (if (v.joinCompleted) " · 가입 완료" else " · 미가입"),
+                        text = v.displayTitle + (if (v.joinCompleted) " · 가입 완료" else " · 미가입") + (if (v.isLoggedIn) " · 로그인됨" else " · 미로그인"),
                         selected = v.id == selectedVehicleId,
                         onClick = { selectedVehicleId = v.id },
                     )

@@ -295,8 +295,10 @@ export function buildVehicleInspectionBadges(vehicle, vehicleInspections, { bran
 export function openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName = "", type = null, branchId = "" } = {}) {
   const now = new Date();
   const cs = formatCallSign((vehicle && vehicle.callsign) || "") + (vehicle && vehicle.area ? ` [${vehicle.area}]` : "");
+  const dn = String((vehicle && vehicle.driverName) || "").trim();
+  const dnShown = dn && dn !== (vehicle.callsign || "") && dn !== formatCallSign(vehicle.callsign || "") && dn !== cs ? dn : "";
   const body = el("div", {});
-  body.appendChild(el("div", { class: "small muted mb6", text: `${branchName ? branchName + " · " : ""}${cs}${vehicle && vehicle.driverName ? " · " + vehicle.driverName : ""}` }));
+  body.appendChild(el("div", { class: "small muted mb6", text: `${branchName ? branchName + " · " : ""}${cs}${dnShown ? " · " + dnShown : ""}` }));
   const types = type ? INSPECTION_TYPES.filter((t) => t.key === type) : INSPECTION_TYPES;
   let anyRecord = false;
   for (const schema of types) {

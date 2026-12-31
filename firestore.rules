@@ -434,13 +434,40 @@ service cloud.firestore {
         && (request.resource.data.get('pinHash', null) == null
             || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64));
 
+      // v1.2.2: 차량 본인은 가입·로그인 상태 필드까지 수정 가능 (join.lua 와 동일 — 바인딩이 살아 있을 때만)
       allow update: if (canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked())))
         || (!isBlocked() && !maintenanceLocked() && isActiveVehicle()
             && vehicleId == vehicleOf()
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName']));
+                 .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName',
+                           'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs']));
 
       allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
+    }
+
+    // ---------------- v1.2.2: 차량 로그인·로그아웃 기록 ----------------
+    // vehicle_login_logs/{logId} : branchId · vehicleId · callsign · action(login|logout) · platform(web|android) · atMs(int)
+    //  · 차량 본인은 자기 branchId·vehicleId 문서 create 만 허용 (타인 · 수정 · 삭제 403)
+    //  · 소팀장은 자기 지사만 get/list, 본부·마스터는 전체 get/list
+    function validVehicleLoginLog(data) {
+      return data.keys().hasAll(['branchId', 'vehicleId', 'callsign', 'action', 'platform', 'atMs'])
+        && data.branchId is string && data.branchId == branchOf()
+        && data.vehicleId is string && data.vehicleId == vehicleOf()
+        && data.callsign is string && data.callsign.size() > 0 && data.callsign.size() <= 30
+        && data.action in ['login', 'logout']
+        && data.platform in ['web', 'android']
+        && data.atMs is int && data.atMs > 0;
+    }
+    match /vehicle_login_logs/{logId} {
+      allow get: if dataAccessAllowed() && (
+        isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.branchId == branchOf()));
+      allow list: if dataAccessAllowed() && (
+        isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.branchId == branchOf()));
+      allow create: if dataAccessAllowed() && isActiveVehicle() && validVehicleLoginLog(request.resource.data);
+      allow update: if false;
+      allow delete: if isActiveMaster();
     }
 
     // ---------------- 체크리스트 템플릿 (공통) ----------------

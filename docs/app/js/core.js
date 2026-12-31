@@ -111,9 +111,20 @@ export function parseVehicle(id, d) {
     pinHash: safeStr(d.pinHash), active: safeBool(d.active) == null ? true : safeBool(d.active),
     registered: safeBool(d.registered) || false, registeredAt: safeLong(d.registeredAt),
     fcmToken: safeStr(d.fcmToken), workerName: safeStr(d.workerName) || "",
+    // v1.2.2: 가입·로그인 상태 — 웹앱 로그인도 가입으로 인정 + 실시간 로그인 배지
+    joinedAtMs: safeLong(d.joinedAtMs), linkedUid: safeStr(d.linkedUid),
+    isLoggedIn: safeBool(d.isLoggedIn) === true,
+    lastLoginAtMs: safeLong(d.lastLoginAtMs), lastLogoutAtMs: safeLong(d.lastLogoutAtMs),
+    webPush: safeBool(d.webPush) === true,
   };
   v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
-  v.joinCompleted = v.registered && !!v.fcmToken; // 안드로이드 앱이 FCM 연결까지 마친 상태
+  // v1.2.2: 호출부호와 대상자 이름이 같은 경우(예: 590호 [남원] · 590호) 중복 표기 제거 → 한 번만 표시
+  const dn = String(v.driverName || "").trim();
+  const dupName = dn && (dn === v.callsign || dn === formatCallSign(v.callsign) || dn === v.displayCallSign);
+  v.displayTitle = dn && !dupName ? `${v.displayCallSign} · ${dn}` : v.displayCallSign;
+  // v1.2.2: 가입 완료 판정 — registered / joinedAtMs / linkedUid / lastLoginAtMs / fcmToken / webPush 중 하나라도 있으면 가입 완료
+  v.joinCompleted = v.registered || (v.joinedAtMs || 0) > 0 || !!v.linkedUid || (v.lastLoginAtMs || 0) > 0 || !!v.fcmToken || v.webPush;
+  v.lastActiveAtMs = Math.max(v.lastLoginAtMs || 0, v.joinedAtMs || 0, v.registeredAt || 0);
   return v;
 }
 
@@ -642,8 +653,89 @@ export async function logout() {
   clearTabSession();
   clearLocalSession();
   const uid = auth.currentUser && auth.currentUser.uid;
-  if (uid) await deleteDoc(bindingRef(uid)).catch(() => {});
+  if (uid) {
+    // v1.2.2: 차량이 [로그아웃]을 누르면 바인딩을 지우기 전에 차량 문서 isLoggedIn=false + 로그인 기록(logout) 남김
+    try {
+      const bsnap = await getDoc(bindingRef(uid));
+      if (bsnap.exists()) {
+        const bd = bsnap.data();
+        if (safeStr(bd.role) === "vehicle" && safeStr(bd.vehicleId)) {
+          await recordVehicleLogout({ branchId: safeStr(bd.branchId) || "", vehicleId: safeStr(bd.vehicleId), callsign: safeStr(bd.name) || "", platform: "web" });
+        }
+      }
+    } catch {}
+    await deleteDoc(bindingRef(uid)).catch(() => {});
+  }
   await signOut(auth).catch(() => {});
+}
+
+/* ---------------- v1.2.2: 차량 가입·로그인 상태 + 로그인 기록 ---------------- */
+function addVehicleLoginLog({ branchId, vehicleId, callsign, action, platform, atMs }) {
+  return addDoc(collection(db, "vehicle_login_logs"), {
+    branchId: branchId || "", vehicleId: vehicleId || "", callsign: callsign || "",
+    action: action === "logout" ? "logout" : "login", platform: platform === "android" ? "android" : "web",
+    atMs: Number(atMs) || Date.now(),
+  });
+}
+
+/** 차량 로그아웃 처리 — vehicles/{id}.isLoggedIn=false · lastLogoutAtMs + vehicle_login_logs(logout) */
+async function recordVehicleLogout({ branchId, vehicleId, callsign, platform }) {
+  const now = Date.now();
+  try {
+    await updateDoc(doc(db, "vehicles", vehicleId), {
+      isLoggedIn: false, lastLogoutAtMs: now, updatedAt: serverTimestamp(),
+    });
+  } catch {}
+  try { await addVehicleLoginLog({ branchId, vehicleId, callsign, action: "logout", platform, atMs: now }); } catch {}
+}
+
+/**
+ * v1.2.2: 차량 세션 복원(앱·웹을 다시 열었을 때) — isLoggedIn=true · lastLoginAtMs=now 갱신.
+ *  · joinedAtMs / linkedUid / registered 가 없는 기존 문서에도 자동으로 채워 가입 완료로 전환
+ *  · 자동 새로고침·세션 복원마다 기록이 도배되지 않도록 로그인 기록(vehicle_login_logs)은 남기지 않고,
+ *    이미 로그인 상태이고 1분 이내면 쓰기를 건너뜁니다.
+ */
+export async function markVehicleLoggedIn(session) {
+  try {
+    if (!session || session.role !== "vehicle" || !session.vehicleId) return;
+    const ref = doc(db, "vehicles", session.vehicleId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const d = snap.data();
+    const now = Date.now();
+    const last = safeLong(d.lastLoginAtMs) || 0;
+    if (safeBool(d.isLoggedIn) === true && now - last < 60000) return;
+    const patch = { isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp() };
+    if (!(safeLong(d.joinedAtMs) > 0)) patch.joinedAtMs = now;
+    if (!safeStr(d.linkedUid)) patch.linkedUid = session.uid || (auth.currentUser && auth.currentUser.uid) || "";
+    if (safeBool(d.registered) !== true) {
+      patch.registered = true;
+      if (!(safeLong(d.registeredAt) > 0)) patch.registeredAt = now;
+    }
+    await updateDoc(ref, patch);
+  } catch {}
+}
+
+export function parseVehicleLoginLog(id, d) {
+  if (!d) return null;
+  const atMs = safeLong(d.atMs);
+  const action = safeStr(d.action);
+  if (!atMs || (action !== "login" && action !== "logout")) return null;
+  return {
+    id, branchId: safeStr(d.branchId) || "", vehicleId: safeStr(d.vehicleId) || "", callsign: safeStr(d.callsign) || "",
+    action, platform: safeStr(d.platform) === "android" ? "android" : "web", atMs,
+  };
+}
+
+/** 최근 로그인·로그아웃 기록 (최신순 최대 maxCount 건) — 소팀장은 branchId 로 자기 지사만 조회 */
+export async function listVehicleLoginLogs(vehicleId, branchId = null, maxCount = 50) {
+  const ref = collection(db, "vehicle_login_logs");
+  const q = branchId
+    ? query(ref, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId))
+    : query(ref, where("vehicleId", "==", vehicleId));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => parseVehicleLoginLog(d.id, d.data())).filter(Boolean)
+    .sort((a, b) => b.atMs - a.atMs).slice(0, maxCount);
 }
 
 /* ---------------- 로그인: 관리자(본부/소팀장) ---------------- */
@@ -750,9 +842,14 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
     // (소팀명은 참고값이며 비어 있거나 표기가 달라도 막지 않습니다. 차량 문서의 branchId 가 기준입니다. active=false 차량은 위 쿼리에서 이미 제외)
     const outcome = await saveBinding(uid, "vehicle", matched.callsign, phone, matched.branchId, matched.id, matched.pinHash, pin);
     if (!outcome.ok) return outcome;
+    // v1.2.2: 웹앱 로그인도 '가입 완료'로 인정 — joinedAtMs · linkedUid · isLoggedIn · lastLoginAtMs 갱신 + 로그인 기록
+    const now = Date.now();
     await updateDoc(doc(db, "vehicles", matched.id), {
-      registered: true, registeredAt: Date.now(), updatedAt: serverTimestamp(),
+      registered: true, registeredAt: matched.registeredAt || now,
+      joinedAtMs: matched.joinedAtMs || now, linkedUid: uid,
+      isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp(),
     }).catch(() => {});
+    await addVehicleLoginLog({ branchId: matched.branchId, vehicleId: matched.id, callsign: matched.callsign, action: "login", platform: "web", atMs: now }).catch(() => {});
     return { ok: true, session: { uid, role: "vehicle", name: matched.callsign, phone, branchId: matched.branchId, vehicleId: matched.id } };
   } catch (e) {
     const raw = `${(e && e.code) || ""} ${(e && e.message) || ""}`;
@@ -1036,6 +1133,22 @@ export async function listVehicles(branchId) {
   const snap = await getDocs(query(collection(db, "vehicles"), where("branchId", "==", branchId)));
   return snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)));
 }
+/** v1.2.2: 지사 차량 목록 실시간 구독 (로그인 상태 배지 자동 반영) */
+export function observeVehicles(branchId, cb) {
+  return onSnapshot(query(collection(db, "vehicles"), where("branchId", "==", branchId)), (snap) => {
+    let list = [];
+    try { list = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).sort((a, b) => String(a.callsign).localeCompare(String(b.callsign))); } catch {}
+    cb(list);
+  }, (err) => { console.warn("observeVehicles", err && err.code); });
+}
+/** v1.2.2: 전체 차량 실시간 구독 (마스터·본부 현황) — branchId 별로 묶어서 사용 */
+export function observeAllVehicles(cb) {
+  return onSnapshot(collection(db, "vehicles"), (snap) => {
+    let list = [];
+    try { list = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean); } catch {}
+    cb(list);
+  }, (err) => { console.warn("observeAllVehicles", err && err.code); });
+}
 export async function getVehicle(vehicleId) {
   const snap = await getDoc(doc(db, "vehicles", vehicleId));
   return snap.exists() ? parseVehicle(snap.id, snap.data()) : null;
@@ -1057,7 +1170,11 @@ export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput,
     const data = { branchId, callsign, area, driverName, phone, active: !!active, updatedAt: serverTimestamp() };
     if (isNew) { data.createdAt = serverTimestamp(); data.registered = false; data.registeredAt = null; data.fcmToken = null; data.pinHash = null; }
     if (pin != null) data.pinHash = pin === "" ? null : await pinHash(pin);
-    if (phoneChanged) { data.registered = false; data.registeredAt = null; data.fcmToken = null; }
+    if (phoneChanged) {
+      data.registered = false; data.registeredAt = null; data.fcmToken = null;
+      // v1.2.2: 번호가 바뀌면 새 번호로 다시 가입해야 하므로 로그인 상태·가입 정보 초기화
+      data.joinedAtMs = null; data.linkedUid = null; data.isLoggedIn = false; data.lastLoginAtMs = null;
+    }
     await setDoc(ref, data, { merge: true });
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
@@ -1109,8 +1226,8 @@ export async function getSchedule(branchId, date) {
 /* ---------------- v1.0.8: 스케줄 시작(요청 리스트) ---------------- */
 // 같은 날 추가 예약(주간·야간 등) 문서 ID = {branchId}_{date}_{HH:mm} — 첫 예약은 기존 {branchId}_{date} 그대로
 const scheduleSlotId = (branchId, date, time) => `${branchId}_${date}_${time}`;
-/** 주간(06:00~17:59) / 야간(18:00~05:59) — 배지 표시용 */
-export function isDaytime(time) { const m = parseMinutes(time); return m != null && m >= 360 && m < 1080; }
+/** 주간(07:00~18:59) / 야간(19:00~06:59) — 배지 표시용 (v1.2.2 기준 변경) */
+export function isDaytime(time) { const m = parseMinutes(time); return m != null && m >= 420 && m < 1140; }
 /** 하루에 예약이 여러 건일 때 지금 보여 줄 예약 하나 — 발송분 우선, 없으면 가장 가까운 예정, 없으면 첫 예약 */
 export function pickScheduleOnDate(list) {
   if (!list || !list.length) return null;

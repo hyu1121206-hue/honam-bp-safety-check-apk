@@ -43,7 +43,16 @@ export function pill(text, color = "gray") {
 export const Pill = {
   green: (t) => pill(t, "green"), red: (t) => pill(t, "red"), blue: (t) => pill(t, "blue"),
   amber: (t) => pill(t, "amber"), gray: (t) => pill(t, "gray"),
+  // v1.2.2: 차량 로그인 상태 배지 — 초록 #16A34A / 빨강 #DC2626 (호잇님 지정 색상)
+  loginOn: (t) => el("span", { class: "pill pill-online", text: t }),
+  loginOff: (t) => el("span", { class: "pill pill-offline", text: t }),
 };
+
+/** v1.2.2: 차량 카드 제목 — 호출부호 [지역] · 대상자이름 (이름이 호출부호와 같으면 한 번만 표시) */
+export function vehicleTitle(v) {
+  if (!v) return "";
+  return v.displayTitle || v.displayCallSign || v.callsign || "";
+}
 
 export function card(...children) { return el("section", { class: "card" }, ...children); }
 export function field(label, input, hint) {
@@ -188,6 +197,12 @@ export function fullDateTime(ms) {
   const v = safeLong(ms); if (!v || v <= 0) return "";
   const d = new Date(v);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+/** v1.2.2: 로그인 기록용 — "YYYY-MM-DD HH:mm:ss" */
+export function fullDateTimeSec(ms) {
+  const v = safeLong(ms); if (!v || v <= 0) return "";
+  const d = new Date(v);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 const WD = ["일", "월", "화", "수", "목", "금", "토"];
 export function dayLabel(date) {

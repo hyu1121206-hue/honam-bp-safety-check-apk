@@ -6,7 +6,7 @@ import {
   isValidPhone, isValidDate, isValidTime, parseMinutes, nowMinutes, monthLabel, monthKey,
   plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob, routeError,
   photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
-  newsViewBadge, newsViewRecentLine,
+  newsViewBadge, newsViewRecentLine, vehicleTitle,
 } from "./util.js";
 import * as core from "./core.js";
 import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js";
@@ -14,16 +14,11 @@ import { renderSecurityBlocksTab } from "./security.js";
 import { openSendLinkModal, buildVehicleMessage, VEHICLE_LINK_KINDS } from "./messages.js";
 import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
-
-function vehicleJoinPill(v) {
-  if (v.joinCompleted) return Pill.green("가입 완료 · 앱 연결됨");
-  if (v.registered) return Pill.green("가입 완료 · 웹앱 사용");
-  return Pill.amber("미가입 · 설치 대기");
-}
+import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
-  let branch = null, loading = true, tab = 0, lastPopupKey = null, renderedKey = "", tabToken = 0;
+  let branch = null, loading = true, tab = 0, lastPopupKey = null, renderedKey = "", tabToken = 0, tabCleanup = null;
 
   clear(root);
   const barTitle = el("div", { class: "bar-title", text: "호남안전ON · 지사팀장" });
@@ -38,7 +33,7 @@ export async function renderManager(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
-  const TABS = ["오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "체크리스트", "보안 잠금"];
+  const TABS = ["오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "점검 항목 관리", "보안 잠금"];
   const INSPECT_TYPES = [null, null, null, "blackbox", "ladder", "extinguisher"];
 
   if (!branchId) {
@@ -52,14 +47,17 @@ export async function renderManager(root, { session, onLogout }) {
   }
 
   async function renderTabContent() {
+    if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
     clear(contentEl);
     const token = ++tabToken;
-    if (tab === 0) await renderTodayTab(contentEl, token);
+    let cleanup = null;
+    if (tab === 0) cleanup = await renderTodayTab(contentEl, token);
     else if (tab === 1) await renderScheduleTab(contentEl, token);
-    else if (tab === 2) await renderVehiclesTab(contentEl, token);
+    else if (tab === 2) cleanup = await renderVehiclesTab(contentEl, token);
     else if (tab >= 3 && tab <= 5) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
     else if (tab === 6) await renderChecklistEditor(contentEl, { session, onlyBranchId: branchId, branch });
     else await renderSecurityBlocksTab(contentEl, { session });
+    if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }
 
   function showReapprovalModal(b) {
@@ -274,50 +272,71 @@ export async function renderManager(root, { session, onLogout }) {
         }, "outline", { class: "btn btn-outline btn-block" })]));
       if (csvState.error) csvArea.appendChild(banner(csvState.error, "error"));
     };
+    const joinSummaryEl = el("div", { class: "small muted", text: `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대` });
     const sumCard = card(
       el("strong", { text: `오늘 제출 현황  ${done}/${vehicles.length}` }),
       el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: pct + "%" } })]),
-      el("div", { class: "small muted", text: `가입 완료 ${vehicles.filter((v) => v.registered).length}대 · 미가입 ${vehicles.filter((v) => !v.registered).length}대` }),
+      joinSummaryEl,
     );
     sumCard.appendChild(el("div", { class: "mt10" }, [csvArea]));
     renderCsvArea();
     host.appendChild(sumCard);
 
-    if (!vehicles.length) host.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 핸드폰번호로 차량을 먼저 등록하세요." }));
+    // v1.2.2: 차량 카드 목록 — vehicles 실시간 구독(onSnapshot)으로 로그인 상태 배지가 새로고침 없이 바로 바뀜
+    const cardsHost = el("div", {});
+    host.appendChild(cardsHost);
 
-    const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
-    for (const v of sorted) {
-      const sub = subMap.get(v.id);
-      const vc = card();
-      const nv = newsViewMap.get(v.id) || null;
-      const info = el("div", { class: "grow" }, [
-        el("div", { class: "title", style: { margin: 0 }, text: v.displayCallSign + (v.driverName ? " · " + v.driverName : "") }),
-        el("div", { class: "small muted", text: prettyPhone(v.phone) }),
-        el("div", { class: "row row-wrap mt6" }, [vehicleJoinPill(v), newsViewBadge(nv)]),
-      ]);
-      const newsRecent = newsViewRecentLine(nv);
-      if (newsRecent) info.appendChild(el("div", { class: "small muted mt6", text: newsRecent }));
-      // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(항목·사진 다운로드/공유)
-      info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch ? branch.displayTeamName : "" }));
-      if (sub) {
-        const totalMsgs = sub.safetyMessages.length;
-        const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;
-        info.appendChild(el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${checked}/${totalMsgs} 체크 · ${sub.confirmText}` }));
-        const allSubs = subsByVehicle.get(v.id) || [];
-        if (allSubs.length > 1) {
-          info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "회차별 제출 " + allSubs.map((s) => `${s.scheduledTime || "-"} ${formatClock(s.submittedAt)}`).join(" · ") }));
+    const drawCards = () => {
+      clear(cardsHost);
+      if (!vehicles.length) cardsHost.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 핸드폰번호로 차량을 먼저 등록하세요." }));
+      const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
+      for (const v of sorted) {
+        const sub = subMap.get(v.id);
+        const vc = card();
+        const nv = newsViewMap.get(v.id) || null;
+        const loginMeta = vehicleLoginMeta(v);
+        const info = el("div", { class: "grow" }, [
+          el("div", { class: "title", style: { margin: 0 }, text: vehicleTitle(v) }),
+          el("div", { class: "small muted", text: prettyPhone(v.phone) }),
+          el("div", { class: "row row-wrap mt6" }, [vehicleJoinPill(v), vehicleLoginPill(v), newsViewBadge(nv)]),
+          loginMeta ? el("div", { class: "small muted mt6", text: loginMeta }) : null,
+        ]);
+        const newsRecent = newsViewRecentLine(nv);
+        if (newsRecent) info.appendChild(el("div", { class: "small muted mt6", text: newsRecent }));
+        // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(항목·사진 다운로드/공유)
+        info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch ? branch.displayTeamName : "" }));
+        if (sub) {
+          const totalMsgs = sub.safetyMessages.length;
+          const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;
+          info.appendChild(el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${checked}/${totalMsgs} 체크 · ${sub.confirmText}` }));
+          const allSubs = subsByVehicle.get(v.id) || [];
+          if (allSubs.length > 1) {
+            info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "회차별 제출 " + allSubs.map((s) => `${s.scheduledTime || "-"} ${formatClock(s.submittedAt)}`).join(" · ") }));
+          }
+          const extras = el("div", { class: "row row-wrap mt6" });
+          if (sub.weather) extras.appendChild(Pill.blue(sub.weather));
+          if (sub.hasPhoto) extras.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));
+          info.appendChild(extras);
+          if (sub.memo) info.appendChild(el("div", { class: "small", text: "특이사항: " + sub.memo }));
+        } else {
+          info.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "미제출 — 확인이 필요합니다." }));
         }
-        const extras = el("div", { class: "row row-wrap mt6" });
-        if (sub.weather) extras.appendChild(Pill.blue(sub.weather));
-        if (sub.hasPhoto) extras.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));
-        info.appendChild(extras);
-        if (sub.memo) info.appendChild(el("div", { class: "small", text: "특이사항: " + sub.memo }));
-      } else {
-        info.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "미제출 — 확인이 필요합니다." }));
+        vc.appendChild(el("div", { class: "row" }, [info, el("div", { class: "col", style: { alignItems: "flex-end" } }, [
+          el("a", { class: "btn btn-tonal btn-sm", href: `tel:${normalizePhone(v.phone)}`, text: "전화" }),
+          loginLogButton(v, branchId, { class: "btn btn-outline btn-sm" }),
+        ])]));
+        cardsHost.appendChild(vc);
       }
-      vc.appendChild(el("div", { class: "row" }, [info, el("a", { class: "btn btn-tonal btn-sm", href: `tel:${normalizePhone(v.phone)}`, text: "전화" })]));
-      host.appendChild(vc);
-    }
+    };
+    drawCards();
+
+    const unsubVehicles = core.observeVehicles(branchId, (list) => {
+      if (token !== tabToken) { try { unsubVehicles(); } catch {} return; }
+      vehicles = (list || []).filter((v) => v.active);
+      joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
+      drawCards();
+    });
+    return () => { try { unsubVehicles(); } catch {} };
   }
 
   /* ================= 탭 2: 알림 시간표 (v1.0.8 — 스케줄 시작 + 요청 리스트) ================= */
@@ -406,8 +425,8 @@ export async function renderManager(root, { session, onLogout }) {
         el("div", { class: "grow" }, [field("발송 시각 선택", timeIn)]),
         state.time ? el("div", { style: { alignSelf: "center" } }, [dayNightPill(state.time)]) : null,
       ]));
-      form.appendChild(el("div", { class: "row row-wrap mt6" }, ["06:00", "12:00", "18:00", "22:00"].map((t) => el("button", { type: "button", class: `chip${state.time === t ? " selected" : ""}`, text: t, on: { click: () => { state.time = t; render(); } } }))));
-      form.appendChild(el("div", { class: "small muted mt6", text: "☀ 주간 = 06:00~17:59 · 🌙 야간 = 18:00~05:59 (배지는 자동 표시)" }));
+      form.appendChild(el("div", { class: "row row-wrap mt6" }, ["02:00", "04:00", "06:00", "12:00", "14:00", "18:00", "22:00"].map((t) => el("button", { type: "button", class: `chip${state.time === t ? " selected" : ""}`, text: t, on: { click: () => { state.time = t; render(); } } }))));
+      form.appendChild(el("div", { class: "small muted mt6", text: "☀ 주간 = 07:00~18:59 · 🌙 야간 = 19:00~06:59 (배지는 자동 표시)" }));
       const timePassedToday = state.time && state.selectedDate === tNow && (parseMinutes(state.time) ?? 0) <= nowMinutes();
       const dupTime = state.time && state.schedules.some((s) => s.date === state.selectedDate && s.time === state.time);
       if (timePassedToday) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요." }));
@@ -541,8 +560,7 @@ export async function renderManager(root, { session, onLogout }) {
     let vehicles = [], message = null, info = null, loading = true;
     const rootEl = el("div", {});
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
-    const load = async () => {
-      loading = true;
+    const reload = async () => {
       try { vehicles = await core.listVehicles(branchId); message = null; } catch (e) { message = routeError(e); }
       loading = false; render();
     };
@@ -556,7 +574,7 @@ export async function renderManager(root, { session, onLogout }) {
           el("div", { class: "title", style: { margin: 0 }, text: "차량 등록 (사전 등록)" }),
           el("div", { class: "small muted", text: "호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호로 미리 등록해야 해당 차량이 가입할 수 있습니다." }),
         ]),
-        button("＋ 차량", () => openVehicleDialog(null, async () => { await load(); info = "차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."; render(); }), "primary", { class: "btn btn-primary btn-sm" }),
+        button("＋ 차량", () => openVehicleDialog(null, async () => { await reload(); info = "차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."; render(); }), "primary", { class: "btn btn-primary btn-sm" }),
       ]));
       if (message) rootEl.appendChild(banner(message, "error"));
       if (info) rootEl.appendChild(banner(info, "ok"));
@@ -564,12 +582,14 @@ export async function renderManager(root, { session, onLogout }) {
       if (!vehicles.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [＋ 차량]을 눌러 호출부호와 담당지역, 핸드폰번호를 등록하세요." }));
       const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
       for (const v of sorted) {
+        const loginMeta = vehicleLoginMeta(v);
         const c = card(
-          el("div", { class: "title", style: { margin: 0 }, text: v.displayCallSign + (v.driverName ? " · " + v.driverName : "") }),
+          el("div", { class: "title", style: { margin: 0 }, text: vehicleTitle(v) }),
           el("div", { class: "small muted", text: prettyPhone(v.phone) }),
           el("div", { class: "row row-wrap mt6" }, [
-            vehicleJoinPill(v), v.pinHash ? Pill.gray("PIN 있음") : Pill.gray("PIN 없음"), !v.active ? Pill.gray("사용 안 함") : null,
+            vehicleJoinPill(v), vehicleLoginPill(v), v.pinHash ? Pill.gray("PIN 있음") : Pill.gray("PIN 없음"), !v.active ? Pill.gray("사용 안 함") : null,
           ]),
+          loginMeta ? el("div", { class: "small muted mt6", text: loginMeta }) : null,
           v.registeredAt ? el("div", { class: "small muted", text: "가입일 " + formatStamp(v.registeredAt) }) : null,
         );
         c.appendChild(el("div", { class: "row row-wrap mt10" }, [
@@ -578,23 +598,30 @@ export async function renderManager(root, { session, onLogout }) {
             build: (kind, apkUrl) => buildVehicleMessage(branch.displayTeamName, v.callsign, v.area, v.phone, apkUrl, kind),
             kinds: VEHICLE_LINK_KINDS, initialKind: "vehicle_web",
           }), "primary", { class: "btn btn-primary btn-sm grow" }),
-          button("수정", () => openVehicleDialog(v, async () => { await load(); info = "차량 정보를 수정했습니다."; render(); }), "outline", { class: "btn btn-outline btn-sm" }),
+          loginLogButton(v, branchId, { class: "btn btn-outline btn-sm" }),
+          button("수정", () => openVehicleDialog(v, async () => { await reload(); info = "차량 정보를 수정했습니다."; render(); }), "outline", { class: "btn btn-outline btn-sm" }),
           button("삭제", async () => {
             const ok = await confirmDialog("차량 삭제", `'${v.displayCallSign}' 차량을 삭제할까요?\n지금까지의 제출 기록은 남지만, 이 차량은 더 이상 로그인·알림을 받을 수 없습니다.`, { okLabel: "삭제", danger: true });
             if (!ok) return;
             const r = await core.deleteVehicle(v.id);
-            if (r.ok) { toast("차량을 삭제했습니다.", "ok"); info = "차량을 삭제했습니다."; message = null; await load(); }
+            if (r.ok) { toast("차량을 삭제했습니다.", "ok"); info = "차량을 삭제했습니다."; message = null; await reload(); }
             else { message = r.message || "삭제 실패"; render(); }
           }, "ghost", { class: "btn btn-ghost btn-sm", style: { color: "var(--red)" } }),
         ]));
         rootEl.appendChild(c);
       }
     };
-    await load();
+    // v1.2.2: 실시간 구독(onSnapshot) — 차량이 로그인/로그아웃하면 새로고침 없이 배지가 초록·빨강으로 바로 바뀝니다.
+    const unsubVehicles = core.observeVehicles(branchId, (list) => {
+      if (token !== tabToken) { try { unsubVehicles(); } catch {} return; }
+      vehicles = list || []; loading = false; message = null; render();
+    });
+    setTimeout(() => { if (loading && token === tabToken) { loading = false; render(); } }, 4000);
+    return () => { try { unsubVehicles(); } catch {} };
   }
 
   const unsub = core.observeBranch(branchId, (b) => { branch = b; loading = false; onBranchUpdate(); });
   // 첫 로드 실패(권한 등) 대비
   setTimeout(() => { if (loading) { loading = false; onBranchUpdate(); } }, 4000);
-  return () => { try { unsub(); } catch {} };
+  return () => { try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
 }

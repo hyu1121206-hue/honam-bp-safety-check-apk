@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +55,10 @@ import androidx.compose.ui.unit.dp
 import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.TimeUtils
+import com.namwon.safetycheck.data.Vehicle
+import com.namwon.safetycheck.data.VehicleLoginLog
 import com.namwon.safetycheck.util.PhotoUtils
 
 // ===== 상태 배지 색상 =====
@@ -68,6 +72,11 @@ val PillAmberBg = Color(0xFFFFF1D6)
 val PillAmberFg = Color(0xFF8A5A00)
 val PillGrayBg = Color(0xFFE9EDF3)
 val PillGrayFg = Color(0xFF475467)
+// v1.2.2: 차량 로그인 상태 배지 — 초록 #16A34A / 빨강 #DC2626 (호잇님 지정 색상)
+val PillLoginOnBg = Color(0xFFDCFCE7)
+val PillLoginOnFg = Color(0xFF16A34A)
+val PillLoginOffBg = Color(0xFFFEE2E2)
+val PillLoginOffFg = Color(0xFFDC2626)
 
 /** 상단 앱 바 (딥 네이비 + 라이트 블루 포인트) */
 @Composable
@@ -139,6 +148,86 @@ fun StatusPill(text: String, container: Color, contentColor: Color) {
             fontWeight = FontWeight.Bold,
         )
     }
+}
+
+/** v1.2.2: 가입 완료 배지 — 차량 관리·오늘 현황·현황 탭에서 모두 같은 판정 사용 */
+@Composable
+fun VehicleJoinPill(vehicle: Vehicle) {
+    when {
+        !vehicle.joinCompleted -> StatusPill("미가입 · 설치 대기", PillAmberBg, PillAmberFg)
+        !vehicle.fcmToken.isNullOrBlank() -> StatusPill("가입 완료 · 앱 연결됨", PillGreenBg, PillGreenFg)
+        else -> StatusPill("가입 완료 · 웹앱 사용", PillGreenBg, PillGreenFg)
+    }
+}
+
+/** v1.2.2: 로그인 상태 배지 — 초록 ● 로그인됨 / 빨강 ● 미로그인 */
+@Composable
+fun VehicleLoginPill(isLoggedIn: Boolean) {
+    if (isLoggedIn) StatusPill("● 로그인됨", PillLoginOnBg, PillLoginOnFg)
+    else StatusPill("● 미로그인", PillLoginOffBg, PillLoginOffFg)
+}
+
+/** v1.2.2: 로그인 배지 옆 시각 — 로그인 중이면 최근 접속, 아니면 최근 로그아웃/마지막 로그인 */
+fun vehicleLoginMeta(v: Vehicle): String =
+    when {
+        v.isLoggedIn -> v.lastLoginAtMs?.takeIf { it > 0L }?.let { "최근 접속 " + TimeUtils.formatStamp(it) } ?: ""
+        (v.lastLogoutAtMs ?: 0L) > 0L -> "최근 로그아웃 " + TimeUtils.formatStamp(v.lastLogoutAtMs!!)
+        (v.lastLoginAtMs ?: 0L) > 0L -> "마지막 로그인 " + TimeUtils.formatStamp(v.lastLoginAtMs!!)
+        else -> ""
+    }
+
+/** v1.2.2: [로그인 기록] 팝업 — 해당 차량의 최근 로그인·로그아웃 기록(최신순 50건) */
+@Composable
+fun VehicleLoginLogDialog(repo: SafetyRepository, vehicle: Vehicle, onDismiss: () -> Unit) {
+    var logs by remember { mutableStateOf<List<VehicleLoginLog>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(vehicle.id) {
+        runCatching { repo.listVehicleLoginLogs(vehicle.id, vehicle.branchId) }
+            .onSuccess { logs = it }
+            .onFailure { error = it.message ?: "기록을 불러오지 못했습니다." }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${vehicle.displayCallSign} 로그인 기록", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                when {
+                    error != null -> Text("로그인 기록을 불러오지 못했습니다: $error", color = MaterialTheme.colorScheme.error)
+                    logs == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("불러오는 중…")
+                    }
+                    logs.isNullOrEmpty() -> Text("로그인·로그아웃 기록이 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> {
+                        Text(
+                            "최근 ${logs!!.size}건 · 최신순 (기록은 로그인·로그아웃 때만 남습니다)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        logs!!.forEach { l ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(TimeUtils.formatFullDateTime(l.atMs), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (l.isLogin) "🟢 로그인" else "🔴 로그아웃",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (l.isLogin) PillLoginOnFg else PillLoginOffFg,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(l.platformLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
 }
 
 /** v1.1.1: 안전 뉴스 시청 배지 — 0회면 회색 '안전뉴스 미시청', 1건 이상이면 파란/초록 배지 */

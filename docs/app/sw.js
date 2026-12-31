@@ -12,8 +12,11 @@
    v120-1: v1.2.0 — 차량·관리자 3종 점검 메뉴(블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검 · monthly_inspections) ·
            사진 필수 최대 2장·다운로드/공유·재점검 생성 · 소화기 분기(1·4·7·10월 1~2일) 자동 팝업 · 관리자 현황 3종 배지·소팀 필터.
    v121-1: v1.2.1 — 차량 배포 전용 링크(?mode=vehicle) 접속 시 관리자·마스터 로그인 탭 숨김(차량 전용 화면 저장·유지,
-           ?mode=admin 으로 해제) · 차량 초대 문자·선택 페이지 링크에 ?mode=vehicle 자동 포함. */
-const CACHE = 'honam-safety-on-pwa-v121-1';
+           ?mode=admin 으로 해제) · 차량 초대 문자·선택 페이지 링크에 ?mode=vehicle 자동 포함.
+   v122-1: v1.2.2 — 차량 가입 상태 판정 수정(웹앱 로그인도 가입 완료) · 실시간 로그인 상태 배지(초록 ● 로그인됨 / 빨강 ● 미로그인) ·
+           [로그인 기록] 팝업(vehicle_login_logs) · 호출부호 중복 표기 정리 · 알림 시간표 빠른 시각(02/04/06/12/14/18/22시) ·
+           주간 07:00~18:59 / 야간 19:00~06:59 로 기준 변경. */
+const CACHE = 'honam-safety-on-pwa-v122-1';
 const SHELL = [
   './',
   './index.html',
@@ -26,6 +29,7 @@ const SHELL = [
   './js/webpush.js',
   './js/vehicle.js',
   './js/inspection.js',
+  './js/loginlog.js',
   './js/manager.js',
   './js/admin.js',
   './js/app.js',
