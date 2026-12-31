@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -31,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.data.DbCleanupResult
+import com.namwon.safetycheck.data.DbHealthReport
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.SecurityAuditLog
@@ -56,6 +61,12 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
     var info by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    // v1.2.9: ⚡ DB 최적화 · 절약 모드
+    var report by remember { mutableStateOf<DbHealthReport?>(null) }
+    var reportLoading by remember { mutableStateOf(true) }
+    var optimizing by remember { mutableStateOf(false) }
+    var confirmOptimize by remember { mutableStateOf(false) }
+    var cleanupResult by remember { mutableStateOf<DbCleanupResult?>(null) }
 
     LaunchedEffect(Unit) {
         runCatching { repo.observeSecurityPolicy().collect { policy = it } }
@@ -68,8 +79,15 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
             .onSuccess { blocks = it }
             .onFailure { message = it.message ?: "차단 목록을 불러오지 못했습니다." }
     }
+    LaunchedEffect(reloadKey) {
+        reportLoading = true
+        runCatching { repo.getDbHealthReport() }
+            .onSuccess { report = it }
+        reportLoading = false
+    }
 
     val maintenance = policy?.maintenanceMode == true
+    val economyOn = policy?.economyMode ?: true
     val lastReadAt = policy?.lastReadAt ?: 0L
     val unread = logs.count { it.createdAt > lastReadAt }
     val activeBlocks = blocks.filter { it.active }
@@ -82,6 +100,126 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
     ) {
         MessageBanner(message)
         MessageBanner(info, isError = false)
+
+        // ---- v1.2.9: ⚡ DB 최적화 · 절약 모드 ----
+        SectionCard {
+            Text("⚡ DB 최적화 · 절약 모드", fontWeight = FontWeight.Bold)
+            Text(
+                "실시간 조회 절약 모드 — 켜면 마스터/본부 [현황] 탭에서 접혀 있는 소팀의 차량·제출·수신 기록 실시간 구독을 끄고, " +
+                    "소팀을 펼칠 때만 구독합니다. (무료 Spark 읽기 50,000건/일 절약 · 기본 ON)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (economyOn) "절약 모드: 켜짐 (접힌 소팀 실시간 구독 안 함)" else "절약 모드: 꺼짐 (전체 소팀 실시간 구독)",
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = economyOn,
+                    enabled = !busy,
+                    onCheckedChange = { checked ->
+                        busy = true
+                        message = null
+                        info = null
+                        scope.launch {
+                            repo.setEconomyMode(checked)
+                                .onSuccess {
+                                    info = if (checked) "절약 모드를 켰습니다. 마스터/본부 현황 탭에서 접힌 소팀은 실시간 구독하지 않습니다."
+                                    else "절약 모드를 껐습니다. 모든 소팀을 실시간 구독합니다."
+                                }
+                                .onFailure { message = it.message ?: "절약 모드 변경 실패" }
+                            busy = false
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            val rep = report
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("상태 점검 결과", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (rep != null) {
+                    StatusPill(
+                        rep.statusLabel,
+                        when (rep.statusLevel) {
+                            "green" -> PillGreenBg
+                            "amber" -> PillAmberBg
+                            else -> PillRedBg
+                        },
+                        when (rep.statusLevel) {
+                            "green" -> PillGreenFg
+                            "amber" -> PillAmberFg
+                            else -> PillRedFg
+                        },
+                    )
+                }
+                TextButton(onClick = { reloadKey++ }) { Text("새로고침") }
+            }
+            if (rep == null) {
+                Text(
+                    if (reportLoading) "상태 점검 중…" else "상태 점검 결과를 불러오지 못했습니다. [새로고침]을 눌러 다시 시도하세요.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    "등록 차량 ${rep.vehiclesActive}대 (전체 ${rep.vehiclesTotal}대 · 비활성 ${rep.vehiclesTotal - rep.vehiclesActive}대) · 소팀 ${rep.branchesActive}곳 (전체 ${rep.branchesTotal}곳)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "총 로그 ${String.format("%,d", rep.logsTotal)}건 — 로그인 기록 ${String.format("%,d", rep.loginLogsTotal)}건 · 푸시 수신 기록 ${String.format("%,d", rep.receiptsTotal)}건",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "오늘 추정 쓰기 ${String.format("%,d", rep.todayWrites)}건 / ${String.format("%,d", rep.writesLimit)} (${rep.writesPct}%) · " +
+                        "오늘 추정 읽기 약 ${String.format("%,d", rep.estReads)}건 / ${String.format("%,d", rep.readsLimit)} (${rep.readsPct}%)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { (maxOf(rep.readsPct, rep.writesPct) / 100.0).toFloat().coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "무료 Spark 한도 기준 추정치(실제 사용량은 Firebase 콘솔 확인) · 읽기 추정 = 현황 1회 로드 ${rep.perOpenReads}건 × 3회 + 오늘 쓰기 × 관리자 기기 ${rep.adminDevices}대",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "점검: 만료된 자동 잠금 ${rep.expiredBlocks}건 · 비활성/고아 차량 ${rep.orphanVehicles}대 · 오늘 고아 수신 기록 ${rep.orphanTodayReceipts}건 · 오늘 중복 문서 ${rep.duplicateTodaySubs}건",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "정리 대상은 ${rep.retentionDays}일 지난 로그인 기록·푸시 수신 기록뿐입니다. 차량·지사·제출·정기점검·일정·설정 등 운영·점검 원본은 절대 삭제하지 않습니다.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { confirmOptimize = true },
+                enabled = !optimizing && !busy,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            ) { Text(if (optimizing) "정리 중…" else "⚡ 지금 DB 최적화·정리") }
+            cleanupResult?.let { r ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "⚡ DB 정리 완료 — 30일 지난 로그인 기록 ${r.deletedLoginLogs}건 · 푸시 수신 기록 ${r.deletedPushReceipts}건 삭제 (${r.cutoffDate} 이전)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
 
         // ---- ① 마스터 전용 잠금 모드 ----
         SectionCard {
@@ -236,6 +374,46 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    // v1.2.9: 원터치 DB 최적화·정리 확인 다이얼로그
+    if (confirmOptimize) {
+        AlertDialog(
+            onDismissRequest = { if (!optimizing) confirmOptimize = false },
+            title = { Text("⚡ DB 최적화·정리") },
+            text = {
+                Text(
+                    "30일 지난 기록만 안전하게 정리합니다.\n\n" +
+                        "• vehicle_login_logs (차량 로그인 기록) — 30일 초과분 삭제\n" +
+                        "• push_receipts (푸시 수신 기록) — 30일 초과분 삭제\n\n" +
+                        "차량 · 지사 · 제출 · 정기점검 · 일정 · 설정 등 운영 원본은 절대 삭제하지 않습니다.\n지금 실행할까요?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !optimizing,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        confirmOptimize = false
+                        optimizing = true
+                        message = null
+                        info = null
+                        scope.launch {
+                            repo.optimizeDatabase()
+                                .onSuccess { r ->
+                                    cleanupResult = r
+                                    report = r.report
+                                    info = "⚡ DB 정리 완료 — 30일 지난 로그인 기록 ${r.deletedLoginLogs}건 · 푸시 수신 기록 ${r.deletedPushReceipts}건 삭제 (${r.cutoffDate} 이전)"
+                                }
+                                .onFailure { message = it.message ?: "DB 정리 실패" }
+                            optimizing = false
+                            reloadKey++
+                        }
+                    },
+                ) { Text("정리 실행") }
+            },
+            dismissButton = { TextButton(onClick = { confirmOptimize = false }, enabled = !optimizing) { Text("취소") } },
+        )
     }
 }
 

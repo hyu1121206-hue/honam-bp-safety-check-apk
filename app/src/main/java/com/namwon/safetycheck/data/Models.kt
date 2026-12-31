@@ -840,6 +840,8 @@ data class SecurityAuditLog(
 /** 마스터 전용 잠금 모드·알림 읽음 기준 (Firestore system_config/security_policy) */
 data class SecurityPolicy(
     val maintenanceMode: Boolean = false,
+    // v1.2.9: 실시간 조회 절약 모드 — 필드가 없으면 기본 ON(접힌 소팀 실시간 구독 안 함)
+    val economyMode: Boolean = true,
     val lastReadAt: Long = 0L,
     val updatedAt: Long? = null,
 ) {
@@ -848,12 +850,48 @@ data class SecurityPolicy(
             if (!doc.exists()) return null
             SecurityPolicy(
                 maintenanceMode = doc.safeBool("maintenanceMode") ?: false,
+                economyMode = doc.safeBool("economyMode") ?: true,
                 lastReadAt = doc.safeLong("lastReadAt") ?: 0L,
                 updatedAt = doc.safeLong("updatedAt"),
             )
         }.getOrNull()
     }
 }
+
+/** v1.2.9: 마스터 [보안 관리] — DB 상태 점검 리포트 */
+data class DbHealthReport(
+    val date: String = "",
+    val branchesActive: Int = 0,
+    val branchesTotal: Int = 0,
+    val vehiclesActive: Int = 0,
+    val vehiclesTotal: Int = 0,
+    val orphanVehicles: Int = 0,
+    val loginLogsTotal: Long = 0L,
+    val receiptsTotal: Long = 0L,
+    val logsTotal: Long = 0L,
+    val expiredBlocks: Int = 0,
+    val orphanTodayReceipts: Int = 0,
+    val duplicateTodaySubs: Int = 0,
+    val todayWrites: Long = 0L,
+    val estReads: Long = 0L,
+    val readsPct: Double = 0.0,
+    val writesPct: Double = 0.0,
+    val perOpenReads: Int = 0,
+    val adminDevices: Int = 1,
+    val statusLevel: String = "green",
+    val statusLabel: String = "무료 한도 여유 🟢",
+    val retentionDays: Int = 30,
+    val readsLimit: Long = 50000L,
+    val writesLimit: Long = 20000L,
+)
+
+/** v1.2.9: 원터치 DB 최적화·정리 결과 */
+data class DbCleanupResult(
+    val deletedLoginLogs: Int = 0,
+    val deletedPushReceipts: Int = 0,
+    val cutoffDate: String = "",
+    val report: DbHealthReport = DbHealthReport(),
+)
 
 
 /**

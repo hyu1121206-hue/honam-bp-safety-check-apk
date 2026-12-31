@@ -165,6 +165,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
     // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
     var collapsedBranches by remember { mutableStateOf<Set<String>>(emptySet()) }
     var accordionInit by remember { mutableStateOf(false) }
+    // v1.2.9: 실시간 조회 절약 모드 (system_config/security_policy.economyMode · 없으면 기본 ON)
+    var economyMode by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        runCatching {
+            repo.observeSecurityPolicy().collect { p -> economyMode = p?.economyMode ?: true }
+        }
+    }
 
     LaunchedEffect(date, reloadKey) {
         loading = true
@@ -199,25 +207,32 @@ fun HqOverviewTab(repo: SafetyRepository) {
         loading = false
     }
 
-    // v1.2.2: 전체 차량 실시간 구독 — 차량 로그인/로그아웃 즉시 로그인 상태 배지 자동 반영
-    LaunchedEffect(Unit) {
-        runCatching { repo.observeAllVehicles().collect { list -> vehiclesByBranch = list.groupBy { it.branchId } } }
-    }
+    val allActiveBranches = branches.filter { it.active }
+    // v1.2.9: 절약 모드에서 실시간 구독할 "펼쳐진 소팀" 목록 (필터 선택 시 그 소팀만, 전체 보기면 접히지 않은 소팀만)
+    val expandedBranchIds = if (branchFilter != "all") allActiveBranches.filter { it.id == branchFilter }.map { it.id }
+        else allActiveBranches.filter { it.id !in collapsedBranches }.map { it.id }
+    val expandedKey = expandedBranchIds.joinToString(",")
 
-    // v1.2.6: 그날 알림 일정·제출·푸시 수신 실시간 구독 — 관리자 [삭제]·차량 제출·수신 즉시 X / N회·회차 배지·수신 현황이 새로고침 없이 갱신
-    LaunchedEffect(date) {
-        runCatching {
-            repo.observeSchedulesOnDate(date).collect { list -> schedules = list.groupBy { it.branchId } }
+    // v1.2.9: 절약 모드 ON → 접혀 있는 소팀의 차량·일정·제출·수신 기록 실시간 구독을 끄고, 펼친 소팀만 구독
+    //          OFF → v1.2.8과 같은 전체 지사 실시간 구독
+    LaunchedEffect(economyMode, date, expandedKey) {
+        if (!economyMode) {
+            // v1.2.2: 전체 차량 실시간 구독 — 차량 로그인/로그아웃 즉시 로그인 상태 배지 자동 반영
+            launch { runCatching { repo.observeAllVehicles().collect { list -> vehiclesByBranch = list.groupBy { it.branchId } } } }
+            // v1.2.6: 그날 알림 일정·제출·푸시 수신 실시간 구독 — 관리자 [삭제]·차량 제출·수신 즉시 X / N회·회차 배지·수신 현황이 새로고침 없이 갱신
+            launch { runCatching { repo.observeSchedulesOnDate(date).collect { list -> schedules = list.groupBy { it.branchId } } } }
+            launch { runCatching { repo.observeSubmissionsOnDate(date).collect { list -> submissions = list } } }
+            launch { runCatching { repo.observePushReceiptsOnDate(date).collect { list -> receipts = list } } }
+        } else {
+            expandedBranchIds.forEach { bid ->
+                launch { runCatching { repo.observeVehicles(bid).collect { list -> vehiclesByBranch = vehiclesByBranch + (bid to list) } } }
+                launch { runCatching { repo.observeSchedulesOfBranchOnDate(bid, date).collect { list -> schedules = schedules + (bid to list) } } }
+                launch { runCatching { repo.observeSubmissionsOfBranchOnDate(bid, date).collect { list -> submissions = submissions.filter { it.branchId != bid } + list } } }
+                launch { runCatching { repo.observePushReceiptsOfBranchOnDate(bid, date).collect { list -> receipts = receipts.filter { it.branchId != bid } + list } } }
+            }
         }
     }
-    LaunchedEffect(date) {
-        runCatching { repo.observeSubmissionsOnDate(date).collect { list -> submissions = list } }
-    }
-    LaunchedEffect(date) {
-        runCatching { repo.observePushReceiptsOnDate(date).collect { list -> receipts = list } }
-    }
 
-    val allActiveBranches = branches.filter { it.active }
     val activeBranches = if (branchFilter == "all") allActiveBranches else allActiveBranches.filter { it.id == branchFilter }
     val activeVehicles = activeBranches.flatMap { vehiclesByBranch[it.id] ?: emptyList() }.filter { it.active }
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
@@ -253,6 +268,17 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 fontWeight = FontWeight.Bold,
             )
             OutlinedButton(onClick = { date = TimeUtils.plusDays(date, 1) }) { Text("다음날 ▶") }
+        }
+        // v1.2.9: 절약 모드 상태 표시 — 접힌 소팀은 실시간 구독을 하지 않습니다 (탭해서 펼치면 그 소팀만 구독)
+        if (allActiveBranches.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (economyMode) "⚡ 절약 모드 ON — 펼친 소팀 ${expandedBranchIds.size}/${allActiveBranches.size}곳만 실시간 구독 (접힌 소팀 ${allActiveBranches.size - expandedBranchIds.size}곳 구독 안 함)"
+                else "● 실시간 전체 구독 — 절약 모드 OFF (소팀 ${allActiveBranches.size}곳 모두 구독)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (economyMode) PillGreenFg else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         // v1.2.0: 소팀 필터 칩 (전체 + 각 소팀명) — 전체 선택 시에도 소팀별 섹션으로 구분
         if (allActiveBranches.size > 1) {

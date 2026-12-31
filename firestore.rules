@@ -257,7 +257,9 @@ service cloud.firestore {
 
     function validSecurityPolicy(data) {
       return data.maintenanceMode is bool
-        && (data.get('lastReadAt', 0) is number);
+        && (data.get('lastReadAt', 0) is number)
+        // v1.2.9: 실시간 조회 절약 모드(선택 필드 · 있으면 bool). 없으면 앱은 기본 ON으로 해석합니다.
+        && (data.get('economyMode', true) is bool);
     }
 
     // v1.0.7: 오늘의 안전 뉴스 (system_config/safety_news) — updatedAt 은 반드시 정수(epoch millis, integerValue)
@@ -652,7 +654,8 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['receivedAtMs', 'receivedAt', 'openedAtMs', 'source', 'callsign', 'scheduledTime', 'updatedAt']);
 
-      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
+      // v1.2.9: 30일 지난 푸시 수신 기록 정리(원터치 DB 최적화)는 마스터 전용으로만 허용
+      allow delete: if isActiveMaster();
     }
 
     // ---------------- v1.1.1: 안전 뉴스 시청 횟수 (news_views/{date}_{branchId}_{vehicleId}) ----------------

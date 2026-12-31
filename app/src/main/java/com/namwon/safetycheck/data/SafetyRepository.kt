@@ -2,6 +2,7 @@ package com.namwon.safetycheck.data
 
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -1270,6 +1271,20 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     /**
+     * v1.2.9: 지사 1곳의 그날 알림 일정 실시간 구독 — 절약 모드에서 펼친 소팀만 구독.
+     */
+    fun observeSchedulesOfBranchOnDate(branchId: String, date: String): Flow<List<DailySchedule>> = callbackFlow {
+        val registration = col("daily_schedules").whereEqualTo("branchId", branchId).whereEqualTo("date", date)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { DailySchedule.fromDoc(it) }?.sortedBy { it.time } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
      * v1.2.6: 특정 날짜 전체 지사 알림 일정 실시간 구독 — 본부·마스터 [현황] 탭.
      *  관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 갱신됩니다.
      */
@@ -2286,6 +2301,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         securityPolicyRef().set(
             hashMapOf(
                 "maintenanceMode" to enabled,
+                "economyMode" to (prev?.economyMode ?: true),
                 "lastReadAt" to (prev?.lastReadAt ?: 0L),
                 "updatedAt" to System.currentTimeMillis(),
             )
@@ -2299,12 +2315,33 @@ class SafetyRepository(private val appContext: Context? = null) {
         }
     }
 
+    /** v1.2.9: 실시간 조회 절약 모드 켜기/끄기 — 모든 마스터/본부 기기에 실시간 반영(observeSecurityPolicy) */
+    suspend fun setEconomyMode(enabled: Boolean): Result<Unit> = runCatching {
+        val prev = runCatching { getSecurityPolicy() }.getOrNull()
+        securityPolicyRef().set(
+            hashMapOf(
+                "maintenanceMode" to (prev?.maintenanceMode ?: false),
+                "economyMode" to enabled,
+                "lastReadAt" to (prev?.lastReadAt ?: 0L),
+                "updatedAt" to System.currentTimeMillis(),
+            )
+        ).await()
+        runCatching {
+            writeAuditLog(
+                eventType = "economy_mode",
+                targetRole = "master",
+                detail = if (enabled) "실시간 조회 절약 모드 켬 — 접힌 소팀 실시간 구독 안 함(펼칠 때만 구독)" else "실시간 조회 절약 모드 끔 — 전체 소팀 실시간 구독",
+            )
+        }
+    }
+
     /** 마스터가 보안 알림을 모두 확인 처리 (lastReadAt = 지금) */
     suspend fun markSecurityLogsRead(): Result<Unit> = runCatching {
         val prev = runCatching { getSecurityPolicy() }.getOrNull()
         securityPolicyRef().set(
             hashMapOf(
                 "maintenanceMode" to (prev?.maintenanceMode ?: false),
+                "economyMode" to (prev?.economyMode ?: true),
                 "lastReadAt" to System.currentTimeMillis(),
                 "updatedAt" to System.currentTimeMillis(),
             )
@@ -2376,6 +2413,106 @@ class SafetyRepository(private val appContext: Context? = null) {
             detail = "${session.role.label}(${session.name})가 자동 잠금 해제 · 대상 UID ${block.uid.take(8)}… · 사유 ${block.reason}",
         )
     }
+    // ======================= v1.2.9: 마스터 원터치 DB 최적화·정리 · 절약 진단 리포트 =======================
+    //  절대 삭제 금지: vehicles · branches · submissions · monthly_inspections · daily_schedules · system_config 등
+    //  운영/점검 원본은 건드리지 않습니다. 30일 지난 vehicle_login_logs · push_receipts 만 정리합니다.
+
+    private suspend fun countAgg(name: String, vararg equalsFilters: Pair<String, Any>): Long {
+        var q: Query = col(name)
+        for ((f, v) in equalsFilters) q = q.whereEqualTo(f, v)
+        return q.count().get(AggregateSource.SERVER).await().count
+    }
+
+    private suspend fun cleanupCollectionOlderThan(name: String, field: String, cutoff: Any, maxBatches: Int = 25, batchSize: Int = 400): Int {
+        var deleted = 0
+        for (i in 0 until maxBatches) {
+            val snap = col(name).whereLessThan(field, cutoff).limit(batchSize.toLong()).get().await()
+            if (snap.isEmpty) break
+            val batch = db.batch()
+            snap.documents.forEach { batch.delete(it.reference) }
+            batch.commit().await()
+            deleted += snap.size()
+            if (snap.size() < batchSize) break
+        }
+        return deleted
+    }
+
+    /** v1.2.9: DB 상태 점검 리포트 — 등록 차량·소팀·총 로그·오늘 추정 쓰기/읽기 비중(무료 Spark 한도 기준) */
+    suspend fun getDbHealthReport(): DbHealthReport {
+        val date = TimeUtils.today()
+        val dayStart = TimeUtils.kstDayStartMs(date)
+        val branches = runCatching { listBranches() }.getOrDefault(emptyList())
+        val vehicleDocs = runCatching { col("vehicles").get().await().documents.mapNotNull { Vehicle.fromDoc(it) } }.getOrDefault(emptyList())
+        val hqTotal = runCatching { countAgg("hq_admins") }.getOrDefault(0L)
+        val loginLogsTotal = runCatching { countAgg("vehicle_login_logs") }.getOrDefault(0L)
+        val receiptsTotal = runCatching { countAgg("push_receipts") }.getOrDefault(0L)
+
+        val activeBranchIds = branches.filter { it.active }.map { it.id }.toSet()
+        val activeVehicles = vehicleDocs.filter { it.active }
+        val activeVehicleIds = activeVehicles.map { it.id }.toSet()
+        val orphanVehicles = activeVehicles.count { it.branchId !in activeBranchIds }
+
+        val todayReceipts = runCatching { countAgg("push_receipts", "date" to date) }.getOrDefault(0L)
+        val todaySubs = runCatching { countAgg("submissions", "date" to date) }.getOrDefault(0L)
+        val todaySchedules = runCatching { countAgg("daily_schedules", "date" to date) }.getOrDefault(0L)
+        val todayNews = runCatching { countAgg("news_views", "date" to date) }.getOrDefault(0L)
+        val todayLogins = runCatching { col("vehicle_login_logs").whereGreaterThanOrEqualTo("atMs", dayStart).count().get(AggregateSource.SERVER).await().count }.getOrDefault(0L)
+        val todayInspections = runCatching { col("monthly_inspections").whereGreaterThanOrEqualTo("createdAtMs", dayStart).count().get(AggregateSource.SERVER).await().count }.getOrDefault(0L)
+
+        // 오늘 고아 수신 기록·중복 문서 점검(오늘 문서만 소량 조회)
+        val todayReceiptDocs = runCatching {
+            col("push_receipts").whereEqualTo("date", date).get().await().documents.mapNotNull { PushReceipt.fromDoc(it) }
+        }.getOrDefault(emptyList())
+        val todaySubDocs = runCatching {
+            col("submissions").whereEqualTo("date", date).get().await().documents.mapNotNull { CheckSubmission.fromDoc(it) }
+        }.getOrDefault(emptyList())
+        val orphanTodayReceipts = todayReceiptDocs.count { it.vehicleId !in activeVehicleIds }
+        val duplicateTodaySubs = todaySubDocs.groupBy { "${it.branchId}|${it.vehicleId}|${it.scheduledTime}" }.count { it.value.size > 1 }
+        var expiredBlocks = 0
+        runCatching {
+            val blocks = listSecurityBlocks(Session(uid = "", role = Role.MASTER, name = "", phone = ""))
+            expiredBlocks = blocks.count { it.active && it.isExpired }
+        }
+
+        val todayWrites = todayReceipts + todaySubs + todaySchedules + todayNews + todayLogins + todayInspections
+        val perOpenReads = activeVehicles.size + branches.size + (todayReceipts + todaySubs + todaySchedules + todayNews).toInt()
+        val adminDevices = (1 + hqTotal).toInt()
+        val estReads = perOpenReads * 3L + todayWrites * adminDevices
+        val readsPct = (estReads.toDouble() / 50000.0 * 1000.0).coerceAtMost(1000.0).let { Math.round(it) / 10.0 }
+        val writesPct = (todayWrites.toDouble() / 20000.0 * 1000.0).coerceAtMost(1000.0).let { Math.round(it) / 10.0 }
+        val worst = maxOf(readsPct, writesPct)
+        val (level, label) = when {
+            worst < 30.0 -> "green" to "무료 한도 여유 🟢"
+            worst < 60.0 -> "amber" to "무료 한도 주의 🟡"
+            else -> "red" to "무료 한도 임박 🔴"
+        }
+        return DbHealthReport(
+            date = date, branchesActive = activeBranchIds.size, branchesTotal = branches.size,
+            vehiclesActive = activeVehicles.size, vehiclesTotal = vehicleDocs.size, orphanVehicles = orphanVehicles,
+            loginLogsTotal = loginLogsTotal, receiptsTotal = receiptsTotal, logsTotal = loginLogsTotal + receiptsTotal,
+            expiredBlocks = expiredBlocks, orphanTodayReceipts = orphanTodayReceipts, duplicateTodaySubs = duplicateTodaySubs,
+            todayWrites = todayWrites, estReads = estReads, readsPct = readsPct, writesPct = writesPct,
+            perOpenReads = perOpenReads, adminDevices = adminDevices, statusLevel = level, statusLabel = label,
+        )
+    }
+
+    /** v1.2.9: 원터치 ⚡ 지금 DB 최적화·정리 — 30일 지난 로그인 기록·푸시 수신 기록만 안전 삭제 */
+    suspend fun optimizeDatabase(): Result<DbCleanupResult> = runCatching {
+        val now = System.currentTimeMillis()
+        val cutoffMs = now - 30L * 24 * 3600 * 1000
+        val cutoffDate = TimeUtils.kstDateOfMs(cutoffMs)
+        val deletedLoginLogs = cleanupCollectionOlderThan("vehicle_login_logs", "atMs", cutoffMs)
+        val deletedPushReceipts = cleanupCollectionOlderThan("push_receipts", "date", cutoffDate)
+        val report = getDbHealthReport()
+        runCatching {
+            writeAuditLog(
+                eventType = "db_cleanup", targetRole = "master",
+                detail = "DB 최적화 정리 · 로그인 기록 ${deletedLoginLogs}건 · 푸시 수신 기록 ${deletedPushReceipts}건 삭제 ($cutoffDate 이전 · 30일 초과분만)",
+            )
+        }
+        DbCleanupResult(deletedLoginLogs, deletedPushReceipts, cutoffDate, report)
+    }
+
     // ======================= v1.2.0: 정기점검 (monthly_inspections/{branchId}_{type}_{YYYY-MM}_{vehicleId}_{createdAtMs}) =======================
 
     private fun inspectionDocId(branchId: String, type: String, month: String, vehicleId: String, ts: Long) =

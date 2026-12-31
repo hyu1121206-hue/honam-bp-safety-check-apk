@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc,
-  query, where, orderBy, limit as qLimit, onSnapshot, serverTimestamp, Timestamp, writeBatch,
+  query, where, orderBy, limit as qLimit, onSnapshot, serverTimestamp, Timestamp, writeBatch, getCountFromServer,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import {
   firebaseConfig, DEFAULT_SAFETY_MESSAGES, MAX_SAFETY_MESSAGES, CONFIRM_TEXT,
@@ -279,7 +279,7 @@ export function parseAuditLog(id, d) {
   const labels = {
     login_failed: "로그인 실패", auto_lock: "자동 잠금", blocked_attempt: "차단 상태 접근 시도",
     unauthorized_access: "비인가 접근 의심", maintenance_blocked: "점검 모드 차단", unlocked_by_admin: "관리자 잠금 해제",
-    maintenance_mode: "점검 모드 변경",
+    maintenance_mode: "점검 모드 변경", economy_mode: "절약 모드 변경", db_cleanup: "DB 최적화·정리",
   };
   const eventType = safeStr(d.eventType) || "";
   return {
@@ -293,6 +293,8 @@ export function parseSecurityPolicy(d) {
   if (!d) return null;
   return {
     maintenanceMode: safeBool(d.maintenanceMode) || false,
+    // v1.2.9: 실시간 조회 절약 모드 — 필드가 없으면 기본 ON(접힌 소팀 실시간 구독 안 함)
+    economyMode: (d.economyMode === undefined || d.economyMode === null) ? true : (safeBool(d.economyMode) === true),
     lastReadAt: safeLong(d.lastReadAt) ?? 0, updatedAt: safeLong(d.updatedAt),
   };
 }
@@ -1324,6 +1326,19 @@ export function observeSchedules(branchId, cb, onError) {
     (err) => { console.warn("observeSchedules", err && err.code); if (onError) onError(err); }
   );
 }
+/** v1.2.9: 절약 모드 — 펼친 소팀 1곳의 그날 알림 일정만 실시간 구독 */
+export function observeSchedulesOfBranchOnDate(branchId, date, cb, onError) {
+  if (!branchId || !date) return () => {};
+  return onSnapshot(
+    query(collection(db, "daily_schedules"), where("branchId", "==", branchId), where("date", "==", date)),
+    (snap) => {
+      const list = snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      cb(list);
+    },
+    (err) => { console.warn("observeSchedulesOfBranchOnDate", err && err.code); if (onError) onError(err); }
+  );
+}
 /** v1.2.6: 전체 지사 알림 일정 실시간 구독 (특정 날짜, 본부·마스터 현황) — 관리자 [삭제]·발송 즉시 반영 */
 export function observeSchedulesOnDate(date, cb, onError) {
   if (!date) return () => {};
@@ -1909,9 +1924,25 @@ export async function setMaintenanceMode(enabled) {
   try {
     const prev = await getSecurityPolicy().catch(() => null);
     await setDoc(doc(db, "system_config", "security_policy"), {
-      maintenanceMode: !!enabled, lastReadAt: prev ? prev.lastReadAt : 0, updatedAt: Date.now(),
+      maintenanceMode: !!enabled, economyMode: prev ? prev.economyMode !== false : true,
+      lastReadAt: prev ? prev.lastReadAt : 0, updatedAt: Date.now(),
     });
     await writeAuditLog("maintenance_mode", "master", enabled ? "마스터 전용 잠금 모드 켬" : "마스터 전용 잠금 모드 끔");
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+/** v1.2.9: 실시간 조회 절약 모드 켜기/끄기 — 모든 마스터/본부 기기에 실시간 반영(onSnapshot) */
+export async function setEconomyMode(enabled) {
+  try {
+    const prev = await getSecurityPolicy().catch(() => null);
+    await setDoc(doc(db, "system_config", "security_policy"), {
+      maintenanceMode: prev ? prev.maintenanceMode : false,
+      economyMode: !!enabled,
+      lastReadAt: prev ? prev.lastReadAt : 0, updatedAt: Date.now(),
+    });
+    await writeAuditLog("economy_mode", "master", enabled
+      ? "실시간 조회 절약 모드 켬 — 접힌 소팀 실시간 구독 안 함(펼칠 때만 구독)"
+      : "실시간 조회 절약 모드 끔 — 전체 소팀 실시간 구독");
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -1919,7 +1950,9 @@ export async function markSecurityLogsRead() {
   try {
     const prev = await getSecurityPolicy().catch(() => null);
     await setDoc(doc(db, "system_config", "security_policy"), {
-      maintenanceMode: prev ? prev.maintenanceMode : false, lastReadAt: Date.now(), updatedAt: Date.now(),
+      maintenanceMode: prev ? prev.maintenanceMode : false,
+      economyMode: prev ? prev.economyMode !== false : true,
+      lastReadAt: Date.now(), updatedAt: Date.now(),
     });
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
@@ -1959,6 +1992,125 @@ export async function unlockSecurityBlock(block, session) {
     await writeAuditLog("unlocked_by_admin", block.targetRole,
       `${session.name}(${session.role})가 자동 잠금 해제 · 대상 UID ${block.uid.slice(0, 8)}… · 사유 ${block.reason}`);
     return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- v1.2.9: 마스터 원터치 DB 최적화·정리 · 절약 진단 리포트 ---------------- */
+//  절대 삭제 금지: vehicles · branches · submissions · monthly_inspections · daily_schedules · system_config 등
+//  운영/점검 원본은 건드리지 않습니다. 오직 30일 지난 vehicle_login_logs · push_receipts 만 정리합니다.
+const CLEANUP_BATCH = 400;
+const CLEANUP_MAX_BATCHES = 25; // 한 번에 최대 10,000건까지
+const CLEANUP_RETENTION_DAYS = 30;
+const SPARK_READS_PER_DAY = 50000;
+const SPARK_WRITES_PER_DAY = 20000;
+
+const kstDateOfMs = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+const kstDayStartMs = (dateStr) => new Date(`${dateStr}T00:00:00+09:00`).getTime();
+
+/** 집계 쿼리(count) — 문서를 읽지 않고 개수만 1회 집계 */
+export async function countAgg(name, filters = []) {
+  let qy = collection(db, name);
+  for (const [f, op, val] of filters) qy = query(qy, where(f, op, val));
+  const snap = await getCountFromServer(qy);
+  return (snap.data() && snap.data().count) || 0;
+}
+
+async function cleanupCollectionOlderThan(name, field, cutoffValue) {
+  let deleted = 0;
+  for (let i = 0; i < CLEANUP_MAX_BATCHES; i++) {
+    const snap = await getDocs(query(collection(db, name), where(field, "<", cutoffValue), qLimit(CLEANUP_BATCH)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    for (const d of snap.docs) batch.delete(d.ref);
+    await batch.commit();
+    deleted += snap.size;
+    if (snap.size < CLEANUP_BATCH) break;
+  }
+  return deleted;
+}
+
+/** 상태 점검 리포트 — 등록 차량·소팀·총 로그·오늘 추정 쓰기/읽기 비중(무료 Spark 한도 기준) */
+export async function getDbHealthReport() {
+  const date = today();
+  const dayStart = kstDayStartMs(date);
+  const [branchRes, vehicleRes, hqTotal, loginLogsTotal, receiptsTotal] = await Promise.all([
+    listBranches().catch(() => []),
+    getDocs(collection(db, "vehicles")).then((s) => s.docs.map((d) => ({ id: d.id, ...d.data() }))).catch(() => []),
+    countAgg("hq_admins").catch(() => 0),
+    countAgg("vehicle_login_logs").catch(() => 0),
+    countAgg("push_receipts").catch(() => 0),
+  ]);
+  const branches = branchRes || [];
+  const activeBranchIds = new Set(branches.filter((b) => b.active).map((b) => b.id));
+  const vehicles = vehicleRes || [];
+  const activeVehicles = vehicles.filter((v) => v.active !== false);
+  const activeVehicleIds = new Set(activeVehicles.map((v) => v.id));
+  const orphanVehicles = activeVehicles.filter((v) => !activeBranchIds.has(v.branchId)).length;
+
+  const [todayReceipts, todaySubs, todaySchedules, todayNews, todayLogins, todayInspections] = await Promise.all([
+    countAgg("push_receipts", [["date", "==", date]]).catch(() => 0),
+    countAgg("submissions", [["date", "==", date]]).catch(() => 0),
+    countAgg("daily_schedules", [["date", "==", date]]).catch(() => 0),
+    countAgg("news_views", [["date", "==", date]]).catch(() => 0),
+    countAgg("vehicle_login_logs", [["atMs", ">=", dayStart]]).catch(() => 0),
+    countAgg("monthly_inspections", [["createdAtMs", ">=", dayStart]]).catch(() => 0),
+  ]);
+
+  // 오늘 고아 수신 기록·중복 문서 점검(오늘 문서만 소량 조회)
+  const [todayReceiptDocs, todaySubDocs] = await Promise.all([
+    getDocs(query(collection(db, "push_receipts"), where("date", "==", date))).then((s) => s.docs.map((d) => d.data())).catch(() => []),
+    getDocs(query(collection(db, "submissions"), where("date", "==", date))).then((s) => s.docs.map((d) => d.data())).catch(() => []),
+  ]);
+  const orphanTodayReceipts = todayReceiptDocs.filter((r) => !activeVehicleIds.has(r.vehicleId)).length;
+  const subKeyCount = new Map();
+  for (const s of todaySubDocs) {
+    const k = `${s.branchId || ""}|${s.vehicleId || ""}|${s.scheduledTime || ""}`;
+    subKeyCount.set(k, (subKeyCount.get(k) || 0) + 1);
+  }
+  const duplicateTodaySubs = [...subKeyCount.values()].filter((n) => n > 1).length;
+
+  // 만료된 자동 잠금 상태(기록은 보존, 정리 대상 아님)
+  let expiredBlocks = 0;
+  try {
+    const blocks = await listSecurityBlocks({ role: "master" });
+    expiredBlocks = blocks.filter((b) => b.active && !b.isCurrentlyBlocking).length;
+  } catch { expiredBlocks = 0; }
+
+  // 오늘 추정 쓰기 = 오늘 생성된 문서 수(푸시 수신·제출·일정·뉴스 시청·로그인 기록·정기점검)
+  const todayWrites = todayReceipts + todaySubs + todaySchedules + todayNews + todayLogins + todayInspections;
+  // 오늘 추정 읽기 = 현황 1회 로드 문서 수(차량+지사+오늘 문서) × 하루 3회 열람 + 오늘 쓰기 × 관리자 기기 수(마스터 1 + 본부)
+  const perOpenReads = activeVehicles.length + branches.length + todayReceipts + todaySubs + todaySchedules + todayNews;
+  const adminDevices = 1 + hqTotal;
+  const estReads = perOpenReads * 3 + todayWrites * adminDevices;
+  const readsPct = Math.min(100, Math.round((estReads / SPARK_READS_PER_DAY) * 1000) / 10);
+  const writesPct = Math.min(100, Math.round((todayWrites / SPARK_WRITES_PER_DAY) * 1000) / 10);
+  const worst = Math.max(readsPct, writesPct);
+  const status = worst < 30
+    ? { level: "green", label: "무료 한도 여유 🟢" }
+    : worst < 60 ? { level: "amber", label: "무료 한도 주의 🟡" } : { level: "red", label: "무료 한도 임박 🔴" };
+
+  return {
+    date, branchesTotal: branches.length, branchesActive: activeBranchIds.size,
+    vehiclesTotal: vehicles.length, vehiclesActive: activeVehicles.length, orphanVehicles,
+    loginLogsTotal, receiptsTotal, logsTotal: loginLogsTotal + receiptsTotal,
+    expiredBlocks, orphanTodayReceipts, duplicateTodaySubs,
+    todayWrites, estReads, readsPct, writesPct, perOpenReads, adminDevices, status,
+    retentionDays: CLEANUP_RETENTION_DAYS, readsLimit: SPARK_READS_PER_DAY, writesLimit: SPARK_WRITES_PER_DAY,
+  };
+}
+
+/** 원터치 ⚡ 지금 DB 최적화·정리 — 30일 지난 로그인 기록·푸시 수신 기록만 안전 삭제 */
+export async function optimizeDatabase() {
+  try {
+    const now = Date.now();
+    const cutoffMs = now - CLEANUP_RETENTION_DAYS * 24 * 3600 * 1000;
+    const cutoffDate = kstDateOfMs(cutoffMs);
+    const deletedLoginLogs = await cleanupCollectionOlderThan("vehicle_login_logs", "atMs", cutoffMs);
+    const deletedPushReceipts = await cleanupCollectionOlderThan("push_receipts", "date", cutoffDate);
+    const report = await getDbHealthReport();
+    await writeAuditLog("db_cleanup", "master",
+      `DB 최적화 정리 · 로그인 기록 ${deletedLoginLogs}건 · 푸시 수신 기록 ${deletedPushReceipts}건 삭제 (${cutoffDate} 이전 · 30일 초과분만)`);
+    return { ok: true, deletedLoginLogs, deletedPushReceipts, cutoffDate, report };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 

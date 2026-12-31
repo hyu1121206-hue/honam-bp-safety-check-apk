@@ -53,15 +53,18 @@ export async function renderSecurityBlocksTab(container, { session }) {
 
 export async function renderSecurityAdminTab(container, { session }) {
   let policy = null, logs = [], blocks = [], loading = true, message = null, info = null, saving = false;
+  // v1.2.9: 마스터 원터치 DB 최적화·정리 · 절약 모드 상태 점검 리포트
+  let report = null, optimizing = false;
   async function load() {
     loading = true;
     try {
-      const [p, l, b] = await Promise.all([
+      const [p, l, b, rep] = await Promise.all([
         core.getSecurityPolicy().catch(() => null),
         core.listSecurityAuditLogs(50).catch(() => []),
         core.listSecurityBlocks(session).catch(() => []),
+        core.getDbHealthReport().catch(() => null),
       ]);
-      policy = p; logs = l; blocks = b;
+      policy = p; logs = l; blocks = b; if (rep) report = rep;
     } catch (e) { message = routeError(e); }
     loading = false;
     render();
@@ -95,6 +98,57 @@ export async function renderSecurityAdminTab(container, { session }) {
           else { message = r.message; render(); }
         }, on ? "outline" : "danger", { class: `btn btn-${on ? "outline" : "danger"} btn-sm` }),
       ]),
+    ));
+
+    // ---- v1.2.9: ⚡ DB 최적화 · 절약 모드 (마스터 전용) ----
+    const ecoOn = !!(policy && policy.economyMode);
+    const rep = report;
+    const reportBlock = el("div", { class: "mt10", id: "db-health-report" }, rep ? [
+      el("div", { class: "row row-between" }, [
+        el("strong", { class: "small", text: "상태 점검 결과" }),
+        rep.status.level === "green" ? Pill.green(rep.status.label) : rep.status.level === "amber" ? Pill.amber(rep.status.label) : Pill.red(rep.status.label),
+      ]),
+      el("div", { class: "small muted mt6", text: `등록 차량 ${rep.vehiclesActive}대 (전체 ${rep.vehiclesTotal}대 · 비활성 ${rep.vehiclesTotal - rep.vehiclesActive}대) · 소팀 ${rep.branchesActive}곳 (전체 ${rep.branchesTotal}곳)` }),
+      el("div", { class: "small muted", text: `총 로그 ${rep.logsTotal.toLocaleString()}건 — 로그인 기록 ${rep.loginLogsTotal.toLocaleString()}건 · 푸시 수신 기록 ${rep.receiptsTotal.toLocaleString()}건` }),
+      el("div", { class: "small mt6", style: { fontWeight: "700" }, text: `오늘 추정 쓰기 ${rep.todayWrites.toLocaleString()}건 / ${rep.writesLimit.toLocaleString()} (${rep.writesPct}%) · 오늘 추정 읽기 약 ${rep.estReads.toLocaleString()}건 / ${rep.readsLimit.toLocaleString()} (${rep.readsPct}%)` }),
+      el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: Math.min(100, Math.max(rep.readsPct, rep.writesPct)) + "%" } })]),
+      el("div", { class: "small muted", text: `무료 Spark 한도 기준 추정치(실제 사용량은 Firebase 콘솔 확인) · 읽기 추정 = 현황 1회 로드 ${rep.perOpenReads}건 × 3회 + 오늘 쓰기 × 관리자 기기 ${rep.adminDevices}대` }),
+      el("div", { class: "small muted mt6", text: `점검: 만료된 자동 잠금 ${rep.expiredBlocks}건 · 비활성/고아 차량 ${rep.orphanVehicles}대 · 오늘 고아 수신 기록 ${rep.orphanTodayReceipts}건 · 오늘 중복 문서 ${rep.duplicateTodaySubs}건` }),
+      el("div", { class: "small muted", text: `정리 대상은 ${rep.retentionDays}일 지난 로그인 기록 · 푸시 수신 기록뿐입니다. 차량 · 지사 · 제출 · 정기점검 · 일정 · 설정 등 운영·점검 원본은 절대 삭제하지 않습니다.` }),
+    ] : [el("div", { class: "small muted", text: "상태 점검 결과를 불러오지 못했습니다. 아래 [새로고침]을 누르면 다시 불러옵니다." })]);
+
+    container.appendChild(card(
+      el("div", { class: "title", text: "⚡ DB 최적화 · 절약 모드" }),
+      el("div", { class: "small muted", text: "실시간 조회 절약 모드 — 켜면 마스터/본부 [현황] 탭에서 접혀 있는 소팀의 차량·제출·수신 기록 실시간 구독을 끄고, 소팀을 펼칠 때만 구독합니다. (무료 Spark 읽기 50,000건/일 절약 · 기본 ON)" }),
+      el("div", { class: "row row-between mt10" }, [
+        el("strong", { text: ecoOn ? "절약 모드: 켜짐 (접힌 소팀 실시간 구독 안 함)" : "절약 모드: 꺼짐 (전체 소팀 실시간 구독)" }),
+        button(ecoOn ? "절약 모드 끄기" : "절약 모드 켜기", async () => {
+          if (saving) return;
+          saving = true; render();
+          const r = await core.setEconomyMode(!ecoOn);
+          saving = false;
+          if (r.ok) {
+            info = !ecoOn ? "절약 모드를 켰습니다. 마스터/본부 현황 탭에서 접힌 소팀은 실시간 구독하지 않습니다." : "절약 모드를 껐습니다. 모든 소팀을 실시간 구독합니다.";
+            message = null; await load();
+          } else { message = r.message; render(); }
+        }, ecoOn ? "outline" : "primary", { class: `btn btn-${ecoOn ? "outline" : "primary"} btn-sm`, disabled: saving }),
+      ]),
+      reportBlock,
+      el("div", { class: "mt10" }, [button(optimizing ? "정리 중…" : "⚡ 지금 DB 최적화·정리", async () => {
+        if (optimizing) return;
+        const ok = await confirmDialog("⚡ DB 최적화·정리", "30일 지난 기록만 안전하게 정리합니다.\n\n• vehicle_login_logs (차량 로그인 기록) — 30일 초과분 삭제\n• push_receipts (푸시 수신 기록) — 30일 초과분 삭제\n\n차량 · 지사 · 제출 · 정기점검 · 일정 · 설정 등 운영 원본은 절대 삭제하지 않습니다.\n지금 실행할까요?", { okLabel: "정리 실행", danger: true });
+        if (!ok) return;
+        optimizing = true; render();
+        const r = await core.optimizeDatabase();
+        optimizing = false;
+        if (r.ok) {
+          if (r.report) report = r.report;
+          info = `⚡ DB 정리 완료 — 30일 지난 로그인 기록 ${r.deletedLoginLogs}건 · 푸시 수신 기록 ${r.deletedPushReceipts}건 삭제 (${r.cutoffDate} 이전)`;
+          message = null;
+          toast(`DB 정리 완료 · 로그인 기록 ${r.deletedLoginLogs}건 · 푸시 수신 기록 ${r.deletedPushReceipts}건`, "ok");
+          render();
+        } else { message = r.message; render(); }
+      }, "danger", { class: "btn btn-danger btn-block", disabled: optimizing })]),
     ));
 
     // ---- 보안 기록 ----

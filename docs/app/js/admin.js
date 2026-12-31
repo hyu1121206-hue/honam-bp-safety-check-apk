@@ -77,42 +77,95 @@ export async function renderAdmin(root, { session, onLogout }) {
 async function renderOverviewTab(host, token, isAlive = () => true) {
   const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null,
     // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
-    collapsed: new Set(), accordionInit: false };
+    collapsed: new Set(), accordionInit: false,
+    // v1.2.9: 실시간 조회 절약 모드 (system_config/security_policy.economyMode — 필드 없으면 기본 ON)
+    economy: true };
 
-  // v1.2.6: 현황 탭 실시간 구독 — daily_schedules · submissions · push_receipts (선택한 날짜)
+  // v1.2.9: 실시간 조회 절약 모드(economyMode)
+  //   ON  → [현황]에서 접혀 있는 소팀의 차량·일정·제출·수신 기록 실시간 구독을 끄고, 펼친 소팀만 구독
+  //   OFF → v1.2.8과 같은 전체 지사 실시간 구독
+  let liveUnsubs = [];
+  let liveKey = "";
+  const teardownLive = () => { for (const u of liveUnsubs) { try { u(); } catch {} } liveUnsubs = []; liveKey = ""; };
+  const expandedBranchIds = () => {
+    const act = state.branches.filter((b) => b.active);
+    if (state.branchFilter !== "all") return act.filter((b) => b.id === state.branchFilter).map((b) => b.id);
+    return act.filter((b) => !state.collapsed.has(b.id)).map((b) => b.id);
+  };
+  // v1.2.6: 현황 탭 실시간 구독 — daily_schedules · submissions · push_receipts (선택한 날짜) · vehicles
   //   관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 갱신
-  let dateUnsubs = [];
-  const teardownDateSubs = () => { for (const u of dateUnsubs) { try { u(); } catch {} } dateUnsubs = []; };
-  const subscribeDate = (date) => {
-    teardownDateSubs();
+  const syncLiveSubs = () => {
+    const ids = expandedBranchIds();
+    const key = `${state.economy ? "eco" : "full"}|${state.date}|${ids.join(",")}`;
+    try { window.__honamLiveSubs = { economy: state.economy, date: state.date, branches: ids, listeners: liveUnsubs.length, mode: state.economy ? "economy" : "full" }; } catch {}
+    if (key === liveKey) return;
+    teardownLive();
+    liveKey = key;
     const alive = () => isAlive();
-    dateUnsubs.push(core.observeSchedulesOnDate(date, (list) => {
-      if (!alive()) return;
-      const m = new Map();
-      for (const b of state.branches) m.set(b.id, []);
-      for (const s of (list || [])) {
-        if (!m.has(s.branchId)) m.set(s.branchId, []);
-        m.get(s.branchId).push(s);
+    if (!state.economy) {
+      liveUnsubs.push(core.observeAllVehicles((list) => {
+        if (!alive()) return;
+        const vMap = new Map();
+        for (const b of state.branches) vMap.set(b.id, []);
+        for (const v of (list || [])) { if (!vMap.has(v.branchId)) vMap.set(v.branchId, []); vMap.get(v.branchId).push(v); }
+        state.vehiclesByBranch = vMap;
+        if (!state.loading) render();
+      }));
+      liveUnsubs.push(core.observeSchedulesOnDate(state.date, (list) => {
+        if (!alive()) return;
+        const m = new Map();
+        for (const b of state.branches) m.set(b.id, []);
+        for (const s of (list || [])) {
+          if (!m.has(s.branchId)) m.set(s.branchId, []);
+          m.get(s.branchId).push(s);
+        }
+        for (const arr of m.values()) arr.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+        state.schedules = m;
+        if (!state.loading) render();
+      }));
+      liveUnsubs.push(core.observeSubmissionsOnDate(state.date, (list) => {
+        if (!alive()) return;
+        state.submissions = list || [];
+        if (!state.loading) render();
+      }));
+      liveUnsubs.push(core.observePushReceiptsOnDate(state.date, (list) => {
+        if (!alive()) return;
+        state.receipts = list || [];
+        if (!state.loading) render();
+      }));
+    } else {
+      // 절약 모드 ON: 펼친 소팀 1곳당 4개 구독(차량·일정·제출·수신 기록)만 연결
+      for (const bid of ids) {
+        liveUnsubs.push(core.observeVehicles(bid, (list) => {
+          if (!alive()) return;
+          const m = new Map(state.vehiclesByBranch); m.set(bid, list || []); state.vehiclesByBranch = m;
+          if (!state.loading) render();
+        }));
+        liveUnsubs.push(core.observeSchedulesOfBranchOnDate(bid, state.date, (list) => {
+          if (!alive()) return;
+          const m = new Map(state.schedules); m.set(bid, (list || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)))); state.schedules = m;
+          if (!state.loading) render();
+        }));
+        liveUnsubs.push(core.observeSubmissionsOfBranchOnDate(bid, state.date, (list) => {
+          if (!alive()) return;
+          state.submissions = [...state.submissions.filter((s) => s.branchId !== bid), ...(list || [])];
+          if (!state.loading) render();
+        }));
+        liveUnsubs.push(core.observePushReceiptsOfBranchOnDate(bid, state.date, (list) => {
+          if (!alive()) return;
+          state.receipts = [...state.receipts.filter((r) => r.branchId !== bid), ...(list || [])];
+          if (!state.loading) render();
+        }));
       }
-      for (const arr of m.values()) arr.sort((a, b) => String(a.time).localeCompare(String(b.time)));
-      state.schedules = m;
-      if (!state.loading) render();
-    }));
-    dateUnsubs.push(core.observeSubmissionsOnDate(date, (list) => {
-      if (!alive()) return;
-      state.submissions = list || [];
-      if (!state.loading) render();
-    }));
-    dateUnsubs.push(core.observePushReceiptsOnDate(date, (list) => {
-      if (!alive()) return;
-      state.receipts = list || [];
-      if (!state.loading) render();
-    }));
+    }
+    try { window.__honamLiveSubs.listeners = liveUnsubs.length; } catch {}
   };
 
   const load = async () => {
     state.loading = true; state.message = null;
     try {
+      const pol = await core.getSecurityPolicy().catch(() => null);
+      state.economy = pol ? pol.economyMode !== false : true;
       const bs = await core.listBranches();
       const vMap = new Map();
       for (const b of bs) vMap.set(b.id, await core.listVehicles(b.id).catch(() => []));
@@ -135,7 +188,6 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
       state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs; state.inspections = insps;
     } catch (e) { state.message = routeError(e); }
     state.loading = false; render();
-    subscribeDate(state.date);
   };
 
   const rootEl = el("div", {});
@@ -194,6 +246,14 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
     // v1.2.0: 본부·마스터 — 소팀 필터 칩 (전체 + 각 소팀명) · 전체 선택 시에도 소팀별 섹션으로 구분
     if (allActiveBranches.length > 1) {
       rootEl.appendChild(buildBranchFilterChips(allActiveBranches, state.branchFilter, (id) => { state.branchFilter = id; state.csvError = null; state.message = null; render(); }));
+    }
+    // v1.2.9: 절약 모드 상태 표시 — 접힌 소팀은 실시간 구독을 하지 않습니다
+    if (allActiveBranches.length > 0) {
+      const expandedIds = expandedBranchIds();
+      rootEl.appendChild(el("div", { class: "small", id: "economy-mode-status", style: { marginBottom: "6px", fontWeight: "700", color: state.economy ? "var(--green)" : "var(--muted)" },
+        text: state.economy
+          ? `⚡ 절약 모드 ON — 펼친 소팀 ${expandedIds.length}/${allActiveBranches.length}곳만 실시간 구독 (접힌 소팀 ${allActiveBranches.length - expandedIds.length}곳 구독 안 함)`
+          : `● 실시간 전체 구독 — 절약 모드 OFF (소팀 ${allActiveBranches.length}곳 모두 구독)` }));
     }
     // v1.2.8: 소팀 카드 아코디언 — 전체 펼치기/전체 접기 토글 (소팀이 2곳 이상이고 '전체' 볼 때)
     const allCollapsed = allActiveBranches.length > 0 && allActiveBranches.every((b) => state.collapsed.has(b.id));
@@ -310,21 +370,16 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
       }
       rootEl.appendChild(c);
     }
+    syncLiveSubs();
   };
   await load();
-  // v1.2.2: 차량 문서 실시간 구독 → 소팀장 화면과 동일하게 로그인 상태 배지가 새로고침 없이 바로 바뀝니다.
-  const unsubVehicles = core.observeAllVehicles((list) => {
-    if (!isAlive()) { try { unsubVehicles(); } catch {} return; }
-    const vMap = new Map();
-    for (const b of state.branches) vMap.set(b.id, []);
-    for (const v of list || []) {
-      if (!vMap.has(v.branchId)) vMap.set(v.branchId, []);
-      vMap.get(v.branchId).push(v);
-    }
-    state.vehiclesByBranch = vMap;
-    if (!state.loading) render();
+  // v1.2.9: 절약 모드 값 실시간 반영 — 다른 마스터·본부 기기에서 ON/OFF를 바꿔도 즉시 구독 방식이 바뀝니다.
+  const unsubPolicy = core.observeSecurityPolicy((p) => {
+    if (!isAlive()) return;
+    const eco = p ? p.economyMode !== false : true;
+    if (eco !== state.economy) { state.economy = eco; if (!state.loading) render(); }
   });
-  return () => { try { unsubVehicles(); } catch {} teardownDateSubs(); };
+  return () => { try { unsubPolicy(); } catch {} teardownLive(); };
 }
 
 /* ================= 지사·소팀장 ================= */

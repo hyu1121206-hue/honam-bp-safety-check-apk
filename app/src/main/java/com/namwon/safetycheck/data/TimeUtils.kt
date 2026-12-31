@@ -18,6 +18,14 @@ object TimeUtils {
 
     fun today(): String = LocalDate.now().format(DATE_FMT)
 
+    /** v1.2.9: 해당 날짜(KST) 00:00:00 의 epoch millis */
+    fun kstDayStartMs(date: String): Long =
+        LocalDate.parse(date, DATE_FMT).atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli()
+
+    /** v1.2.9: epoch millis 를 KST 날짜 문자열(yyyy-MM-dd)로 */
+    fun kstDateOfMs(ms: Long): String =
+        Instant.ofEpochMilli(ms).atZone(ZoneId.of("Asia/Seoul")).toLocalDate().format(DATE_FMT)
+
     fun plusDays(date: String, days: Long): String =
         LocalDate.parse(date, DATE_FMT).plusDays(days).format(DATE_FMT)
 
