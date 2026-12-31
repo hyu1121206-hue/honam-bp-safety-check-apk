@@ -20,7 +20,7 @@ import urllib.request
 
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
-HQ_PHONE = "0100000012"
+HQ_PHONE = "01000000012"
 
 
 def s(v): return {"stringValue": v}
