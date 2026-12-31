@@ -618,6 +618,13 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                         }
                     }
                     Spacer(Modifier.height(4.dp))
+                    Text(
+                        "발송 대상: ${item.targetLabel(vehicles)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(4.dp))
                     Text("안전 문구 ${item.safetyMessages.size}개", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     item.safetyMessages.forEachIndexed { i, m ->
                         Text("${i + 1}. $m", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
@@ -863,12 +870,23 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
     // v1.2.5: 🔄 자동 문구 채우기 변주 인덱스 (누를 때마다 (idx + 1) % 변주 수 로 순환) + 하단 점검 항목 관리 펼침
     var variantIndex by remember { mutableIntStateOf(0) }
     var showChecklist by remember { mutableStateOf(false) }
+    // v1.2.7: 발송 대상 차량 — 활성 차량 체크박스 (기본 미선택 0대 · 직접 체크 · 1대 이상 필수)
+    var branchVehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
+    var selectedVehicleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(reloadKey) {
         loading = true
         runCatching { repo.listSchedules(branchId) }
             .onSuccess { schedules = it }
             .onFailure { message = it.message ?: "불러오기 실패" }
+        runCatching { repo.listVehicles(branchId) }
+            .onSuccess { list ->
+                branchVehicles = list.filter { it.active }.sortedBy { it.callsign }
+                // 삭제·비활성된 차량은 선택에서 자동 제외 (기본은 미선택 0대 유지)
+                val activeIds = branchVehicles.map { it.id }.toSet()
+                selectedVehicleIds = selectedVehicleIds.filter { it in activeIds }.toSet()
+            }
+            .onFailure { branchVehicles = emptyList() }
         loading = false
     }
 
@@ -876,6 +894,12 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
     LaunchedEffect(today) { if (selectedDate < today) selectedDate = today }
 
     val daytime = repo.isDaytime(time)
+    // v1.2.7: 발송 대상 차량 계산 — 체크된 활성 차량만(1대 이상 필수 · 기본 0대 미선택)
+    val selectedVehicles = branchVehicles.filter { it.id in selectedVehicleIds }
+    val targetCount = selectedVehicles.size
+    val targetIds = selectedVehicles.map { it.id }
+    val allChecked = branchVehicles.isNotEmpty() && targetCount == branchVehicles.size
+    val targetOk = targetCount > 0
     // v1.2.3: 선택한 날짜(계절) × 발송 시각(주간/야간) 자동 문구 템플릿
     val currentTemplate = seasonalSafetyTemplate(selectedDate, time, variantIndex)
     val templateOutdated = !autoFilled && currentTemplate.key != appliedTemplateKey
@@ -893,7 +917,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
         (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()
     val duplicateTime = time.isNotEmpty() && schedules.any { it.date == selectedDate && it.time == time }
     val messagesBlank = messages.none { it.trim().isNotEmpty() }
-    val canStart = selectedDate >= today && time.isNotEmpty() && !timePassedToday && !duplicateTime && !messagesBlank && !saving
+    val canStart = selectedDate >= today && time.isNotEmpty() && !timePassedToday && !duplicateTime && !messagesBlank && targetOk && !saving
 
     Column(
         Modifier
@@ -914,8 +938,63 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 
         // ---- 스케줄 시작 예약 폼 ----
         SectionCard {
-            // 1) 날짜 선택 (오늘부터, 과거 날짜 불가)
-            Text("1. 날짜 선택", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            // ---- ① v1.2.7: 발송 대상 차량 선택 (맨 위 상단 · 기본 미선택 0대 · 직접 체크 · 1대 이상 필수) ----
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "① 발송 대상 차량 선택 (직접 체크)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = { selectedVehicleIds = if (allChecked) emptySet() else branchVehicles.map { it.id }.toSet() },
+                    enabled = branchVehicles.isNotEmpty(),
+                ) { Text(if (allChecked) "전체 해제" else "전체 선택") }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "체크한 차량에게만 알림이 발송됩니다. 기본은 미선택(0대)이며, 1대 이상 체크해야 [스케줄 시작]을 누를 수 있습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (branchVehicles.isEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "사용 중인 차량이 없습니다. [차량 관리] 탭에서 차량을 먼저 등록하세요.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Spacer(Modifier.height(4.dp))
+                branchVehicles.forEach { v ->
+                    val checked = v.id in selectedVehicleIds
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            selectedVehicleIds = if (checked) selectedVehicleIds - v.id else selectedVehicleIds + v.id
+                        },
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { on ->
+                                selectedVehicleIds = if (on) selectedVehicleIds + v.id else selectedVehicleIds - v.id
+                            },
+                        )
+                        Text(v.displayTitle, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (targetOk) "발송 대상: 선택 ${targetCount}대" + (if (allChecked) " (전체)" else "") else "발송할 차량을 1대 이상 선택하세요.",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = if (targetOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+
+            // ② 날짜 선택 (오늘부터, 과거 날짜 불가)
+            Spacer(Modifier.height(12.dp))
+            Text("② 날짜 선택", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(
@@ -939,9 +1018,9 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            // 2) 시각 (주간·야간 제한 없음 + 자동 구분 배지)
+            // ③ 시각 (주간·야간 제한 없음 + 자동 구분 배지)
             Spacer(Modifier.height(12.dp))
-            Text("2. 발송 시각 (주간·야간 모두 가능)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text("③ 발송 시각 선택 (주간·야간 모두 가능)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(
@@ -1038,7 +1117,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                 repo = repo,
                 messages = messages,
                 onChange = { messages = it; autoFilled = false; templateNote = null },
-                label = "3. 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
+                label = "④ 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
             )
             if (messagesBlank) {
                 Spacer(Modifier.height(4.dp))
@@ -1049,6 +1128,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
             Button(
                 enabled = canStart,
                 onClick = {
+                    if (targetIds.isEmpty()) { message = "발송할 차량을 1대 이상 선택하세요."; return@Button }
                     saving = true
                     message = null
                     info = null
@@ -1058,12 +1138,14 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                             date = selectedDate,
                             time = time,
                             safetyMessages = messages,
+                            targetVehicleIds = targetIds,
                         ).onSuccess {
                             val okMsg = "${TimeUtils.dayLabel(selectedDate)} ${time} (${if (daytime) "주간" else "야간"}) 스케줄을 등록했습니다."
                             info = okMsg
                             // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화 (v1.2.5: 변주 인덱스도 0으로)
                             time = ""
                             variantIndex = 0
+                            selectedVehicleIds = emptySet() // v1.2.7: 등록 후 발송 대상은 다시 미선택(0대)으로 초기화
                             autoFilled = true
                             templateNote = null
                             reloadKey++
@@ -1080,6 +1162,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                 Spacer(Modifier.height(4.dp))
                 Text(
                     when {
+                        !targetOk -> "발송할 차량을 1대 이상 선택하세요."
                         time.isEmpty() -> "발송 시각을 선택하면 [스케줄 시작]을 누를 수 있습니다."
                         messagesBlank -> "안전 문구를 입력하면 [스케줄 시작]을 누를 수 있습니다."
                         timePassedToday -> "오늘 지난 시각은 등록할 수 없습니다."
@@ -1103,7 +1186,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                 Text("범위 내 랜덤 자동 생성 (오늘부터 7일)", fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "위 3번에 입력한 안전 문구로 오늘부터 7일치 시각을 무작위로 만듭니다. 이미 예약이 있는 날은 기존 예약을 덮지 않고 추가됩니다.",
+                    "①에서 체크한 발송 대상 차량(${targetCount}대)에게만 발송됩니다. ④에 입력한 안전 문구로 오늘부터 7일치 시각을 무작위로 만듭니다. 이미 예약이 있는 날은 기존 예약을 덮지 않고 추가됩니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1127,11 +1210,15 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                             message = "랜덤으로 만들려면 범위를 2분 이상으로 넓혀 주세요."
                             return@Button
                         }
+                        if (targetIds.isEmpty()) {
+                            message = "발송할 차량을 1대 이상 선택하세요."
+                            return@Button
+                        }
                         generating = true
                         message = null
                         info = null
                         scope.launch {
-                            repo.generateRandomSchedules(branchId, rangeStart, rangeEnd, TimeUtils.today(), 7, messages)
+                            repo.generateRandomSchedules(branchId, rangeStart, rangeEnd, TimeUtils.today(), 7, messages, targetVehicleIds = targetIds)
                                 .onSuccess { created ->
                                     info = "7일치 시각을 만들었습니다: " + created.joinToString(", ") { "${it.date.substring(5)} ${it.time}" }
                                     reloadKey++
@@ -1208,10 +1295,16 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    // v1.2.7: 발송 대상 배지("대상: 전체" / "대상: 선택 N대 (999호, 998호)")의 호출부호 표시용
+    var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var cancelTarget by remember { mutableStateOf<DailySchedule?>(null) }
+
+    LaunchedEffect(branchId) {
+        runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
+    }
 
     // v1.2.6: 실시간 구독 — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
     LaunchedEffect(branchId) {
@@ -1259,7 +1352,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("예정 (${upcoming.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             upcoming.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, onCancel = { cancelTarget = it })
             }
         }
         if (sent.isNotEmpty()) {
@@ -1267,7 +1360,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("발송 완료 (${sent.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             sent.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, onCancel = { cancelTarget = it })
             }
         }
         if (missed.isNotEmpty()) {
@@ -1275,7 +1368,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("놓침 (${missed.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             missed.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, onCancel = { cancelTarget = it })
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1330,6 +1423,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
 private fun ScheduleRequestCard(
     repo: SafetyRepository,
     schedule: DailySchedule,
+    vehicles: List<Vehicle> = emptyList(),
     onCancel: (DailySchedule) -> Unit,
 ) {
     SectionCard {
@@ -1362,6 +1456,13 @@ private fun ScheduleRequestCard(
             "안전 문구 ${schedule.safetyMessages.size}개 · ${schedule.messageSummary}",
             style = MaterialTheme.typography.bodySmall,
         )
+        Spacer(Modifier.height(4.dp))
+        // v1.2.7: 발송 대상 배지 — "대상: 전체" 또는 "대상: 선택 N대 (999호, 998호)"
+        if (schedule.targetsAllVehicles) {
+            StatusPill("대상: 전체", PillGrayBg, PillGrayFg)
+        } else {
+            StatusPill("대상: ${schedule.targetLabel(vehicles)}", PillBlueBg, PillBlueFg)
+        }
     }
 }
 

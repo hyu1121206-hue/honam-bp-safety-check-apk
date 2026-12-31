@@ -220,7 +220,8 @@ fun VehicleChecklistScreen(
             // v1.2.4: 지사 전체 알림 회차 + 내 제출 전체를 불러와 오늘/최근 24시간/날짜별 화면에 쓴다
             val allScs = runCatching { repo.listSchedules(branchId) }.getOrDefault(emptyList())
             val allSubs = runCatching { repo.listVehicleSubmissionsAll(branchId, vehicleId) }.getOrDefault(emptyList())
-            val scs = allScs.filter { it.date == today }.sortedBy { it.time }
+            // v1.2.7: 내 차량이 발송 대상(targetVehicleIds)에 포함된 스케줄만 사용 (대상 미지정 = 전체 호환)
+            val scs = allScs.filter { it.date == today && it.targetsVehicle(vehicleId) }.sortedBy { it.time }
             val subs = allSubs.filter { it.date == today }
             val hist = repo.listVehicleSubmissions(branchId, vehicleId, 14)
             // 차량 역할은 자기 지사 문서 1건만 조회 가능(firestore.rules) — 실패해도 화면은 그대로 동작
@@ -233,7 +234,7 @@ fun VehicleChecklistScreen(
             val upcoming = (0..6).flatMap { i ->
                 runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }
                     .getOrDefault(emptyList())
-            }.map { it.date to it.time }
+            }.filter { it.targetsVehicle(vehicleId) }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
             VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty(), nv, insps, allScs, allSubs)
         }.onSuccess { load ->
@@ -371,7 +372,9 @@ fun VehicleChecklistScreen(
                     roundsForDate(dialogRoundDate).firstOrNull { it.key == openKey }?.schedule?.id
                 } else null
                 allSchedules = list
-                schedules = list.filter { it.date == today }.sortedBy { it.time }
+                // v1.2.7: 내 차량이 발송 대상인 스케줄만 (제외 차량 화면에는 보이지 않음)
+                val vid = vehicleId
+                schedules = list.filter { it.date == today && (vid == null || it.targetsVehicle(vid)) }.sortedBy { it.time }
                 if (openKey != null && openSchedId != null && list.none { it.id == openSchedId }) {
                     dialogRoundKey = null
                     message = null

@@ -109,7 +109,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       state.branchName = (branch && branch.name) || "";
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
       state.allSchedules = allScs || []; state.allSubmissions = allSubs || [];
-      state.schedules = state.allSchedules.filter((x) => x.date === todayStr).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      // v1.2.7: 발송 대상 차량(targetVehicleIds)에 내가 포함된 스케줄만 표시·수신 기록 대상 (대상 미지정 = 전체 호환)
+      state.schedules = state.allSchedules.filter((x) => x.date === todayStr && core.scheduleTargetsVehicle(x, vehicleId)).sort((a, b) => String(a.time).localeCompare(String(b.time)));
       state.submissions = state.allSubmissions.filter((x) => x.date === todayStr);
       state.history = hist || [];
       state.news = news;
@@ -1312,7 +1313,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       try { dlg.close(); } catch {}
       const notice = "관리자가 해당 알림을 삭제했습니다.";
       state.allSchedules = list;
-      state.schedules = list.filter((x) => x.date === todayStr).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      state.schedules = list.filter((x) => x.date === todayStr && core.scheduleTargetsVehicle(x, vehicleId)).sort((a, b) => String(a.time).localeCompare(String(b.time)));
       state.message = null; state.info = notice;
       if (!state.loading) render();
       try { toast(notice, "error"); } catch {}
@@ -1320,7 +1321,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
     // 2) 홈·안전체크 탭 회차 목록 즉시 갱신
     state.allSchedules = list;
-    state.schedules = list.filter((x) => x.date === todayStr).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    state.schedules = list.filter((x) => x.date === todayStr && core.scheduleTargetsVehicle(x, vehicleId)).sort((a, b) => String(a.time).localeCompare(String(b.time)));
     if (changed && !state.loading) render();
   });
 

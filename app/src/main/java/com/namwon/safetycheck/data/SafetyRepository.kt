@@ -1299,6 +1299,8 @@ class SafetyRepository(private val appContext: Context? = null) {
         safetyMessages: List<String>,
         repeatIntervalMinutes: Int = 5,
         maxRepeatCount: Int = 6,
+        // v1.2.7: 관리자가 체크한 발송 대상 차량 ID 목록(1대 이상 필수). null 이면 기존 호환(전체 대상)
+        targetVehicleIds: List<String>? = null,
     ): Result<DailySchedule> = runCatching {
         if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
         if (!TimeUtils.isValidTime(time)) error("시각 형식이 올바르지 않습니다. (예: 04:30)")
@@ -1311,6 +1313,9 @@ class SafetyRepository(private val appContext: Context? = null) {
         if (maxRepeatCount < 0 || maxRepeatCount > 12) error("최대 재알림 횟수는 0~12회 사이로 정하세요.")
         val messages = normalizeSafetyMessages(safetyMessages)
         if (messages.isEmpty()) error("안전 문구를 최소 1개 입력하세요.")
+        // v1.2.7: 체크된 차량 ID 정규화 — 1대 이상 선택 필수(빈 배열이면 오류)
+        val targetIds = targetVehicleIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList()
+        if (targetVehicleIds != null && targetIds.isEmpty()) error("발송할 차량을 1대 이상 선택하세요.")
 
         val legacyId = scheduleId(branchId, date)
         val legacy = runCatching { DailySchedule.fromDoc(col("daily_schedules").document(legacyId).get().await()) }.getOrNull()
@@ -1341,6 +1346,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "rangeStart" to null,
                 "rangeEnd" to null,
                 "safetyMessages" to messages,
+                "targetVehicleIds" to targetIds,
                 "repeatIntervalMinutes" to repeatIntervalMinutes,
                 "maxRepeatCount" to maxRepeatCount,
                 "repeatCount" to 0,
@@ -1363,6 +1369,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             repeatIntervalMinutes = repeatIntervalMinutes,
             maxRepeatCount = maxRepeatCount,
             repeatCount = 0,
+            targetVehicleIds = targetIds,
         )
     }
 
@@ -1515,6 +1522,8 @@ class SafetyRepository(private val appContext: Context? = null) {
         safetyMessages: List<String>,
         repeatIntervalMinutes: Int = 5,
         maxRepeatCount: Int = 6,
+        // v1.2.7: 체크된 발송 대상 차량(1대 이상 필수). null 이면 기존 호환(전체)
+        targetVehicleIds: List<String>? = null,
     ): Result<List<DailySchedule>> = runCatching {
         val s = TimeUtils.parseMinutes(startTime) ?: error("시작 시각 형식이 올바르지 않습니다.")
         val e = TimeUtils.parseMinutes(endTime) ?: error("종료 시각 형식이 올바르지 않습니다.")
@@ -1522,6 +1531,9 @@ class SafetyRepository(private val appContext: Context? = null) {
         if (e - s < 1) error("랜덤 시각을 만들려면 시간 범위를 2분 이상으로 넓혀 주세요.")
         if (!TimeUtils.isValidDate(fromDate)) error("날짜 형식이 올바르지 않습니다.")
         val messages = normalizeSafetyMessages(safetyMessages)
+        // v1.2.7: 랜덤 자동 생성도 체크된 대상 차량(1대 이상)에게만 발송
+        val targetIds = targetVehicleIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList()
+        if (targetVehicleIds != null && targetIds.isEmpty()) error("발송할 차량을 1대 이상 선택하세요.")
         val today = TimeUtils.today()
         val nowMin = TimeUtils.nowMinutes()
 
@@ -1567,6 +1579,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                     "rangeStart" to startTime,
                     "rangeEnd" to endTime,
                     "safetyMessages" to messages,
+                    "targetVehicleIds" to targetIds,
                     "repeatIntervalMinutes" to repeatIntervalMinutes.coerceAtLeast(5),
                     "maxRepeatCount" to maxRepeatCount.coerceIn(0, 12),
                     "repeatCount" to 0,
@@ -1590,6 +1603,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 repeatIntervalMinutes = repeatIntervalMinutes.coerceAtLeast(5),
                 maxRepeatCount = maxRepeatCount.coerceIn(0, 12),
                 repeatCount = 0,
+                targetVehicleIds = targetIds,
             )
         }
         if (writes > 0) batch.commit().await()
@@ -1631,6 +1645,8 @@ class SafetyRepository(private val appContext: Context? = null) {
         val used = mutableSetOf<String>()
         val rounds = mutableListOf<SafetyRound>()
         schedules.sortedBy { it.time }.forEach { sc ->
+            // v1.2.7: 발송 대상 차량이 지정된 스케줄은 체크된 차량에게만 회차로 잡힌다 (제외 차량 화면·X/N회 집계에서 빠짐)
+            if (!sc.targetsVehicle(vehicleId)) return@forEach
             val isLegacy = sc.id == legacyId
             val docId = roundSubmissionDocId(branchId, date, vehicleId, sc.id, sc.time)
             val sub = submissions.firstOrNull { it.id == docId && it.id !in used }

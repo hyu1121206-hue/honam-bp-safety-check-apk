@@ -272,5 +272,75 @@ class ComputeRepeatDueTest(unittest.TestCase):
         self.assertIsNone(dp.compute_repeat_due(base, now_ms, 18 * 60 + 4, 5, 6))
 
 
+class TargetVehicleSelectionTest(_BaseTest):
+    """v1.2.7: daily_schedules.targetVehicleIds — 체크된 차량에게만 1차 발송 + 재알림."""
+
+    def setUp(self):
+        super().setUp()
+        self.db.put("vehicles", "v2", {"branchId": "zz_branch", "active": True, "fcmToken": "tok-2"})
+
+    def _set_targets(self, ids):
+        self.db.get("daily_schedules", "zz_branch_2026-12-31")["targetVehicleIds"] = ids
+
+    def test_first_send_only_target_vehicles(self):
+        self._set_targets(["v1"])
+        self.run_at("18:07")
+        self.assertEqual(len(self.first_sends()), 1)
+        sent_ids = [vid for vid, _ in self.first_sends()[0]["tokens"]]
+        self.assertEqual(sent_ids, ["v1"], "체크된 차량(v1)에게만 1차 발송돼야 함")
+        self.assertNotIn("v2", sent_ids)
+
+    def test_repeat_only_target_vehicles_and_stops_when_target_submitted(self):
+        self._set_targets(["v1"])
+        self.run_at("18:07")                      # 1차 → v1 만
+        self.sent.clear()
+        self.run_at("18:12")                      # 재알림 1차 → v1 만
+        self.assertEqual(len(self.repeats()), 1)
+        self.assertEqual([vid for vid, _ in self.repeats()[0]["tokens"]], ["v1"])
+
+        # 대상 차량(v1)이 제출하면 재알림 종료 — 제외 차량(v2)에게는 재알림이 가지 않는다
+        self.db.put("submissions", "zz_branch_2026-12-31_v1", {
+            "branchId": "zz_branch", "vehicleId": "v1", "date": "2026-12-31", "scheduledTime": "18:00",
+        })
+        self.sent.clear()
+        self.run_at("18:17")
+        self.assertEqual(len(self.repeats()), 0, "대상 차량이 이미 제출했으면 제외 차량에게 재알림 금지")
+        self.assertEqual(self.db.get("daily_schedules", "zz_branch_2026-12-31")["repeatCount"], 6)
+
+    def test_multiple_targets_and_non_target_excluded(self):
+        self._set_targets(["v1", "v2"])
+        self.run_at("18:07")
+        self.assertEqual(sorted(vid for vid, _ in self.first_sends()[0]["tokens"]), ["v1", "v2"])
+
+    def test_missing_or_empty_target_ids_means_all_vehicles(self):
+        # 필드 없음(기존 스케줄 하위 호환)
+        self.run_at("18:07")
+        self.assertEqual(sorted(vid for vid, _ in self.first_sends()[0]["tokens"]), ["v1", "v2"])
+        # 빈 배열도 전체 대상
+        self.db.get("daily_schedules", "zz_branch_2026-12-31")["status"] = "scheduled"
+        self.db.get("daily_schedules", "zz_branch_2026-12-31")["targetVehicleIds"] = []
+        self.sent.clear()
+        self.run_at("18:07")
+        self.assertEqual(sorted(vid for vid, _ in self.first_sends()[0]["tokens"]), ["v1", "v2"])
+
+    def test_unknown_target_vehicle_marks_sent_with_zero_targets(self):
+        self._set_targets(["ghost-vehicle"])
+        self.run_at("18:07")
+        self.assertEqual(len(self.sent), 0)
+        sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
+        self.assertEqual(sched["status"], "sent")
+        self.assertEqual(sched["note"], "선택한 대상 차량 없음")
+
+    def test_extract_and_filter_helpers(self):
+        self.assertEqual(dp.extract_target_vehicle_ids({}), [])
+        self.assertEqual(dp.extract_target_vehicle_ids({"targetVehicleIds": []}), [])
+        self.assertEqual(dp.extract_target_vehicle_ids({"targetVehicleIds": "v1"}), [])
+        self.assertEqual(dp.extract_target_vehicle_ids({"targetVehicleIds": [" v1 ", "v1", "", None, 3, "v2"]}), ["v1", "v2"])
+        vehicles = [{"_id": "v1"}, {"_id": "v2"}, {"_id": "v3"}]
+        self.assertEqual([v["_id"] for v in dp.filter_target_vehicles(vehicles, {})], ["v1", "v2", "v3"])
+        self.assertEqual([v["_id"] for v in dp.filter_target_vehicles(vehicles, {"targetVehicleIds": []})], ["v1", "v2", "v3"])
+        self.assertEqual([v["_id"] for v in dp.filter_target_vehicles(vehicles, {"targetVehicleIds": ["v2"]})], ["v2"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

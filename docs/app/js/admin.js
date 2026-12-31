@@ -256,13 +256,16 @@ async function renderOverviewTab(host, token) {
       c.appendChild(el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: (vehicles.length ? Math.round((bDone / vehicles.length) * 100) : 0) + "%" } }) ]));
       if (!vehicles.length) c.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다." }));
       for (const v of [...vehicles].sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)))) {
-        const sub = subMap.get(v.id), receipt = receiptByVehicle.get(v.id), sent = !!(sched && sched.isSent);
+        // v1.2.7: 차량별로 발송 대상에 포함된 스케줄만 사용 (제외 차량은 '발송됨/수신 대기'로 표시하지 않음)
+        const vScheds = dayScheds.filter((x) => core.scheduleTargetsVehicle(x, v.id));
+        const vSched = core.pickScheduleOnDate(vScheds) || vScheds[0] || null;
+        const sub = subMap.get(v.id), receipt = receiptByVehicle.get(v.id), sent = !!(vSched && vSched.isSent);
         let badge, bs = "";
         if (sub) badge = Pill.green("제출 완료");
         else if (receipt) badge = Pill.blue("수신됨(미제출)");
         else if (sent) badge = Pill.amber("발송됨(수신 대기)");
         else badge = Pill.gray("미발송");
-        const schedTextV = !sched ? "알림 일정 없음" : sched.isMissed ? `예정 ${sched.time} · 발송 놓침` : sent ? `예정 ${sched.time} · 발송 ` + (sched.sentAt ? formatClock(sched.sentAt) : "완료") : `예정 ${sched.time} · 발송 전`;
+        const schedTextV = !vSched ? "알림 일정 없음" : vSched.isMissed ? `예정 ${vSched.time} · 발송 놓침` : sent ? `예정 ${vSched.time} · 발송 ` + (vSched.sentAt ? formatClock(vSched.sentAt) : "완료") : `예정 ${vSched.time} · 발송 전`;
         let recvText;
         if (receipt && receipt.receivedAtMs > 0) {
           const how = receipt.source === "app_open" ? "확인(앱 열기)" : receipt.sourceLabel || "수신";

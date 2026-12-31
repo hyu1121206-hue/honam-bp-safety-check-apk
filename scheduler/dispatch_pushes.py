@@ -137,6 +137,32 @@ def summarize_messages(messages):
     return f"{messages[0]} 외 {extra}건" if extra > 0 else messages[0]
 
 
+# ======================= v1.2.7: 발송 대상 차량(targetVehicleIds) =======================
+def extract_target_vehicle_ids(schedule):
+    """스케줄 문서의 발송 대상 차량 ID 목록(targetVehicleIds).
+
+    - 비어 있거나 필드가 없으면 []  → 기존 스케줄과 동일하게 전체 활성 차량 대상(하위 호환)
+    - 값이 있으면 그 차량 ID 들에게만 1차 발송 + 재알림
+    """
+    raw = schedule.get("targetVehicleIds") if isinstance(schedule, dict) else None
+    if not isinstance(raw, list):
+        return []
+    ids = []
+    for v in raw:
+        if isinstance(v, str) and v.strip() and v.strip() not in ids:
+            ids.append(v.strip())
+    return ids
+
+
+def filter_target_vehicles(vehicles, schedule):
+    """targetVehicleIds 가 비어 있지 않으면 그 차량 ID 들만 남긴다. 없으면 전체(기존 동작)."""
+    targets = extract_target_vehicle_ids(schedule)
+    if not targets:
+        return list(vehicles)
+    target_set = set(targets)
+    return [v for v in vehicles if v.get("_id") in target_set]
+
+
 def build_push_text(messages, repeat_round=None, time_str=None):
     """v1.2.4: 푸시 제목/본문 고정 멘트.
 
@@ -546,11 +572,16 @@ def main(argv=None):
             continue
 
         vehicles = fetch_active_vehicles(db, branch_id)
+        # v1.2.7: targetVehicleIds 가 있으면 그 차량들만 1차 발송 대상 (없으면 기존처럼 전체)
+        target_ids = extract_target_vehicle_ids(sched)
+        if target_ids:
+            vehicles = filter_target_vehicles(vehicles, sched)
         targets = [(v["_id"], v.get("fcmToken")) for v in vehicles if v.get("fcmToken")]
         web_subs = fetch_web_push_subscribers(db, branch_id, [v["_id"] for v in vehicles], include_managers=True)
         print(
-            f"- [{snap.id}] {time_str} 예정 → 활성 차량 {len(vehicles)}대, "
-            f"토큰 보유 {len(targets)}대, 웹 푸시 {len(web_subs)}대, 문구 {len(messages)}개"
+            f"- [{snap.id}] {time_str} 예정 → 활성 차량 {len(vehicles)}대"
+            + (f" (대상 선택 {len(target_ids)}대)" if target_ids else " (전체 대상)")
+            + f", 토큰 보유 {len(targets)}대, 웹 푸시 {len(web_subs)}대, 문구 {len(messages)}개"
         )
         print(f"    · 문구: {summary_msg}")
 
@@ -572,6 +603,7 @@ def main(argv=None):
 
         if not vehicles and not web_subs:
             just_sent_ids.add(snap.id)
+            empty_note = "선택한 대상 차량 없음" if target_ids else "활성 차량 없음"
             snap.reference.update(
                 {
                     "status": "sent",
@@ -582,7 +614,7 @@ def main(argv=None):
                     "webSentCount": 0,
                     "webTargetCount": 0,
                     "repeatCount": 0,
-                    "note": "활성 차량 없음",
+                    "note": empty_note,
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 }
             )
@@ -602,7 +634,7 @@ def main(argv=None):
                     "targetCount": 0,
                     "webSentCount": 0,
                     "webTargetCount": 0,
-                    "note": "활성 차량 없음",
+                    "note": empty_note,
                 },
                 suffix=log_suffix(date_str, branch_id, snap.id, time_str),
             )
@@ -705,6 +737,10 @@ def main(argv=None):
             delta = ((now_ms - sent_ms) // 60000) if sent_ms is not None else (now_min - sched_min)
 
             vehicles = fetch_active_vehicles(db, branch_id)
+            # v1.2.7: 발송 대상 차량이 지정된 스케줄은 그 차량들만 재알림 대상(없으면 기존처럼 전체)
+            repeat_target_ids = extract_target_vehicle_ids(sched)
+            if repeat_target_ids:
+                vehicles = filter_target_vehicles(vehicles, sched)
             # v1.1.0: 이 회차(알림)의 제출 문서가 있는 차량만 제외 — 오전에 제출했어도 오후/야간 새 알림은 정상 발송
             sched_with_id = dict(sched, _id=snap.id)
             submitted_ids = load_round_submission_state(
@@ -716,8 +752,9 @@ def main(argv=None):
             messages = extract_safety_messages(sched)
 
             print(
-                f"- 재알림 [{snap.id}] {time_str} 예정 · 경과 {delta}분 → {due_round}차 (전송 {repeat_count}차) · "
-                f"미제출 {len(unsubmitted)}대 / 토큰 {len(tokens)}개 / 웹 푸시 {len(web_subs)}대"
+                f"- 재알림 [{snap.id}] {time_str} 예정 · 경과 {delta}분 → {due_round}차 (전송 {repeat_count}차)"
+                + (f" · 대상 선택 {len(repeat_target_ids)}대" if repeat_target_ids else " · 전체 대상")
+                + f" · 미제출 {len(unsubmitted)}대 / 토큰 {len(tokens)}개 / 웹 푸시 {len(web_subs)}대"
             )
 
             if args.dry_run:

@@ -393,6 +393,8 @@ data class DailySchedule(
     val maxRepeatCount: Int = 6,
     /** 지금까지 보낸 재알림 횟수 */
     val repeatCount: Int = 0,
+    /** v1.2.7: 발송 대상 차량 ID 목록 — 비어 있으면 기존 스케줄 호환(전체 차량 대상) */
+    val targetVehicleIds: List<String> = emptyList(),
 ) {
     /** 요약용 첫 문구 */
     val primarySafetyMessage: String
@@ -408,6 +410,23 @@ data class DailySchedule(
 
     val isSent: Boolean get() = status == "sent"
     val isMissed: Boolean get() = status == "missed"
+
+    /** v1.2.7: 발송 대상 차량이 지정되지 않았는지(비어 있으면 기존 스케줄처럼 전체 차량 대상) */
+    val targetsAllVehicles: Boolean get() = targetVehicleIds.isEmpty()
+
+    /** v1.2.7: 이 스케줄이 해당 차량을 발송 대상으로 하는지 (대상 미지정 = 전체) */
+    fun targetsVehicle(vehicleId: String): Boolean = targetVehicleIds.isEmpty() || vehicleId in targetVehicleIds
+
+    /** v1.2.7: 요청 리스트 표시용 대상 문구 — "전체" 또는 "선택 N대 (999호, 998호)" (웹 scheduleTargetLabel 과 동일) */
+    fun targetLabel(vehicles: List<Vehicle>): String {
+        if (targetVehicleIds.isEmpty()) return "전체"
+        val names = targetVehicleIds.map { id ->
+            vehicles.firstOrNull { it.id == id }?.callsign?.trim()?.takeIf { it.isNotEmpty() } ?: id
+        }
+        val shown = names.take(5).joinToString(", ")
+        val more = if (names.size > 5) " 외 ${names.size - 5}대" else ""
+        return "선택 ${targetVehicleIds.size}대 ($shown$more)"
+    }
 
     companion object {
         fun fromDoc(doc: DocumentSnapshot): DailySchedule? {
@@ -436,6 +455,12 @@ data class DailySchedule(
                 repeatIntervalMinutes = (doc.safeLong("repeatIntervalMinutes") ?: 5L).toInt().coerceAtLeast(1),
                 maxRepeatCount = (doc.safeLong("maxRepeatCount") ?: 6L).toInt().coerceAtLeast(0),
                 repeatCount = (doc.safeLong("repeatCount") ?: 0L).toInt().coerceAtLeast(0),
+                // v1.2.7: 발송 대상 차량 ID 목록 — 없거나 비어 있으면 기존 스케줄 호환(전체 대상)
+                targetVehicleIds = (doc.get("targetVehicleIds") as? List<*>)
+                    ?.mapNotNull { (it as? String)?.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinct()
+                    ?: emptyList(),
             )
         }
     }

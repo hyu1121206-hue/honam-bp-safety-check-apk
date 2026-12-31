@@ -157,11 +157,42 @@ export function parseSchedule(id, d) {
     repeatIntervalMinutes: Math.max(1, (safeLong(d.repeatIntervalMinutes) ?? 5)),
     maxRepeatCount: Math.max(0, (safeLong(d.maxRepeatCount) ?? 6)),
     repeatCount: Math.max(0, (safeLong(d.repeatCount) ?? 0)),
+    // v1.2.7: 발송 대상 차량 ID 목록 — 비어 있으면 기존 스케줄 호환(전체 차량 대상)
+    targetVehicleIds: safeStrList(d.targetVehicleIds).map((x) => x.trim()).filter(Boolean),
   };
   s.isSent = s.status === "sent"; s.isMissed = s.status === "missed";
   s.primarySafetyMessage = s.safetyMessages[0] || DEFAULT_SAFETY_MESSAGES[0];
   s.messageSummary = s.safetyMessages.length > 1 ? `${s.primarySafetyMessage} 외 ${s.safetyMessages.length - 1}건` : s.primarySafetyMessage;
   return s;
+}
+
+/* ---------------- v1.2.7: 스케줄 발송 대상 차량(targetVehicleIds) ---------------- */
+/** targetVehicleIds 가 없거나 비어 있으면 기존 스케줄처럼 전체 차량 대상 */
+export function scheduleTargetsAll(schedule) {
+  return !schedule || !Array.isArray(schedule.targetVehicleIds) || schedule.targetVehicleIds.length === 0;
+}
+/** 이 스케줄이 해당 차량을 발송 대상으로 하는지 (대상 미지정 = 전체) */
+export function scheduleTargetsVehicle(schedule, vehicleId) {
+  return scheduleTargetsAll(schedule) || schedule.targetVehicleIds.includes(vehicleId);
+}
+/** 요청 리스트 표시용 대상 문구 — "전체" 또는 "선택 N대 (999호, 998호)" */
+export function scheduleTargetLabel(schedule, vehicles) {
+  if (scheduleTargetsAll(schedule)) return "전체";
+  const ids = schedule.targetVehicleIds;
+  const names = ids.map((id) => {
+    const v = (vehicles || []).find((x) => x && x.id === id);
+    return String((v && (v.callsign || v.displayCallSign)) || id).trim();
+  });
+  const shown = names.slice(0, 5).join(", ");
+  const more = names.length > 5 ? ` 외 ${names.length - 5}대` : "";
+  return `선택 ${ids.length}대 (${shown}${more})`;
+}
+/** 체크된 차량 ID 배열 정규화 — 중복·공백 제거. null(미지정)이면 null 그대로(전체 호환) */
+function normalizeTargetVehicleIds(targetVehicleIds) {
+  if (targetVehicleIds == null) return null;
+  const ids = [...new Set((Array.isArray(targetVehicleIds) ? targetVehicleIds : []).map((x) => String(x).trim()).filter(Boolean))];
+  if (!ids.length) throw new Error("발송할 차량을 1대 이상 선택하세요.");
+  return ids;
 }
 
 export function parseChecklistItem(id, d) {
@@ -1307,7 +1338,7 @@ export function observeSchedulesOnDate(date, cb, onError) {
   );
 }
 /** 스케줄 시작 — 선택한 날짜·시각·안전 문구로 status="scheduled" 예약 등록 (기존 dispatch_pushes.py 와 100% 호환) */
-export async function requestSchedule(branchId, date, time, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
+export async function requestSchedule(branchId, date, time, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6, targetVehicleIds = null) {
   try {
     if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
     if (!isValidTime(time)) throw new Error("시각 형식이 올바르지 않습니다. (예: 04:30)");
@@ -1318,6 +1349,8 @@ export async function requestSchedule(branchId, date, time, safetyMessages, repe
     if (maxRepeatCount < 0 || maxRepeatCount > 12) throw new Error("최대 재알림 횟수는 0~12회 사이로 정하세요.");
     const messages = normalizeSafetyMessages(safetyMessages);
     if (!messages.length) throw new Error("안전 문구를 최소 1개 입력하세요.");
+    // v1.2.7: 관리자가 체크한 차량 ID 배열(1대 이상 필수). null 이면 기존 호환(전체) — 보통은 체크된 배열이 저장됩니다.
+    const targetIds = normalizeTargetVehicleIds(targetVehicleIds) || [];
     const legacyId = scheduleId(branchId, date);
     const legacy = await getSchedule(branchId, date).catch(() => null);
     let targetId;
@@ -1338,10 +1371,11 @@ export async function requestSchedule(branchId, date, time, safetyMessages, repe
     }
     await setDoc(doc(db, "daily_schedules", targetId), {
       branchId, date, time, mode: "manual", rangeStart: null, rangeEnd: null, safetyMessages: messages,
+      targetVehicleIds: targetIds,
       repeatIntervalMinutes, maxRepeatCount, repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null,
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
-    return { ok: true, id: targetId };
+    return { ok: true, id: targetId, targetVehicleIds: targetIds };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 /** v1.2.4: 예약 취소·삭제 — 예정(status=scheduled)은 [취소], 발송 완료·놓침 포함 모든 상태는 [삭제]로 지울 수 있습니다. */
@@ -1398,7 +1432,7 @@ export async function saveScheduleBatch(branchIds, date, time, safetyMessages, r
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
-export async function generateRandomSchedules(branchId, startTime, endTime, fromDate, daysCount, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
+export async function generateRandomSchedules(branchId, startTime, endTime, fromDate, daysCount, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6, targetVehicleIds = null) {
   try {
     const s = parseMinutes(startTime), e = parseMinutes(endTime);
     if (s == null || e == null) throw new Error("시간 형식이 올바르지 않습니다.");
@@ -1406,6 +1440,8 @@ export async function generateRandomSchedules(branchId, startTime, endTime, from
     if (e - s < 1) throw new Error("랜덤 시각을 만들려면 시간 범위를 2분 이상으로 넓혀 주세요.");
     if (!isValidDate(fromDate)) throw new Error("날짜 형식이 올바르지 않습니다.");
     const messages = normalizeSafetyMessages(safetyMessages);
+    // v1.2.7: 랜덤 자동 생성도 체크된 대상 차량(1대 이상)에게만 발송 — null 이면 기존 호환(전체)
+    const targetIds = normalizeTargetVehicleIds(targetVehicleIds) || [];
     const t0 = today(), nowMin = nowMinutes();
     let prevTime = null;
     try { const prev = await getSchedule(branchId, minusDay(fromDate)); prevTime = prev ? prev.time : null; } catch {}
@@ -1429,6 +1465,7 @@ export async function generateRandomSchedules(branchId, startTime, endTime, from
       const docId = !existing ? scheduleId(branchId, date) : scheduleSlotId(branchId, date, t);
       batch.set(doc(db, "daily_schedules", docId), {
         branchId, date, time: t, mode: "random", rangeStart: startTime, rangeEnd: endTime, safetyMessages: messages,
+        targetVehicleIds: targetIds,
         repeatIntervalMinutes: Math.max(5, repeatIntervalMinutes), maxRepeatCount: Math.min(12, Math.max(0, maxRepeatCount)),
         repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
@@ -1516,6 +1553,8 @@ export function buildVehicleRounds(branchId, date, vehicleId, schedules, submiss
     };
   };
   for (const sc of [...(schedules || [])].sort((a, b) => String(a.time).localeCompare(String(b.time)))) {
+    // v1.2.7: 발송 대상 차량이 지정된 스케줄은 체크된 차량에게만 회차로 잡힌다 (제외 차량 화면·X/N회 집계에서 빠짐)
+    if (!scheduleTargetsVehicle(sc, vehicleId)) continue;
     const isLegacy = sc.id === legacyId;
     const docId = roundSubmissionDocId(branchId, date, vehicleId, sc);
     let sub = (submissions || []).find((s) => s.id === docId && !used.has(s.id))

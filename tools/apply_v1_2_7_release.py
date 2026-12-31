@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "9f8b91743e389262c8c182fd84a4bc3ebed6673d19ec247bf7d5fc6807405d8f"
+APK_SHA256 = "119c10a4e2bccbd53bd9d86b64d9932337e5549c5c654f9cb3b0d3ae0eda78b0"
 RELEASE_NOTES = "안전관리 문구 통합본 10개 분야 전면 반영 (계절×주야 40세트 변주)"
 
 
