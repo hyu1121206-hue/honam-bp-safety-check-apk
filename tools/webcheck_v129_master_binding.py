@@ -63,6 +63,10 @@ def main() -> int:
         n = 0
         for uid, f in run_query(token, "bindings", "role", "master"):
             if f.get("phone", {}).get("stringValue", "") in ("", TEMP_MASTER_PHONE):
+                # E2E 중 이 임시 마스터 세션이 남긴 감사 로그도 함께 삭제 (테스트 문서 정리)
+                for log_id, _lf in run_query(token, "security_audit_logs", "uid", uid):
+                    st, _ = call("DELETE", f"{BASE}/security_audit_logs/{log_id}", token)
+                    print("remove e2e audit log:", log_id, st)
                 st, _ = call("DELETE", f"{BASE}/bindings/{uid}", token)
                 print("remove temp master binding:", uid, st)
                 n += 1
