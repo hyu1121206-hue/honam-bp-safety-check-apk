@@ -451,20 +451,31 @@ service cloud.firestore {
     }
 
     // ---------------- 날짜별 알림 일정 + 안전 문구 ----------------
-    // 문서 ID = {branchId}_{YYYY-MM-DD}
+    // 문서 ID = {branchId}_{YYYY-MM-DD}          (그날 첫 예약 — 기존 형식 그대로)
+    //           {branchId}_{YYYY-MM-DD}_{HH:mm}   (v1.0.8: 같은 날 추가 예약 — 주간·야간 등)
+    // v1.0.8: 아직 일정이 없는 날짜를 get 하면 resource 가 null 이라 resource.data 접근이
+    //   규칙 평가 오류를 내고 PERMISSION_DENIED 로 거부되던 문제를 수정했습니다.
+    //   문서가 없을 때는 통과시켜 클라이언트가 '없음(not found)'을 정상으로 받게 합니다(내용은 없음).
     match /daily_schedules/{docId} {
-      allow get: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
+      allow get: if dataAccessAllowed() && (
+        resource == null
+        || isActiveMaster() || isActiveHq()
         || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
         || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()));
 
+      // v1.0.8: 같은 지사 차량도 그 지사 일정 목록(오늘 하루 문구 등)을 조회할 수 있습니다.
       allow list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
-        || (isActiveManager() && resource.data.get('branchId', '') == branchOf()));
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()));
 
       allow create: if dataAccessAllowed() && canManageBranch(request.resource.data.get('branchId', ''))
-        && docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '')
+        && (docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '')
+            || docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '') + '_' + request.resource.data.get('time', ''))
         && request.resource.data.status == 'scheduled'
         && request.resource.data.time is string
+        && request.resource.data.time.matches('^[0-9]{2}:[0-9]{2}$')
         && request.resource.data.date is string
+        && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && request.resource.data.safetyMessages is list
         && request.resource.data.safetyMessages.size() >= 1
         && request.resource.data.safetyMessages.size() <= 5;
@@ -479,7 +490,11 @@ service cloud.firestore {
         && request.resource.data.safetyMessages.size() >= 1
         && request.resource.data.safetyMessages.size() <= 5;
 
-      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
+      // v1.0.8: 소팀장도 아직 발송 전(status != 'sent')인 자기 지사 예약만 취소(삭제)할 수 있습니다.
+      allow delete: if dataAccessAllowed() && (
+        isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('status', '') != 'sent'));
     }
 
     // ---------------- 제출 결과 ----------------
