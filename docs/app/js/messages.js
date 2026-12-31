@@ -1,5 +1,5 @@
 // 가입·초대 문자 문구 + 보내기 모달 (Android JoinMessages.kt v1.0.6 과 같은 문구)
-import { SELECT_PAGE_URL, PWA_URL, DEFAULT_APK_DOWNLOAD_URL } from "./config.js";
+import { SELECT_PAGE_URL, PWA_URL, VEHICLE_PWA_URL, DEFAULT_APK_DOWNLOAD_URL } from "./config.js";
 import {
   toTeamName, formatCallSign, displayTarget, prettyPhone, el, showModal, clear, toast,
   shareText, copyText, smsHref, normalizePhone,
@@ -23,8 +23,8 @@ export const VEHICLE_LINK_KINDS = [
 ];
 
 export function vehicleWebUrl() {
-  // 아이폰·업무폰 웹앱 바로 열기 (홈 화면 추가)
-  return PWA_URL;
+  // v1.2.1: 차량 전용 로그인 화면 (?mode=vehicle) — 관리자·마스터 탭 숨김
+  return VEHICLE_PWA_URL;
 }
 
 function installSection(kind, apkUrl) {
@@ -36,9 +36,9 @@ function installSection(kind, apkUrl) {
     return `① 아이폰 웹앱 접속 (앱 설치 없이 바로 사용):\n${PWA_URL}\n· Safari에서 열고 공유 버튼(□↑) → [홈 화면에 추가]를 누르면 앱처럼 사용할 수 있습니다.\n· 안드로이드 앱을 쓰는 분은 ${SELECT_PAGE_URL} 에서 받으세요.`;
   }
   if (kind === "vehicle_web") {
-    return `① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n${PWA_URL}\n· Safari·브라우저에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 사용할 수 있습니다.\n· 안드로이드 개인폰은 선택 페이지에서 APK를 받을 수 있습니다: ${SELECT_PAGE_URL}`;
+    return `① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n${vehicleWebUrl()}\n· Safari·브라우저에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 사용할 수 있습니다.\n· 안드로이드 개인폰은 선택 페이지에서 APK를 받을 수 있습니다: ${SELECT_PAGE_URL}`;
   }
-  return `① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n${SELECT_PAGE_URL}\n· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n· 아이폰·모바일키퍼 업무폰(차량): [아이폰 · 모바일키퍼 업무폰(차량) 웹앱 바로 열기] 버튼 → 홈 화면에 추가\n(안드로이드 APK 직다운: ${url})`;
+  return `① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n${SELECT_PAGE_URL}\n· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n· 아이폰·모바일키퍼 업무폰(차량): [차량 기사님용 웹앱 열기] 버튼 → 홈 화면에 추가\n(안드로이드 APK 직다운: ${url})`;
 }
 
 function joinStepSection(kind, deepLink, tabLabel) {
@@ -51,6 +51,17 @@ function joinStepSection(kind, deepLink, tabLabel) {
   return `② 가입·로그인 방법\n· 안드로이드 앱: 설치 후 아래 링크를 누르면 [${tabLabel}] 탭이 바로 열립니다.\n  ${deepLink}\n· 아이폰·업무폰 웹앱: 홈 화면의 호남안전ON을 열고 [${tabLabel}] 탭을 눌러 주세요.`;
 }
 
+// v1.2.1: 차량 안내 문자 전용 ② 단계 — 웹앱은 차량 전용 화면(?mode=vehicle)으로 바로 열림
+function vehicleJoinStepSection(kind) {
+  if (kind === "android") {
+    return `② 앱 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n${DEEP_LINK_VEHICLE}`;
+  }
+  if (kind === "vehicle_web") {
+    return "② 홈 화면에 추가한 호남안전ON을 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다.";
+  }
+  return `② 가입·로그인 방법\n· 안드로이드 앱: 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n  ${DEEP_LINK_VEHICLE}\n· 아이폰·업무폰 웹앱: 아래 주소로 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다.\n  ${vehicleWebUrl()}`;
+}
+
 export function buildVehicleMessage(teamNameInput, callsign, area, phone, apkUrl, kind = "vehicle_web") {
   const teamName = toTeamName(teamNameInput);
   const target = displayTarget(callsign, area);
@@ -60,7 +71,7 @@ export function buildVehicleMessage(teamNameInput, callsign, area, phone, apkUrl
     "",
     installSection(kind, apkUrl),
     "",
-    joinStepSection(kind, DEEP_LINK_VEHICLE, "차량 가입/입장"),
+    vehicleJoinStepSection(kind),
     "",
     "③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (지사팀장이 미리 등록한 정보와 일치해야 가입)",
     `· 소팀명: ${teamName}`,

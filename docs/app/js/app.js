@@ -11,6 +11,23 @@ import { renderAdmin } from "./admin.js";
 const root = document.getElementById("app");
 const bannerHost = document.getElementById("iosBannerHost");
 
+/* ---------------- v1.2.1: 차량 배포 전용 로그인 모드 ----------------
+   · ?mode=vehicle 또는 기존 차량 초대 링크 파라미터(tab=vehicle / role / branchId / callsign)로 접속하면
+     localStorage(honam_vehicle_only = "1")에 저장 → 새로고침·홈 화면 추가·로그아웃 뒤에도 계속 차량 전용 화면.
+   · ?mode=admin 으로 접속하면 해제 → 관리자 로그인 · 차량 가입/입장 · 마스터 3개 탭 표시.
+   · 기본 주소(/app/)는 저장된 값이 없으면 기존처럼 3개 탭 표시. */
+const VEHICLE_ONLY_KEY = "honam_vehicle_only";
+function isVehicleOnlyMode() {
+  try {
+    const p = new URLSearchParams(location.search);
+    const mode = String(p.get("mode") || "").toLowerCase();
+    if (mode === "admin") { localStorage.removeItem(VEHICLE_ONLY_KEY); return false; }
+    const hasVehicleParam = p.get("tab") === "vehicle" || p.has("role") || p.has("branchId") || p.has("callsign");
+    if (mode === "vehicle" || hasVehicleParam) { localStorage.setItem(VEHICLE_ONLY_KEY, "1"); return true; }
+    return localStorage.getItem(VEHICLE_ONLY_KEY) === "1";
+  } catch { return false; }
+}
+
 let session = null;
 let maintenanceOn = false;
 let currentCleanup = null;
@@ -185,14 +202,16 @@ function tabKeyOf(tab) { return tab === "vehicle" ? "vehicle" : tab === "master"
 
 function renderLogin() {
   clear(root);
+  const vehicleOnly = isVehicleOnlyMode();
   const remembered = core.loadRememberedLogin();
   let tab = "admin";
   try {
     const p = new URLSearchParams(location.search);
     const qTab = p.get("tab");
-    if (qTab === "vehicle" || qTab === "admin" || qTab === "master") tab = qTab;
+    if (vehicleOnly) tab = "vehicle";
+    else if (qTab === "vehicle" || qTab === "admin" || qTab === "master") tab = qTab;
     else if (remembered.lastTab === "vehicle" || remembered.lastTab === "master") tab = remembered.lastTab;
-  } catch { tab = "admin"; }
+  } catch { tab = vehicleOnly ? "vehicle" : "admin"; }
 
   let adminTeam = remembered.adminTeam, adminName = remembered.adminName, adminPhone = remembered.adminPhone, adminPin = "";
   let vehicleTeam = remembered.vehicleTeam, vehicleCallSign = remembered.vehicleCallSign, vehiclePhone = remembered.vehiclePhone, vehiclePin = "";
@@ -212,14 +231,19 @@ function renderLogin() {
   const draw = () => {
     clear(wrap);
     const theCard = el("div", { class: "card" });
-    const tabsEl = el("div", { class: "tabs", style: { position: "static", borderRadius: "12px", marginBottom: "8px", padding: "4px" } });
-    [["admin", "관리자 로그인"], ["vehicle", "차량 가입/입장"], ["master", "마스터"]].forEach(([k, lb]) => {
-      tabsEl.appendChild(el("button", { type: "button", class: `tab${tab === k ? " active" : ""}`, text: lb, on: { click: () => {
-        tab = k; message = null; pinRequired = false; failStreak = 0; core.rememberLogin({ lastTab: tabKeyOf(k) }); draw();
-      } } }));
-    });
-    theCard.appendChild(tabsEl);
-    theCard.appendChild(el("div", { class: "small muted mb6", text: "지난번 입력한 이름·소팀명·호출부호·핸드폰번호는 자동으로 채워집니다. PIN·비밀번호는 저장하지 않아 항상 빈칸입니다." }));
+    if (vehicleOnly) {
+      // v1.2.1: 차량 전용 모드 — 관리자 로그인·마스터 탭은 만들지도 않고, 차량 가입/입장 폼만 표시
+      theCard.appendChild(el("div", { class: "vehicle-only-guide", text: "🚚 차량 전용 안전체크 · 정기점검" }));
+    } else {
+      const tabsEl = el("div", { class: "tabs", style: { position: "static", borderRadius: "12px", marginBottom: "8px", padding: "4px" } });
+      [["admin", "관리자 로그인"], ["vehicle", "차량 가입/입장"], ["master", "마스터"]].forEach(([k, lb]) => {
+        tabsEl.appendChild(el("button", { type: "button", class: `tab${tab === k ? " active" : ""}`, text: lb, on: { click: () => {
+          tab = k; message = null; pinRequired = false; failStreak = 0; core.rememberLogin({ lastTab: tabKeyOf(k) }); draw();
+        } } }));
+      });
+      theCard.appendChild(tabsEl);
+      theCard.appendChild(el("div", { class: "small muted mb6", text: "지난번 입력한 이름·소팀명·호출부호·핸드폰번호는 자동으로 채워집니다. PIN·비밀번호는 저장하지 않아 항상 빈칸입니다." }));
+    }
     if (maintenanceOn) theCard.appendChild(banner("현재 마스터 관리자 점검 중이라 접근이 제한됩니다.\n마스터만 로그인할 수 있습니다.", "error"));
     if (message) theCard.appendChild(banner(message, "error"));
     if (cooldownLeft > 0) theCard.appendChild(banner(`로그인 시도가 많아 ${cooldownLeft}초 후 다시 시도할 수 있습니다.`, "error"));
@@ -321,10 +345,12 @@ function renderLogin() {
     }
     wrap.appendChild(theCard);
     wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "호남안전ON 웹앱 v" + APP_VERSION }));
-    wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" } }, [
-      el("a", { href: SELECT_PAGE_URL, text: "설치·접속 페이지 (안드로이드 앱 · 아이폰/업무폰 웹앱)" }),
-      " · 웹앱은 [알림 받기] 버튼으로 웹 푸시(잠금화면 알림)를 받을 수 있습니다(아이폰은 홈 화면 추가 후 허용).",
-    ]));
+    if (!vehicleOnly) {
+      wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" } }, [
+        el("a", { href: SELECT_PAGE_URL, text: "설치·접속 페이지 (안드로이드 앱 · 아이폰/업무폰 웹앱)" }),
+        " · 웹앱은 [알림 받기] 버튼으로 웹 푸시(잠금화면 알림)를 받을 수 있습니다(아이폰은 홈 화면 추가 후 허용).",
+      ]));
+    }
   };
 
   function makeAutoLoginRow() {

@@ -9,7 +9,7 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.0";
+export const APP_VERSION = "1.2.1";
 
 // v1.2.0: 차량·관리자 '정기점검' 메뉴 (월 1회 · 블랙박스/사다리 공통 구조)
 //  - 사진 필수(최소 1장 · 최대 2장) · 장당 Base64 300,000자(≈225KB) 이하로 압축 → Firestore 1MB 문서 한도 안전
@@ -94,6 +94,10 @@ export const WEB_PUSH_VAPID_PUBLIC_KEY =
 // 배포 주소 (무료 Firebase Hosting · 공개 · 개인정보 아님)
 export const SELECT_PAGE_URL = "https://honam-safety-on.web.app/";
 export const PWA_URL = SELECT_PAGE_URL + "app/";
+// v1.2.1: 차량 배포 전용 링크 — 접속하면 관리자·마스터 로그인 탭을 숨기고 차량 가입/입장 화면만 표시(기기에 저장·유지)
+export const VEHICLE_PWA_URL = PWA_URL + "?mode=vehicle";
+// v1.2.1: 차량 전용 모드를 해제하고 3개 탭(관리자·차량·마스터)을 다시 보여 주는 주소
+export const ADMIN_PWA_URL = PWA_URL + "?mode=admin";
 export const DEFAULT_APK_DOWNLOAD_URL = SELECT_PAGE_URL + "honam-safety-on.apk";
 
 // Android 앱과 100% 동일한 해시 규칙

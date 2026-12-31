@@ -8,6 +8,7 @@ package com.namwon.safetycheck.data
  * 무료 Firebase Hosting 주소(https://honam-safety-on.web.app/)로 안내합니다.
  *  - 선택 페이지 : https://honam-safety-on.web.app/
  *  - 웹앱(PWA)  : https://honam-safety-on.web.app/app/
+ *  - 차량 전용 웹앱 : https://honam-safety-on.web.app/app/?mode=vehicle (v1.2.1 — 관리자·마스터 로그인 탭 숨김)
  *  - APK 직다운 : https://honam-safety-on.web.app/honam-safety-on.apk
  *  - 차량(호출부)은 업무폰에 모바일키퍼 같은 보안 앱이 깔려 APK 설치가 막힐 수 있어 웹앱을 기본으로 안내합니다.
  *
@@ -27,6 +28,9 @@ object JoinMessages {
 
     /** 아이폰·모바일키퍼 업무폰용 웹앱(PWA) 바로 열기 주소 */
     const val WEB_APP_URL = SELECT_PAGE_URL + "app/"
+
+    /** v1.2.1: 차량 배포 전용 링크 — 접속하면 관리자·마스터 로그인 탭을 숨기고 차량 가입/입장 화면만 표시(기기에 저장·유지) */
+    const val VEHICLE_WEB_APP_URL = WEB_APP_URL + "?mode=vehicle"
 
     /** 문자에 넣을 링크 종류 (SendLinkDialog 칩과 1:1 대응) */
     enum class LinkKind(val label: String) {
@@ -65,13 +69,13 @@ object JoinMessages {
                     "· Safari에서 열고 공유 버튼(□↑) → [홈 화면에 추가]를 누르면 앱처럼 사용할 수 있습니다.\n" +
                     "· 안드로이드 앱을 쓰는 분은 $SELECT_PAGE_URL 에서 받으세요."
             LinkKind.VEHICLE_WEB ->
-                "① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n$WEB_APP_URL\n" +
+                "① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n$VEHICLE_WEB_APP_URL\n" +
                     "· Safari·브라우저에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 사용할 수 있습니다.\n" +
                     "· 안드로이드 개인폰은 선택 페이지에서 APK를 받을 수 있습니다: $SELECT_PAGE_URL"
             else ->
                 "① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n$SELECT_PAGE_URL\n" +
                     "· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n" +
-                    "· 아이폰·모바일키퍼 업무폰(차량): [아이폰 · 모바일키퍼 업무폰(차량) 웹앱 바로 열기] 버튼 → 홈 화면에 추가\n" +
+                    "· 아이폰·모바일키퍼 업무폰(차량): [차량 기사님용 웹앱 열기] 버튼 → 홈 화면에 추가\n" +
                     "(안드로이드 APK 직다운: $apkUrl)"
         }
     }
@@ -85,6 +89,18 @@ object JoinMessages {
             "② 가입·로그인 방법\n" +
                 "· 안드로이드 앱: 설치 후 아래 링크를 누르면 [$tabLabel] 탭이 바로 열립니다.\n  $deepLink\n" +
                 "· 아이폰·업무폰 웹앱: 홈 화면의 호남안전ON을 열고 [$tabLabel] 탭을 눌러 주세요."
+    }
+
+    /** v1.2.1: 차량 안내 문자 전용 ② 단계 — 웹앱은 차량 전용 화면(?mode=vehicle)으로 바로 열림 */
+    private fun vehicleJoinStepSection(kind: LinkKind): String = when (kind) {
+        LinkKind.ANDROID ->
+            "② 앱 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n${vehicleJoinLink()}"
+        LinkKind.VEHICLE_WEB ->
+            "② 홈 화면에 추가한 호남안전ON을 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다."
+        else ->
+            "② 가입·로그인 방법\n" +
+                "· 안드로이드 앱: 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n  ${vehicleJoinLink()}\n" +
+                "· 아이폰·업무폰 웹앱: 아래 주소로 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다.\n  $VEHICLE_WEB_APP_URL"
     }
 
     /**
@@ -103,13 +119,12 @@ object JoinMessages {
         val teamName = toTeamName(teamNameInput)
         val target = displayTarget(callsign, area)
         val plainCallSign = formatCallSign(callsign)
-        val link = vehicleJoinLink()
         return buildString {
             appendLine("[$APP_NAME] $teamName 차량 안전체크 가입 안내")
             appendLine()
             appendLine(installSection(kind, apkDownloadUrl))
             appendLine()
-            appendLine(joinStepSection(kind, link, "차량 가입/입장"))
+            appendLine(vehicleJoinStepSection(kind))
             appendLine()
             appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (지사팀장이 미리 등록한 정보와 일치해야 가입)")
             appendLine("· 소팀명: $teamName")
