@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.namwon.safetycheck.R
 import com.namwon.safetycheck.data.LoginOutcome
 import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.RememberedLogin
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.ui.theme.BrandLightBlue
@@ -66,7 +67,7 @@ private enum class LoginTab(val label: String) {
  * 로그인 / 회원가입 화면 (ADT캡스 공식 배경·로고 적용).
  *
  * 탭 구성:
- *  ① 관리자 로그인 : 본부 관리자(HQ) / 지사팀장(소팀장) — 소팀명(소팀장만) + 이름(또는 OO소팀장) + 핸드폰번호 (+선택 PIN)
+ *  ① 관리자 로그인 : 본부 관리자(HQ) / 지사팀장(소팀장) — 소팀명(소팀장만) + 소팀장 이름(본부는 본인 이름) + 핸드폰번호 (+선택 PIN)
  *  ② 차량 가입/입장 : 대상 차량 — 소팀명 + 호출부호(예: 592호) + 핸드폰번호 (+선택 PIN)
  *       → 입력한 [소팀명 + 호출부호 + 핸드폰번호]가 지사팀장이 사전 등록한 데이터와 일치할 때만 가입
  *       → 초대 딥링크(honambpsafety://join?tab=vehicle / join-admin?tab=admin)는 해당 탭으로만 이동하며
@@ -82,24 +83,42 @@ fun LoginScreen(
 ) {
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableStateOf(LoginTab.ADMIN) }
+    // 지난번 입력한 비민감 식별 정보(이름·소팀명·호출부호·핸드폰번호·마지막 탭)를 자동으로 채웁니다.
+    // 비밀번호·PIN 은 절대 저장하지 않으므로 항상 빈칸으로 시작합니다.
+    val remembered = remember { runCatching { repo.loadRememberedLogin() }.getOrDefault(RememberedLogin()) }
 
-    // ① 관리자
-    var adminTeam by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    var tab by remember {
+        mutableStateOf(
+            when (remembered.lastTab) {
+                "vehicle" -> LoginTab.VEHICLE
+                "master" -> LoginTab.MASTER
+                else -> LoginTab.ADMIN
+            }
+        )
+    }
+
+    // ① 관리자 (PIN 은 저장하지 않음 · 항상 빈칸)
+    var adminTeam by remember { mutableStateOf(remembered.adminTeam) }
+    var name by remember { mutableStateOf(remembered.adminName) }
+    var phone by remember { mutableStateOf(remembered.adminPhone) }
     var pin by remember { mutableStateOf("") }
 
-    // ② 차량
-    var vehicleTeam by remember { mutableStateOf("") }
-    var callSign by remember { mutableStateOf("") }
-    var vehiclePhone by remember { mutableStateOf("") }
+    // ② 차량 (PIN 은 저장하지 않음 · 항상 빈칸)
+    var vehicleTeam by remember { mutableStateOf(remembered.vehicleTeam) }
+    var callSign by remember { mutableStateOf(remembered.vehicleCallSign) }
+    var vehiclePhone by remember { mutableStateOf(remembered.vehiclePhone) }
     var vehiclePin by remember { mutableStateOf("") }
 
-    // ③ 마스터
-    var masterName by remember { mutableStateOf("") }
-    var masterPhone by remember { mutableStateOf("") }
+    // ③ 마스터 (비밀번호는 저장하지 않음 · 항상 빈칸)
+    var masterName by remember { mutableStateOf(remembered.masterName) }
+    var masterPhone by remember { mutableStateOf(remembered.masterPhone) }
     var masterPassword by remember { mutableStateOf("") }
+
+    fun tabKey(t: LoginTab): String = when (t) {
+        LoginTab.ADMIN -> "admin"
+        LoginTab.VEHICLE -> "vehicle"
+        LoginTab.MASTER -> "master"
+    }
 
     var message by remember { mutableStateOf<String?>(null) }
     var banner by remember { mutableStateOf<String?>(null) }
@@ -147,13 +166,21 @@ fun LoginScreen(
         when (openTab) {
             "vehicle" -> {
                 tab = LoginTab.VEHICLE
+                vehicleTeam = ""
+                callSign = ""
+                vehiclePhone = ""
+                vehiclePin = ""
                 banner = "초대 링크로 열렸습니다.\n소팀명(예: 남원BP소팀) · 호출부호(예: 592호) · 핸드폰번호를 직접 입력해 주세요."
                 message = null
                 onTabConsumed()
             }
             "admin" -> {
                 tab = LoginTab.ADMIN
-                banner = "초대 링크로 열렸습니다.\n소팀명(예: 남원BP소팀) · 이름 · 핸드폰번호를 직접 입력해 주세요."
+                adminTeam = ""
+                name = ""
+                phone = ""
+                pin = ""
+                banner = "초대 링크로 열렸습니다.\n소팀명(예: 남원BP소팀) · 소팀장 이름 · 핸드폰번호를 직접 입력해 주세요."
                 message = null
                 onTabConsumed()
             }
@@ -170,6 +197,14 @@ fun LoginScreen(
                 is LoginOutcome.Success -> {
                     failStreak = 0
                     runCatching { repo.setAutoLoginEnabled(autoLogin) }
+                    runCatching {
+                        repo.rememberLogin(
+                            lastTab = "admin",
+                            adminTeam = adminTeam.trim(),
+                            adminName = name.trim(),
+                            adminPhone = phone.trim(),
+                        )
+                    }
                     onLoggedIn(r.session)
                 }
                 is LoginOutcome.Failure -> {
@@ -192,6 +227,14 @@ fun LoginScreen(
                 is LoginOutcome.Success -> {
                     failStreak = 0
                     runCatching { repo.setAutoLoginEnabled(autoLogin) }
+                    runCatching {
+                        repo.rememberLogin(
+                            lastTab = "vehicle",
+                            vehicleTeam = vehicleTeam.trim(),
+                            vehicleCallSign = callSign.trim(),
+                            vehiclePhone = vehiclePhone.trim(),
+                        )
+                    }
                     onLoggedIn(r.session)
                 }
                 is LoginOutcome.Failure -> {
@@ -214,6 +257,13 @@ fun LoginScreen(
                 is LoginOutcome.Success -> {
                     failStreak = 0
                     runCatching { repo.setAutoLoginEnabled(autoLogin) }
+                    runCatching {
+                        repo.rememberLogin(
+                            lastTab = "master",
+                            masterName = masterName.trim(),
+                            masterPhone = masterPhone.trim(),
+                        )
+                    }
                     onLoggedIn(r.session)
                 }
                 is LoginOutcome.Failure -> {
@@ -278,12 +328,19 @@ fun LoginScreen(
                                     message = null
                                     pinRequired = false
                                     failStreak = 0
+                                    runCatching { repo.rememberLogin(lastTab = tabKey(t)) }
                                 },
                                 text = { Text(t.label, fontWeight = FontWeight.SemiBold, maxLines = 1) },
                             )
                         }
                     }
                     Spacer(Modifier.height(12.dp))
+                    Text(
+                        "지난번 입력한 이름·소팀명·호출부호·핸드폰번호는 자동으로 채워집니다. PIN·비밀번호는 저장하지 않아 항상 빈칸입니다.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
                     if (banner != null && (tab == LoginTab.VEHICLE || tab == LoginTab.ADMIN)) {
                         MessageBanner(banner, isError = false)
                         Spacer(Modifier.height(6.dp))
@@ -303,21 +360,21 @@ fun LoginScreen(
                             FormField(
                                 value = adminTeam,
                                 onValueChange = { adminTeam = it },
-                                label = "소팀명 (지사팀장만 · 본부 관리자는 비워두세요)",
-                                placeholder = "예: 남원BP소팀",
+                                label = "소팀명 (소팀장만 입력 · 본부 관리자는 비워두세요)",
+                                placeholder = "예: 광주BP소팀, 남원BP소팀",
                             )
                             Spacer(Modifier.height(6.dp))
                             FormField(
                                 value = name,
                                 onValueChange = { name = it },
-                                label = "이름 (또는 소팀장 명칭)",
-                                placeholder = "예: 홍길동 또는 남원소팀장",
+                                label = "소팀장 이름 (본부 관리자는 본인 이름)",
+                                placeholder = "예: 홍길동",
                             )
                             Spacer(Modifier.height(6.dp))
                             FormField(
                                 value = phone,
                                 onValueChange = { phone = it },
-                                label = "핸드폰 번호",
+                                label = "핸드폰번호",
                                 placeholder = "010-1234-5678",
                                 keyboardType = KeyboardType.Phone,
                             )
@@ -342,8 +399,8 @@ fun LoginScreen(
 
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "· 본부 관리자(HQ): 본부가 등록한 이름+핸드폰번호로 자동 판별됩니다.\n" +
-                                    "· 지사팀장: 마스터가 적은 'OO소팀장' 명칭+핸드폰번호로 입장합니다. " +
+                                "· 본부 관리자(HQ): 마스터가 등록한 이름+핸드폰번호로 자동 판별됩니다.\n" +
+                                    "· 소팀장: 마스터가 등록한 소팀명+소팀장 이름+핸드폰번호로 입장합니다. " +
                                     "마스터 승인 전에는 대기 화면만 보입니다.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -390,7 +447,7 @@ fun LoginScreen(
                             FormField(
                                 value = vehiclePhone,
                                 onValueChange = { vehiclePhone = it },
-                                label = "핸드폰 번호 (지사팀장이 등록한 번호)",
+                                label = "핸드폰번호 (지사팀장이 등록한 번호)",
                                 placeholder = "010-1234-5678",
                                 keyboardType = KeyboardType.Phone,
                             )
@@ -434,7 +491,7 @@ fun LoginScreen(
                             FormField(
                                 value = masterPhone,
                                 onValueChange = { masterPhone = it },
-                                label = "핸드폰 번호",
+                                label = "핸드폰번호",
                                 placeholder = "010-1234-5678",
                                 keyboardType = KeyboardType.Phone,
                             )

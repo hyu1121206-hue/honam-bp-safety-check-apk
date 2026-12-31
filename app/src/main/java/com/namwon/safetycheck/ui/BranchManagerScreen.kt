@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.namwon.safetycheck.data.Branch
 import com.namwon.safetycheck.data.BUILT_IN_SAFETY_TEMPLATES
@@ -67,6 +68,9 @@ import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.util.CsvExporter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -193,7 +197,7 @@ private fun PendingApprovalView(branch: Branch, session: Session, onRefresh: () 
                 )
             }
             Spacer(Modifier.height(10.dp))
-            InfoLine("소팀장 명칭", branch.managerDisplayTitle)
+            InfoLine("소팀장 이름", branch.managerDisplayTitle)
             InfoLine("사전 등록 번호", PhoneUtils.pretty(branch.managerPhone ?: "-"))
             InfoLine("신청한 번호", PhoneUtils.pretty(branch.requestedPhone ?: session.phone))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -247,6 +251,11 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
+    var csvDate by remember { mutableStateOf(today) }
+    var csvBusy by remember { mutableStateOf(false) }
+    var csvError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(reloadKey) {
         loading = true
@@ -341,13 +350,72 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WeatherChip(text = "일별 엑셀", selected = csvMode == "daily", onClick = { csvMode = "daily"; csvError = null })
+                WeatherChip(text = "월별 엑셀", selected = csvMode == "monthly", onClick = { csvMode = "monthly"; csvError = null })
+            }
+            Spacer(Modifier.height(6.dp))
+            if (csvMode == "daily") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { csvDate = TimeUtils.minusDay(csvDate); csvError = null }) { Text("◀ 이전날") }
+                    Text(
+                        TimeUtils.dayLabel(csvDate),
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedButton(onClick = { csvDate = TimeUtils.plusDays(csvDate, 1); csvError = null }) { Text("다음날 ▶") }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { csvDate = TimeUtils.plusMonths(csvDate, -1); csvError = null }) { Text("◀ 이전 달") }
+                    Text(
+                        TimeUtils.monthLabel(csvDate),
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedButton(onClick = { csvDate = TimeUtils.plusMonths(csvDate, 1); csvError = null }) { Text("다음 달 ▶") }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             OutlinedButton(
+                enabled = !csvBusy,
                 onClick = {
-                    val csv = CsvExporter.buildDailyCsv(today, listOf(branch), vehicles, submissions)
-                    CsvExporter.shareCsv(context, CsvExporter.dailyFileName(branch, today), csv)
+                    val monthly = csvMode == "monthly"
+                    val dates = if (monthly) {
+                        TimeUtils.daysOfMonth(csvDate).filter { it <= TimeUtils.today() }
+                    } else listOf(csvDate)
+                    if (dates.isEmpty()) {
+                        csvError = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."
+                        return@OutlinedButton
+                    }
+                    csvBusy = true
+                    csvError = null
+                    scope.launch {
+                        runCatching {
+                            val bList = listOf(branch)
+                            val data = coroutineScope {
+                                dates.map { d -> async { d to repo.loadCsvDayData(d, bList, onlyBranchId = branchId) } }.awaitAll().toMap()
+                            }
+                            val csv = CsvExporter.buildPeriodCsv(dates, bList, vehicles, data)
+                            val key = if (monthly) TimeUtils.monthKey(csvDate) else csvDate
+                            CsvExporter.shareCsv(context, CsvExporter.periodFileName(branch, key), csv)
+                        }.onFailure { csvError = it.message ?: "CSV를 만들지 못했습니다." }
+                        csvBusy = false
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("오늘 결과 엑셀(CSV) 다운로드 · " + CsvExporter.branchDisplayName(branch)) }
+            ) {
+                Text(
+                    when {
+                        csvBusy -> "엑셀(CSV) 만드는 중…"
+                        csvMode == "monthly" -> "${TimeUtils.monthLabel(csvDate)} 월별 엑셀(CSV) 다운로드"
+                        else -> "$csvDate 일별 엑셀(CSV) 다운로드"
+                    } + " · " + CsvExporter.branchDisplayName(branch)
+                )
+            }
+            MessageBanner(csvError)
         }
 
         if (!loading && vehicles.isEmpty()) {
@@ -1025,17 +1093,23 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("차량 삭제") },
-            text = { Text("${v.displayCallSign} 차량을 삭제할까요?\n지금까지의 제출 기록은 남지만, 이 차량은 더 이상 로그인·알림을 받을 수 없습니다.") },
+            text = { Text("'${v.displayCallSign}' 차량을 삭제할까요?\n지금까지의 제출 기록은 남지만, 이 차량은 더 이상 로그인·알림을 받을 수 없습니다.") },
             confirmButton = {
-                Button(onClick = {
-                    val target = v
-                    deleteTarget = null
-                    scope.launch {
-                        repo.deleteVehicle(target.id)
-                            .onSuccess { info = "차량을 삭제했습니다."; message = null; reloadKey++ }
-                            .onFailure { message = it.message ?: "삭제 실패" }
-                    }
-                }) { Text("삭제") }
+                Button(
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        val target = v
+                        deleteTarget = null
+                        scope.launch {
+                            repo.deleteVehicle(target.id)
+                                .onSuccess { info = "차량을 삭제했습니다."; message = null; reloadKey++ }
+                                .onFailure { message = it.message ?: "삭제 실패" }
+                        }
+                    },
+                ) { Text("삭제", fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("취소") } },
         )

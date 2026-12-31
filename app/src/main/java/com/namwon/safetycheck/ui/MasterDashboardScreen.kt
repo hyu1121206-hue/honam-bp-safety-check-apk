@@ -160,7 +160,7 @@ fun MasterDashboardScreen(
                 PendingRequest(
                     kind = "branch",
                     id = b.id,
-                    name = "${b.managerDisplayTitle} · ${b.displayTeamName}",
+                    name = "${b.displayTeamName} · 소팀장 ${b.managerDisplayTitle}",
                     registeredPhone = b.managerPhone ?: "",
                     requestedPhone = b.requestedPhone ?: "",
                     phoneMatched = b.requestPhoneMatches,
@@ -502,7 +502,7 @@ private fun MasterPreviewTab(
             if (branches.isEmpty()) EmptyHint("등록된 지사가 없습니다.")
             branches.forEach { b ->
                 SelectableRow(
-                    text = "${b.displayTeamName} · ${b.managerDisplayTitle.ifBlank { "소팀장 미지정" }}",
+                    text = "${b.displayTeamName} · 소팀장 ${b.managerDisplayTitle.ifBlank { "미지정" }}",
                     selected = b.id == selectedBranchId,
                     onClick = { selectedBranchId = b.id; selectedVehicleId = null },
                 )
@@ -525,7 +525,7 @@ private fun MasterPreviewTab(
                 EmptyHint("지사를 먼저 선택하세요.")
             } else {
                 Text(
-                    "${b.managerDisplayTitle} · ${PhoneUtils.pretty(b.managerPhone ?: "")} · 승인 상태 ${b.approvalStatus}",
+                    "소팀장 ${b.managerDisplayTitle} · ${PhoneUtils.pretty(b.managerPhone ?: "")} · 승인 상태 ${b.approvalStatus}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

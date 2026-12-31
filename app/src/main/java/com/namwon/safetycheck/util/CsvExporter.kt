@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import com.namwon.safetycheck.data.Branch
-import com.namwon.safetycheck.data.CheckSubmission
+import com.namwon.safetycheck.data.CsvDayData
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.Vehicle
 import java.io.File
@@ -13,18 +13,20 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 엑셀(CSV) 다운로드.
+ * 엑셀(CSV) 다운로드 — 일별 / 월별.
  * - 한글 엑셀에서 안 깨지도록 UTF-8 BOM(\uFEFF) 을 붙여 저장합니다.
  * - cache/exports 에 파일을 만들고 FileProvider + ACTION_SEND(공유/저장 시트)로 내보냅니다.
  *   (카카오톡·드라이브·파일 저장 등 사용자가 아무 앱이나 골라 저장 가능)
  * - 권한 범위: MASTER/HQ 는 전체 지사, BRANCH_MANAGER 는 자기 지사 데이터만 넘겨서 빌드합니다.
+ * - v1.0.4: 일별/월별 선택 + 예정 발송 시각 · 수신 시각 · 제출 상태(제출 완료/수신 대기/미수신/미발송) 열 추가.
  */
 object CsvExporter {
     private const val BOM = "\uFEFF"
 
     private val HEADERS = listOf(
-        "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호", "설정 알림시각", "제출시각",
-        "확인상태", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
+        "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호",
+        "예정 발송 시각", "수신 시각", "수신 확인 방법", "제출 상태",
+        "제출시각", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
     )
 
     /** CSV에 쓰는 소팀명: 예) 남원BP소팀 */
@@ -34,31 +36,58 @@ object CsvExporter {
     fun sanitizeFileName(raw: String): String =
         raw.replace(Regex("[\\\\/:*?\"<>|\\s]"), "_").trim('_')
 
-    /** 소팀장(내 소팀) 파일명: 호남안전ON_남원BP소팀_{날짜}.csv / 전체: 호남안전ON_전체BP소팀_{날짜}.csv */
-    fun dailyFileName(branch: Branch?, date: String): String {
-        val scope = if (branch == null) "전체BP소팀" else sanitizeFileName(branchDisplayName(branch))
-        return "호남안전ON_${scope}_${date}.csv"
+    /**
+     * 파일명 예:
+     *  - 마스터·본부 전체 일별: 호남안전ON_안전점검_2026-12-31.csv
+     *  - 마스터·본부 전체 월별: 호남안전ON_안전점검_2026-12.csv
+     *  - 지사팀장(내 소팀):    호남안전ON_안전점검_남원BP소팀_2026-12-31.csv / …_2026-12.csv
+     */
+    fun periodFileName(branch: Branch?, periodKey: String): String {
+        val scope = if (branch == null) "" else sanitizeFileName(branchDisplayName(branch)) + "_"
+        return "호남안전ON_안전점검_${scope}${periodKey}.csv"
     }
 
-    /** 하루치(선택 날짜) 전체 차량 행 — 미제출 차량도 포함. 지사명은 실제 지역/지사명으로 표기 */
-    fun buildDailyCsv(
-        date: String,
+    /**
+     * 기간(일별 = 하루, 월별 = 그 달의 날짜 목록) CSV.
+     * vehicles 는 대상 지사(권한 범위)의 차량 목록이고, dataByDate 는 날짜별 일정·제출·수신 기록입니다.
+     */
+    fun buildPeriodCsv(
+        dates: List<String>,
         branches: List<Branch>,
         vehicles: List<Vehicle>,
-        submissions: List<CheckSubmission>,
+        dataByDate: Map<String, CsvDayData>,
     ): String {
         val branchName = branches.associate { it.id to branchDisplayName(it) }
-        val subByKey = submissions.associateBy { it.branchId + "_" + it.vehicleId }
         val scopeLabel = if (branches.size == 1) branchDisplayName(branches.first()) else "전체BP소팀"
+        val first = dates.firstOrNull() ?: ""
+        val last = dates.lastOrNull() ?: ""
+        val periodText = if (dates.size <= 1) first else "$first ~ $last (${dates.size}일)"
 
         val sb = StringBuilder()
-        // 메타 헤더: 소팀명과 출력 날짜
-        sb.append(csvRow(listOf("호남안전ON 안전점검 결과", "BP소팀: $scopeLabel", "출력 기준일: $date")))
+        sb.append(csvRow(listOf("호남안전ON 안전점검 결과", "BP소팀: $scopeLabel", "기간: $periodText")))
         sb.append(csvRow(HEADERS))
-        vehicles.filter { it.active }
+
+        val activeVehicles = vehicles.filter { it.active }
             .sortedWith(compareBy({ branchName[it.branchId] ?: it.branchId }, { it.callsign }))
-            .forEach { v ->
-                val sub = subByKey[v.branchId + "_" + v.id]
+
+        dates.forEach { date ->
+            val day = dataByDate[date] ?: CsvDayData(date)
+            val subMap = day.submissions.associateBy { it.branchId + "_" + it.vehicleId }
+            val receiptMap = day.receipts.associateBy { it.branchId + "_" + it.vehicleId }
+            activeVehicles.forEach { v ->
+                val key = v.branchId + "_" + v.id
+                val sub = subMap[key]
+                val sched = day.schedules[v.branchId]
+                val rec = receiptMap[key]
+                val sent = sched?.isSent == true
+                val status = when {
+                    sub != null -> "제출 완료"
+                    rec != null -> "수신 대기"
+                    sent -> "미수신"
+                    else -> "미발송"
+                }
+                val scheduledTime = sched?.time?.takeIf { it.isNotBlank() } ?: sub?.scheduledTime ?: ""
+                val receivedAt = rec?.takeIf { it.receivedAtMs > 0L }?.let { fullDateTime(it.receivedAtMs) } ?: ""
                 sb.append(
                     csvRow(
                         listOf(
@@ -66,9 +95,11 @@ object CsvExporter {
                             branchName[v.branchId] ?: v.branchId,
                             v.displayCallSign,
                             PhoneUtils.pretty(v.phone),
-                            sub?.scheduledTime ?: "",
+                            scheduledTime,
+                            receivedAt,
+                            rec?.sourceLabel ?: "",
+                            status,
                             sub?.let { fullDateTime(it.submittedAt) } ?: "",
-                            if (sub != null) "제출 완료" else "미제출",
                             sub?.workerName ?: "",
                             sub?.let { "${it.checkedMessageIndices.size}/${it.safetyMessages.size}" } ?: "",
                             sub?.confirmText ?: "",
@@ -79,6 +110,7 @@ object CsvExporter {
                     )
                 )
             }
+        }
         return sb.toString()
     }
 

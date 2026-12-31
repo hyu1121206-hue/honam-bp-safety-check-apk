@@ -740,3 +740,31 @@ data class BatchScheduleOutcome(
     val succeededBranchIds: List<String> = emptyList(),
     val failures: List<Pair<String, String>> = emptyList(),
 )
+
+/** CSV 내보내기용 하루치 데이터 (그날의 지사별 일정·제출 결과·푸시 수신 기록) */
+data class CsvDayData(
+    val date: String,
+    /** branchId -> 그날 daily_schedules (없으면 null) */
+    val schedules: Map<String, DailySchedule?> = emptyMap(),
+    val submissions: List<CheckSubmission> = emptyList(),
+    val receipts: List<PushReceipt> = emptyList(),
+)
+
+/**
+ * 로그인 화면에서 기억해 두는 비민감 식별 정보 (이 기기의 SharedPreferences 에만 저장).
+ * - 마스터: 이름 · 핸드폰번호 (비밀번호는 절대 저장하지 않음)
+ * - 관리자(본부/소팀장): 소팀명 · 이름(명칭) · 핸드폰번호 (PIN 은 절대 저장하지 않음)
+ * - 차량(호출부): 소팀명 · 호출부호 · 핸드폰번호 (PIN 은 절대 저장하지 않음)
+ * - 마지막으로 사용한 로그인 탭
+ */
+data class RememberedLogin(
+    val lastTab: String = "admin", // "admin" | "vehicle" | "master"
+    val adminTeam: String = "",
+    val adminName: String = "",
+    val adminPhone: String = "",
+    val vehicleTeam: String = "",
+    val vehicleCallSign: String = "",
+    val vehiclePhone: String = "",
+    val masterName: String = "",
+    val masterPhone: String = "",
+)

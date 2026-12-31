@@ -83,7 +83,7 @@ object JoinMessages {
             appendLine()
             appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요.")
             appendLine("· 소팀명: $teamDisplay")
-            appendLine("· 이름(소팀장 명칭): $managerTitle")
+            appendLine("· 소팀장 이름: $managerTitle")
             appendLine("· 핸드폰번호: ${PhoneUtils.pretty(managerPhone)}")
             appendLine()
             appendLine("로그인하면 마스터 승인 대기로 접수됩니다. 마스터가 승인하면 차량 등록과 매일 다른 알림 시각·안전 문구 설정을 할 수 있습니다.")

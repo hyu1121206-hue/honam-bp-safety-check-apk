@@ -381,7 +381,8 @@ service cloud.firestore {
              .hasOnly(['requestedAt', 'requestedPhone', 'phoneMatched', 'managerFcmToken', 'updatedAt'])
         && request.resource.data.get('requestedPhone', '') == phoneOf();
 
-      allow delete: if false; // 비활성화는 active=false 로 처리
+      // 지사 삭제: 마스터·본부 관리자만 가능 (소팀장 권한·지사 접근이 함께 끊김)
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || (isActiveHq() && !isBlocked() && !maintenanceLocked()));
     }
 
     // ---------------- 차량 (사전 등록 화이트리스트) ----------------

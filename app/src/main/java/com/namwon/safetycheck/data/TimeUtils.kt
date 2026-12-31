@@ -41,6 +41,30 @@ object TimeUtils {
         return "%02d:%02d".format(t / 60, t % 60)
     }
 
+    /** "yyyy-MM" (예: 2026-12) */
+    fun monthKey(date: String): String = date.take(7)
+
+    /** 월 표시: "2026년 12월" */
+    fun monthLabel(date: String): String {
+        val d = runCatching { LocalDate.parse(date, DATE_FMT) }.getOrNull() ?: return date
+        return "${d.year}년 ${d.monthValue}월"
+    }
+
+    /** 그 달 1일 */
+    fun monthStart(date: String): String = monthKey(date) + "-01"
+
+    /** 달 이동 (해당 달 1일 기준) */
+    fun plusMonths(date: String, months: Long): String {
+        val d = runCatching { LocalDate.parse(monthStart(date), DATE_FMT) }.getOrNull() ?: return date
+        return d.plusMonths(months).format(DATE_FMT)
+    }
+
+    /** 그 달의 모든 날짜 목록 (예: 12월 → 01..31) */
+    fun daysOfMonth(date: String): List<String> {
+        val first = runCatching { LocalDate.parse(monthStart(date), DATE_FMT) }.getOrNull() ?: return emptyList()
+        return (0 until first.lengthOfMonth()).map { first.plusDays(it.toLong()).format(DATE_FMT) }
+    }
+
     fun nowMinutes(): Int {
         val now = LocalTime.now()
         return now.hour * 60 + now.minute

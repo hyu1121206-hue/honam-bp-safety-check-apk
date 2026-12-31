@@ -42,6 +42,16 @@ private const val SECURITY_PREFS = "safety_security_prefs"
 // 자동 로그인 설정(비밀번호 아님 — 체크박스 값 하나만 기기에 저장)
 private const val LOGIN_PREFS = "safety_login_prefs"
 private const val KEY_AUTO_LOGIN = "auto_login_enabled"
+// 로그인 화면 기억용 키 (이름·소팀명·호출부호·핸드폰번호·마지막 탭만 — PIN/비밀번호 키는 없음)
+private const val KEY_LAST_TAB = "remember_last_tab"
+private const val KEY_ADMIN_TEAM = "remember_admin_team"
+private const val KEY_ADMIN_NAME = "remember_admin_name"
+private const val KEY_ADMIN_PHONE = "remember_admin_phone"
+private const val KEY_VEHICLE_TEAM = "remember_vehicle_team"
+private const val KEY_VEHICLE_CALLSIGN = "remember_vehicle_callsign"
+private const val KEY_VEHICLE_PHONE = "remember_vehicle_phone"
+private const val KEY_MASTER_NAME = "remember_master_name"
+private const val KEY_MASTER_PHONE = "remember_master_phone"
 
 class SafetyRepository(private val appContext: Context? = null) {
 
@@ -202,7 +212,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         val name = nameInput.trim()
         val phone = PhoneUtils.normalize(phoneInput)
         val pin = pinInput.trim()
-        if (name.isEmpty()) return LoginOutcome.Failure("이름(또는 소팀장 명칭)을 입력하세요.", credentialFailure = false)
+        if (name.isEmpty()) return LoginOutcome.Failure("소팀장 이름(또는 관리자 이름)을 입력하세요.", credentialFailure = false)
         if (!PhoneUtils.isValid(phone)) return LoginOutcome.Failure("핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)", credentialFailure = false)
         if (pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) {
             return LoginOutcome.Failure("PIN은 숫자 4자리입니다. (PIN 없는 계정은 비워두세요)", credentialFailure = false)
@@ -237,7 +247,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 }
                 return outcome
             }
-            // 2) 지사팀장 (마스터가 적은 'OO소팀장' 명칭 + 소팀명 + 핸드폰번호로 매칭)
+            // 2) 지사팀장 (마스터가 등록한 '소팀명 + 소팀장 이름 + 핸드폰번호'로 매칭)
             val allBranches = col("branches").get().await().documents.mapNotNull { Branch.fromDoc(it) }
             val titled = allBranches.filter { it.active && it.hasManager && it.managerDisplayTitle == name }
             if (titled.isNotEmpty()) {
@@ -520,6 +530,52 @@ class SafetyRepository(private val appContext: Context? = null) {
         loginPrefs()?.edit()?.putBoolean(KEY_AUTO_LOGIN, enabled)?.apply()
     }
 
+    // ---- 로그인 화면 "지난번 입력 정보 기억" (비민감 식별 정보만 · PIN/비밀번호는 절대 저장 안 함) ----
+
+    /** 기억해 둔 마지막 로그인 정보(이름·소팀명·호출부호·핸드폰번호·마지막 탭) 불러오기 */
+    fun loadRememberedLogin(): RememberedLogin {
+        val p = loginPrefs() ?: return RememberedLogin()
+        return RememberedLogin(
+            lastTab = p.getString(KEY_LAST_TAB, "admin") ?: "admin",
+            adminTeam = p.getString(KEY_ADMIN_TEAM, "") ?: "",
+            adminName = p.getString(KEY_ADMIN_NAME, "") ?: "",
+            adminPhone = p.getString(KEY_ADMIN_PHONE, "") ?: "",
+            vehicleTeam = p.getString(KEY_VEHICLE_TEAM, "") ?: "",
+            vehicleCallSign = p.getString(KEY_VEHICLE_CALLSIGN, "") ?: "",
+            vehiclePhone = p.getString(KEY_VEHICLE_PHONE, "") ?: "",
+            masterName = p.getString(KEY_MASTER_NAME, "") ?: "",
+            masterPhone = p.getString(KEY_MASTER_PHONE, "") ?: "",
+        )
+    }
+
+    /**
+     * 로그인 화면 입력값을 기억합니다. null 인 항목은 기존 값을 유지합니다.
+     * 비밀번호·PIN 은 이 함수에 넘기는 항목 자체가 없습니다(저장 불가).
+     */
+    fun rememberLogin(
+        lastTab: String? = null,
+        adminTeam: String? = null,
+        adminName: String? = null,
+        adminPhone: String? = null,
+        vehicleTeam: String? = null,
+        vehicleCallSign: String? = null,
+        vehiclePhone: String? = null,
+        masterName: String? = null,
+        masterPhone: String? = null,
+    ) {
+        val e = loginPrefs()?.edit() ?: return
+        lastTab?.let { e.putString(KEY_LAST_TAB, it) }
+        adminTeam?.let { e.putString(KEY_ADMIN_TEAM, it) }
+        adminName?.let { e.putString(KEY_ADMIN_NAME, it) }
+        adminPhone?.let { e.putString(KEY_ADMIN_PHONE, it) }
+        vehicleTeam?.let { e.putString(KEY_VEHICLE_TEAM, it) }
+        vehicleCallSign?.let { e.putString(KEY_VEHICLE_CALLSIGN, it) }
+        vehiclePhone?.let { e.putString(KEY_VEHICLE_PHONE, it) }
+        masterName?.let { e.putString(KEY_MASTER_NAME, it) }
+        masterPhone?.let { e.putString(KEY_MASTER_PHONE, it) }
+        e.apply()
+    }
+
     /** 로그인 후 FCM 토큰을 현재 기기 토큰으로 갱신 */
     suspend fun syncFcmToken(session: Session) {
         runCatching {
@@ -673,9 +729,9 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     /**
      * 지사 등록/수정 + 소팀장(지사팀장) 권한 등록.
-     *  - 마스터(또는 본부)가 'OO소팀장'(managerTitle, 예: 남원소팀장) + 핸드폰번호를 적으면
+     *  - 마스터(또는 본부)가 '소팀명'(name, 예: 남원BP소팀) + '소팀장 이름'(managerTitle, 예: 홍길동) + 핸드폰번호를 적으면
      *    approvalStatus = "PENDING"(승인 대기) 상태로 등록됩니다.
-     *  - 소팀장이 앱에서 같은 명칭+번호로 신청하면 requestedAt/requestedPhone 이 기록되고,
+     *  - 소팀장이 앱 로그인 화면에서 같은 소팀명+이름+핸드폰번호로 신청하면 requestedAt/requestedPhone 이 기록되고,
      *    마스터가 승인(approveManager)해야 설정 권한이 켜집니다.
      *  - 핸드폰번호를 비우고 저장하면 소팀장 권한이 회수됩니다.
      *  - 기존 소팀장의 PIN 입력칸을 비우면 기존 PIN 해시를 유지합니다.
@@ -690,8 +746,9 @@ class SafetyRepository(private val appContext: Context? = null) {
     ): Result<Branch> = runCatching {
         val mPhone = PhoneUtils.normalize(managerPhoneInput)
         val mTitle = managerTitleInput.trim()
-        val branchName = nameInput.trim().ifEmpty { mTitle }
-        if (branchName.isEmpty()) error("소팀장 명칭(예: 남원소팀장)을 입력하세요.")
+        val branchName = nameInput.trim()
+        if (branchName.isEmpty()) error("소팀명을 입력하세요. (예: 남원BP소팀)")
+        if (branchName.length > 40) error("소팀명이 너무 깁니다.")
         val ref = if (branchId.isNullOrBlank()) col("branches").document() else col("branches").document(branchId)
         val existing = if (branchId.isNullOrBlank()) null else ref.get().await()
         val prevBranch = existing?.let { Branch.fromDoc(it) }
@@ -724,8 +781,8 @@ class SafetyRepository(private val appContext: Context? = null) {
             approvedAt = null
             pinHash = null
         } else {
-            if (mTitle.isEmpty()) error("소팀장 명칭을 입력하세요. (예: 남원소팀장)")
-            if (mTitle.length > 30) error("소팀장 명칭이 너무 깁니다.")
+            if (mTitle.isEmpty()) error("소팀장 이름을 입력하세요. (예: 홍길동)")
+            if (mTitle.length > 30) error("소팀장 이름이 너무 깁니다.")
             if (!PhoneUtils.isValid(mPhone)) error("소팀장 핸드폰 번호를 정확히 입력하세요.")
             val mPin = managerPinInput.trim()
             if (mPin.isNotEmpty() && !mPin.matches(Regex("^\\d{4}$"))) error("PIN은 숫자 4자리입니다.")
@@ -885,6 +942,22 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     suspend fun deleteVehicle(vehicleId: String): Result<Unit> = runCatching {
         col("vehicles").document(vehicleId).delete().await()
+    }
+
+    /** 지사 문서 삭제 (마스터·본부만 가능 · firestore.rules 의 branches delete 권한과 대응) */
+    suspend fun deleteBranch(branchId: String): Result<Unit> = runCatching {
+        if (branchId.isBlank()) error("지사 정보가 없습니다.")
+        try {
+            col("branches").document(branchId).delete().await()
+        } catch (e: Exception) {
+            val raw = e.message ?: "삭제 실패"
+            error(
+                when {
+                    raw.contains("PERMISSION_DENIED", ignoreCase = true) -> "권한이 없어 지사를 삭제할 수 없습니다."
+                    else -> raw
+                }
+            )
+        }
     }
 
     // ======================= 체크리스트 템플릿 =======================
@@ -1312,6 +1385,35 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     suspend fun getPushReceipt(date: String, branchId: String, vehicleId: String): PushReceipt? =
         PushReceipt.fromDoc(col("push_receipts").document(receiptId(date, branchId, vehicleId)).get().await())
+
+    /**
+     * CSV 내보내기(일별·월별)용 하루치 데이터 묶음.
+     * - onlyBranchId 가 null 이면 마스터·본부(전체 지사), 값이 있으면 지사팀장(해당 지사만) 범위로 조회합니다.
+     * - 수신 기록은 규칙상 목록 조회가 허용된 역할(마스터·본부·같은 지사 소팀장)만 성공하며,
+     *   그 외에는 빈 목록으로 대체합니다.
+     */
+    suspend fun loadCsvDayData(
+        date: String,
+        branches: List<Branch>,
+        onlyBranchId: String? = null,
+    ): CsvDayData {
+        val targetBranches = if (onlyBranchId == null) branches else branches.filter { it.id == onlyBranchId }
+        val scheduleMap = targetBranches.associate { b -> b.id to runCatching { getSchedule(b.id, date) }.getOrNull() }
+        val subs = if (onlyBranchId != null) {
+            listSubmissionsOfBranchOnDate(onlyBranchId, date)
+        } else {
+            listSubmissionsOnDate(date)
+        }
+        val recs = runCatching {
+            val query = if (onlyBranchId != null) {
+                col("push_receipts").whereEqualTo("branchId", onlyBranchId).whereEqualTo("date", date)
+            } else {
+                col("push_receipts").whereEqualTo("date", date)
+            }
+            query.get().await().documents.mapNotNull { PushReceipt.fromDoc(it) }
+        }.getOrDefault(emptyList())
+        return CsvDayData(date = date, schedules = scheduleMap, submissions = subs, receipts = recs)
+    }
 
     /**
      * 차량 앱에서 알림 수신/알림 열람/체크리스트 화면 진입을 push_receipts 에 기록.

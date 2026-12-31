@@ -58,6 +58,9 @@ import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.util.CsvExporter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -130,6 +133,10 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
+    var csvBusy by remember { mutableStateOf(false) }
+    var csvError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(date, reloadKey) {
         loading = true
@@ -218,13 +225,62 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WeatherChip(text = "일별 엑셀", selected = csvMode == "daily", onClick = { csvMode = "daily"; csvError = null })
+                WeatherChip(text = "월별 엑셀", selected = csvMode == "monthly", onClick = { csvMode = "monthly"; csvError = null })
+            }
+            if (csvMode == "monthly") {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { date = TimeUtils.plusMonths(date, -1); csvError = null }) { Text("◀ 이전 달") }
+                    Text(
+                        TimeUtils.monthLabel(date),
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedButton(onClick = { date = TimeUtils.plusMonths(date, 1); csvError = null }) { Text("다음 달 ▶") }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             OutlinedButton(
+                enabled = !csvBusy,
                 onClick = {
-                    val csv = CsvExporter.buildDailyCsv(date, branches, vehiclesByBranch.values.flatten(), submissions)
-                    CsvExporter.shareCsv(context, CsvExporter.dailyFileName(null, date), csv)
+                    val monthly = csvMode == "monthly"
+                    val dates = if (monthly) {
+                        TimeUtils.daysOfMonth(date).filter { it <= TimeUtils.today() }
+                    } else listOf(date)
+                    if (dates.isEmpty()) {
+                        csvError = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."
+                        return@OutlinedButton
+                    }
+                    csvBusy = true
+                    csvError = null
+                    scope.launch {
+                        runCatching {
+                            val bs = activeBranches
+                            val vs = activeVehicles
+                            val data = coroutineScope {
+                                dates.map { d -> async { d to repo.loadCsvDayData(d, bs) } }.awaitAll().toMap()
+                            }
+                            val csv = CsvExporter.buildPeriodCsv(dates, bs, vs, data)
+                            val key = if (monthly) TimeUtils.monthKey(date) else date
+                            CsvExporter.shareCsv(context, CsvExporter.periodFileName(null, key), csv)
+                        }.onFailure { csvError = it.message ?: "CSV를 만들지 못했습니다." }
+                        csvBusy = false
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("이 날짜 엑셀(CSV) 다운로드" + if (activeBranches.size > 1) " · 전체 지사" else "") }
+            ) {
+                Text(
+                    when {
+                        csvBusy -> "엑셀(CSV) 만드는 중…"
+                        csvMode == "monthly" -> "${TimeUtils.monthLabel(date)} 월별 엑셀(CSV) 다운로드"
+                        else -> "$date 일별 엑셀(CSV) 다운로드"
+                    } + if (activeBranches.size > 1) " · 전체 지사" else ""
+                )
+            }
+            MessageBanner(csvError)
         }
 
         if (!loading && activeBranches.isEmpty()) {
@@ -381,6 +437,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
     var showNew by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Branch?>(null) }
     var revokeTarget by remember { mutableStateOf<Branch?>(null) }
+    var deleteTarget by remember { mutableStateOf<Branch?>(null) }
     var linkTarget by remember { mutableStateOf<Branch?>(null) }
     var apkUrl by remember { mutableStateOf(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL) }
     var apkSaving by remember { mutableStateOf(false) }
@@ -450,7 +507,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
             Column(Modifier.weight(1f)) {
                 Text("지사 · 소팀장 권한", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "'OO소팀장' 명칭 + 핸드폰번호를 등록하면 소팀장이 앱에서 신청 → 마스터 승인 후 권한이 켜집니다.",
+                    "소팀명 · 소팀장 이름 · 핸드폰번호를 등록하면 소팀장이 앱에서 '소팀명+이름+핸드폰번호'로 신청 → 마스터 승인 후 권한이 켜집니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -459,7 +516,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
         }
         Spacer(Modifier.height(6.dp))
 
-        if (branches.isEmpty()) EmptyHint("등록된 지사가 없습니다. [＋ 지사]를 눌러 소팀장 명칭과 핸드폰번호를 등록하세요.")
+        if (branches.isEmpty()) EmptyHint("등록된 지사가 없습니다. [＋ 지사]를 눌러 소팀명과 소팀장 이름·핸드폰번호를 등록하세요.")
 
         branches.forEach { branch ->
             Spacer(Modifier.height(8.dp))
@@ -515,6 +572,9 @@ fun HqBranchesTab(repo: SafetyRepository) {
                         }
                     }
                 }
+                TextButton(onClick = { deleteTarget = branch }) {
+                    Text("삭제", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -551,7 +611,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
         AlertDialog(
             onDismissRequest = { revokeTarget = null },
             title = { Text("소팀장 권한 회수") },
-            text = { Text("${b.managerDisplayTitle}(${PhoneUtils.pretty(b.managerPhone ?: "")}) 님의 지사팀장 권한을 회수할까요?\n회수하면 즉시 접근이 차단됩니다.") },
+            text = { Text("소팀장 ${b.managerDisplayTitle}(${PhoneUtils.pretty(b.managerPhone ?: "")}) 님의 지사팀장 권한을 회수할까요?\n회수하면 즉시 접근이 차단됩니다.") },
             confirmButton = {
                 Button(onClick = {
                     val target = b
@@ -573,6 +633,30 @@ fun HqBranchesTab(repo: SafetyRepository) {
             phone = b.managerPhone ?: "",
             message = JoinMessages.forManager(b.displayTeamName, b.managerDisplayTitle, b.managerPhone ?: "", url),
             onDismiss = { linkTarget = null },
+        )
+    }
+    deleteTarget?.let { b ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("지사 삭제") },
+            text = { Text("'${b.displayTeamName}' 지사를 삭제할까요?\n등록된 소팀장 권한도 함께 해제됩니다.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = b
+                        deleteTarget = null
+                        scope.launch {
+                            repo.deleteBranch(target.id)
+                                .onSuccess {
+                                    message = null
+                                    info = "'${target.displayTeamName}' 지사를 삭제했습니다."
+                                }
+                                .onFailure { message = it.message ?: "삭제 실패" }
+                        }
+                    },
+                ) { Text("삭제", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("취소") } },
         )
     }
 }
@@ -599,10 +683,19 @@ private fun BranchEditDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("소팀명 (필수)") },
+                    placeholder = { Text("예: 광주BP소팀, 남원BP소팀") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
                     value = managerTitle,
                     onValueChange = { managerTitle = it },
-                    label = { Text("소팀장 명칭 (필수)") },
-                    placeholder = { Text("예: 남원소팀장") },
+                    label = { Text("소팀장 이름 (필수)") },
+                    placeholder = { Text("예: 홍길동") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -614,15 +707,6 @@ private fun BranchEditDialog(
                     placeholder = { Text("010-1234-5678") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("소팀 표시 이름 (선택 · 비우면 소팀장 명칭 사용)") },
-                    placeholder = { Text("예: 남원 (또는 남원BP소팀)") },
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
@@ -643,8 +727,9 @@ private fun BranchEditDialog(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "· 소팀장 번호를 비우고 저장하면 권한이 회수됩니다.\n" +
-                        "· 등록 후 소팀장이 앱에서 '명칭+번호'로 신청하면 마스터 승인 대기로 올라오며, 승인 후 권한이 켜집니다.",
+                    "· 소팀명·소팀장 이름·핸드폰번호는 소팀장이 앱 로그인 화면에서 그대로 입력합니다.\n" +
+                        "· 소팀장 번호를 비우고 저장하면 권한이 회수됩니다.\n" +
+                        "· 등록 후 소팀장이 앱에서 '소팀명+이름+핸드폰번호'로 신청하면 마스터 승인 대기로 올라오며, 승인 후 권한이 켜집니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
