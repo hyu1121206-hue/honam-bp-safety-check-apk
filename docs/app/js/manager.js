@@ -466,12 +466,12 @@ export async function renderManager(root, { session, onLogout }) {
       if (timePassedToday) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요." }));
       if (dupTime) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `이미 같은 날짜·시각(${state.selectedDate} ${state.time})에 예약이 있습니다. [요청 리스트] 탭에서 취소 후 다시 등록하세요.` }));
 
-      // ---- 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(변주 4세트 순환) + 템플릿 ----
+      // ---- 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(v1.2.7 변주 5세트 · 40세트 순환) + 템플릿 ----
       form.appendChild(el("div", { class: "mt10" }, [
         el("div", { class: "row row-between" }, [
           el("div", { class: "grow" }, [
             el("div", { class: "field-label", style: { margin: 0 }, text: `계절·주야 자동 템플릿: ${tpl.title}` }),
-            el("div", { class: "field-hint", text: `선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웁니다. 🔄 버튼을 누를 때마다 변주 세트(${tpl.variantCount}종)가 바뀝니다.` }),
+            el("div", { class: "field-hint", text: `선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웁니다. 🔄 버튼을 누를 때마다 변주 세트(${tpl.variantCount}종 · 계절×주야 40세트)가 바뀝니다.` }),
           ]),
         ]),
         el("div", { class: "mt6" }, [button("🔄 계절·주야 자동 문구 채우기", () => {

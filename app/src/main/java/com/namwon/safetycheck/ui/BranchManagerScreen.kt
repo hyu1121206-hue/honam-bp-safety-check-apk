@@ -986,7 +986,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                 )
             }
 
-            // 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(변주 4세트 순환) + 템플릿
+            // 3) 안전 문구 (v1.2.5 최대 7개) + 계절×주야 자동 템플릿(v1.2.7 변주 5세트 · 40세트 순환) + 템플릿
             Spacer(Modifier.height(12.dp))
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1000,7 +1000,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웁니다. 🔄 버튼을 누를 때마다 변주 세트(${currentTemplate.variantCount}종)가 바뀝니다. 실시간 기온·날씨는 넣지 않습니다.",
+                        "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 ${MAX_SAFETY_MESSAGES}칸을 채웁니다. 🔄 버튼을 누를 때마다 변주 세트(${currentTemplate.variantCount}종 · 계절×주야 40세트)가 바뀝니다. 실시간 기온·날씨는 넣지 않습니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
