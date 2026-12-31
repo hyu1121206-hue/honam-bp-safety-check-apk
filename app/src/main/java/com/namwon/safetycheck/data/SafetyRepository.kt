@@ -92,7 +92,10 @@ class SafetyRepository(private val appContext: Context? = null) {
             ?: error("익명 로그인 실패: Firebase 콘솔 > Authentication > 로그인 방법에서 '익명'을 사용 설정하세요.")
     }
 
-    suspend fun restoreSession(): Session? {
+    suspend fun restoreSession(): Session? = runCatching { restoreSessionInner() }.getOrNull()
+
+    /** 자동 로그인 세션 복원 본체 (v1.0.5: 어떤 예외가 나도 앱이 종료되지 않도록 바깥에서 runCatching 으로 감쌈) */
+    private suspend fun restoreSessionInner(): Session? {
         val uid = auth.currentUser?.uid ?: return null
         val doc = runCatching { bindingRef(uid).get().await() }.getOrNull() ?: return null
         if (!doc.exists()) return null
@@ -605,7 +608,10 @@ class SafetyRepository(private val appContext: Context? = null) {
     /** 본부 관리자 목록 실시간 구독 (마스터 승인 대기 배너 갱신용) */
     fun observeHqAdmins(): Flow<List<HqAdmin>> = callbackFlow {
         val registration = col("hq_admins").addSnapshotListener { snap, _ ->
-            val list = snap?.documents?.mapNotNull { HqAdmin.fromDoc(it) }?.sortedBy { it.name } ?: emptyList()
+            // v1.0.5: 리스너 콜백에서 파싱 예외가 나면 메인 스레드 크래시 → 반드시 runCatching
+            val list = runCatching {
+                snap?.documents?.mapNotNull { HqAdmin.fromDoc(it) }?.sortedBy { it.name } ?: emptyList()
+            }.getOrDefault(emptyList())
             trySend(list)
         }
         awaitClose { registration.remove() }
@@ -713,7 +719,8 @@ class SafetyRepository(private val appContext: Context? = null) {
     /** 지사 문서 실시간 구독 (소팀장 승인 대기 화면이 승인 즉시 전환되도록) */
     fun observeBranch(branchId: String): Flow<Branch?> = callbackFlow {
         val registration = col("branches").document(branchId).addSnapshotListener { snap, _ ->
-            trySend(snap?.let { Branch.fromDoc(it) })
+            val branch = runCatching { snap?.let { Branch.fromDoc(it) } }.getOrNull()
+            trySend(branch)
         }
         awaitClose { registration.remove() }
     }
@@ -721,7 +728,9 @@ class SafetyRepository(private val appContext: Context? = null) {
     /** 전체 지사 실시간 구독 (마스터 승인 대기 배너 갱신용) */
     fun observeBranches(): Flow<List<Branch>> = callbackFlow {
         val registration = col("branches").addSnapshotListener { snap, _ ->
-            val list = snap?.documents?.mapNotNull { Branch.fromDoc(it) }?.sortedBy { it.name } ?: emptyList()
+            val list = runCatching {
+                snap?.documents?.mapNotNull { Branch.fromDoc(it) }?.sortedBy { it.name } ?: emptyList()
+            }.getOrDefault(emptyList())
             trySend(list)
         }
         awaitClose { registration.remove() }
@@ -1471,7 +1480,9 @@ class SafetyRepository(private val appContext: Context? = null) {
     /** 앱 업데이트 정보 실시간 구독 (마스터가 배포 정보를 바꾸면 열려 있는 모든 폰에 즉시 반영) */
     fun observeLatestRelease(): Flow<AppReleaseInfo?> = callbackFlow {
         val registration = appReleaseRef().addSnapshotListener { snap, _ ->
-            trySend(snap?.let { AppReleaseInfo.fromDoc(it) })
+            // v1.0.5: 서버 문서 필드 타입이 달라도 리스너(메인 스레드)에서 앱이 죽지 않도록 runCatching
+            val info = runCatching { snap?.let { AppReleaseInfo.fromDoc(it) } }.getOrNull()
+            trySend(info)
         }
         awaitClose { registration.remove() }
     }
@@ -1514,6 +1525,8 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "sha256" to sha,
                 "forceUpdate" to forceUpdate,
                 "releaseNotes" to notes,
+                // ⚠ updatedAt 은 반드시 숫자(epoch millis)로 유지! 구버전 앱들이 doc.getLong("updatedAt") 으로 읽기 때문에
+                //   Timestamp(timestampValue)로 저장하면 앱 시작 직후 크래시가 난다 (v1.0.4 배포 사고).
                 "updatedAt" to System.currentTimeMillis(),
             )
         ).await()
@@ -1654,7 +1667,8 @@ class SafetyRepository(private val appContext: Context? = null) {
     /** 마스터 전용 잠금 모드·마지막 읽음 시각 실시간 구독 */
     fun observeSecurityPolicy(): Flow<SecurityPolicy?> = callbackFlow {
         val registration = securityPolicyRef().addSnapshotListener { snap, _ ->
-            trySend(snap?.let { SecurityPolicy.fromDoc(it) })
+            val policy = runCatching { snap?.let { SecurityPolicy.fromDoc(it) } }.getOrNull()
+            trySend(policy)
         }
         awaitClose { registration.remove() }
     }
@@ -1702,7 +1716,10 @@ class SafetyRepository(private val appContext: Context? = null) {
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(limit.toLong())
             .addSnapshotListener { snap, _ ->
-                trySend(snap?.documents?.mapNotNull { SecurityAuditLog.fromDoc(it) } ?: emptyList())
+                val logs = runCatching {
+                    snap?.documents?.mapNotNull { SecurityAuditLog.fromDoc(it) } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(logs)
             }
         awaitClose { registration.remove() }
     }

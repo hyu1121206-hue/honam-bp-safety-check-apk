@@ -2,6 +2,58 @@ package com.namwon.safetycheck.data
 
 import com.google.firebase.firestore.DocumentSnapshot
 
+/**
+ * Firestore 문서 필드 읽기 안전 헬퍼 (v1.0.5).
+ *
+ * 서버 데이터의 필드 타입이 앱이 기대하는 타입과 다르면(예: 숫자 필드가 Timestamp 로 바뀐 경우)
+ * Firebase 의 getLong()/getString()/getBoolean()/getTimestamp() 는 RuntimeException 을 던집니다.
+ * 실시간 스냅샷 리스너(메인 스레드) 안에서 이 예외가 나면 앱이 즉시 종료되므로
+ * (v1.0.4 배포 사고: app_release.updatedAt 이 Timestamp 로 기록되어 앱 시작 직후 종료),
+ * 모든 fromDoc 파싱은 아래 헬퍼로 타입을 관대하게 읽고 실패해도 예외를 밖으로 던지지 않습니다.
+ */
+fun DocumentSnapshot.safeLong(field: String): Long? = runCatching {
+    when (val v = get(field)) {
+        null -> null
+        is Long -> v
+        is Int -> v.toLong()
+        is Short -> v.toLong()
+        is Byte -> v.toLong()
+        is Number -> v.toLong()
+        is com.google.firebase.Timestamp -> v.toDate().time
+        is java.util.Date -> v.time
+        is String -> v.trim().toLongOrNull()
+        else -> null
+    }
+}.getOrNull()
+
+fun DocumentSnapshot.safeString(field: String): String? = runCatching {
+    when (val v = get(field)) {
+        null -> null
+        is String -> v
+        is Number, is Boolean -> v.toString()
+        else -> null
+    }
+}.getOrNull()
+
+fun DocumentSnapshot.safeBool(field: String): Boolean? = runCatching {
+    when (val v = get(field)) {
+        null -> null
+        is Boolean -> v
+        else -> null
+    }
+}.getOrNull()
+
+/** Timestamp / Date / 숫자(밀리초) 어느 형태로 저장돼 있어도 밀리초 Long 으로 읽습니다. */
+fun DocumentSnapshot.safeTimestampMillis(field: String): Long? = runCatching {
+    when (val v = get(field)) {
+        null -> null
+        is com.google.firebase.Timestamp -> v.toDate().time
+        is java.util.Date -> v.time
+        is Number -> v.toLong()
+        else -> null
+    }
+}.getOrNull()
+
 /** 안전 문구는 하루 최대 5개까지 지사팀장이 설정할 수 있습니다. */
 const val MAX_SAFETY_MESSAGES = 5
 
@@ -126,18 +178,18 @@ data class HqAdmin(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): HqAdmin? {
             if (!doc.exists()) return null
-            val name = doc.getString("name") ?: return null
+            val name = doc.safeString("name") ?: return null
             return HqAdmin(
                 phone = doc.id,
                 name = name,
-                pinHash = doc.getString("pinHash"),
-                fcmToken = doc.getString("fcmToken"),
+                pinHash = doc.safeString("pinHash"),
+                fcmToken = doc.safeString("fcmToken"),
                 // 예전 문서 호환: approvalStatus 필드가 없으면 승인된 것으로 간주
-                approvalStatus = doc.getString("approvalStatus") ?: "APPROVED",
-                requestedAt = doc.getLong("requestedAt"),
-                requestedPhone = doc.getString("requestedPhone"),
-                phoneMatched = doc.getBoolean("phoneMatched") ?: false,
-                approvedAt = doc.getLong("approvedAt"),
+                approvalStatus = doc.safeString("approvalStatus") ?: "APPROVED",
+                requestedAt = doc.safeLong("requestedAt"),
+                requestedPhone = doc.safeString("requestedPhone"),
+                phoneMatched = doc.safeBool("phoneMatched") ?: false,
+                approvedAt = doc.safeLong("approvedAt"),
             )
         }
     }
@@ -189,26 +241,26 @@ data class Branch(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): Branch? {
             if (!doc.exists()) return null
-            val name = doc.getString("name") ?: return null
-            val title = doc.getString("managerTitle") ?: doc.getString("managerName") ?: ""
-            val managerPhone = doc.getString("managerPhone")
+            val name = doc.safeString("name") ?: return null
+            val title = doc.safeString("managerTitle") ?: doc.safeString("managerName") ?: ""
+            val managerPhone = doc.safeString("managerPhone")
             // approvalStatus 필드가 없는 예전 문서는 팀장이 있으면 승인된 것으로 간주(호환)
-            val approval = doc.getString("approvalStatus")
+            val approval = doc.safeString("approvalStatus")
                 ?: if (!managerPhone.isNullOrBlank()) "APPROVED" else "NONE"
             return Branch(
                 id = doc.id,
                 name = name,
                 managerTitle = title,
-                managerName = doc.getString("managerName") ?: title,
+                managerName = doc.safeString("managerName") ?: title,
                 managerPhone = managerPhone,
-                managerActive = doc.getBoolean("managerActive") ?: false,
-                managerPinHash = doc.getString("managerPinHash"),
-                active = doc.getBoolean("active") ?: true,
+                managerActive = doc.safeBool("managerActive") ?: false,
+                managerPinHash = doc.safeString("managerPinHash"),
+                active = doc.safeBool("active") ?: true,
                 approvalStatus = approval,
-                requestedAt = doc.getLong("requestedAt"),
-                requestedPhone = doc.getString("requestedPhone"),
-                phoneMatched = doc.getBoolean("phoneMatched") ?: false,
-                approvedAt = doc.getLong("approvedAt"),
+                requestedAt = doc.safeLong("requestedAt"),
+                requestedPhone = doc.safeString("requestedPhone"),
+                phoneMatched = doc.safeBool("phoneMatched") ?: false,
+                approvedAt = doc.safeLong("approvedAt"),
             )
         }
     }
@@ -244,22 +296,22 @@ data class Vehicle(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): Vehicle? {
             if (!doc.exists()) return null
-            val callsign = doc.getString("callsign") ?: return null
-            val branchId = doc.getString("branchId") ?: return null
-            val phone = doc.getString("phone") ?: return null
+            val callsign = doc.safeString("callsign") ?: return null
+            val branchId = doc.safeString("branchId") ?: return null
+            val phone = doc.safeString("phone") ?: return null
             return Vehicle(
                 id = doc.id,
                 branchId = branchId,
                 callsign = callsign,
-                area = doc.getString("area") ?: "",
-                driverName = doc.getString("driverName"),
+                area = doc.safeString("area") ?: "",
+                driverName = doc.safeString("driverName"),
                 phone = phone,
-                pinHash = doc.getString("pinHash"),
-                active = doc.getBoolean("active") ?: true,
-                registered = doc.getBoolean("registered") ?: false,
-                registeredAt = doc.getLong("registeredAt"),
-                fcmToken = doc.getString("fcmToken"),
-                workerName = doc.getString("workerName") ?: "",
+                pinHash = doc.safeString("pinHash"),
+                active = doc.safeBool("active") ?: true,
+                registered = doc.safeBool("registered") ?: false,
+                registeredAt = doc.safeLong("registeredAt"),
+                fcmToken = doc.safeString("fcmToken"),
+                workerName = doc.safeString("workerName") ?: "",
             )
         }
     }
@@ -300,16 +352,16 @@ data class DailySchedule(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): DailySchedule? {
             if (!doc.exists()) return null
-            val branchId = doc.getString("branchId") ?: return null
-            val date = doc.getString("date") ?: return null
-            val time = doc.getString("time") ?: return null
+            val branchId = doc.safeString("branchId") ?: return null
+            val date = doc.safeString("date") ?: return null
+            val time = doc.safeString("time") ?: return null
 
             // 새 형식(safetyMessages 리스트) 우선, 예전 형식(safetyMessage 문자열) 호환
             val rawList = doc.get("safetyMessages") as? List<*>
             val parsed = rawList?.mapNotNull { it as? String }?.map { it.trim() }?.filter { it.isNotEmpty() }
             val messages = when {
                 !parsed.isNullOrEmpty() -> parsed.take(MAX_SAFETY_MESSAGES)
-                !doc.getString("safetyMessage").isNullOrBlank() -> listOf(doc.getString("safetyMessage")!!)
+                !doc.safeString("safetyMessage").isNullOrBlank() -> listOf(doc.safeString("safetyMessage")!!)
                 else -> DEFAULT_SAFETY_MESSAGES
             }
             return DailySchedule(
@@ -317,13 +369,13 @@ data class DailySchedule(
                 branchId = branchId,
                 date = date,
                 time = time,
-                mode = doc.getString("mode") ?: "manual",
+                mode = doc.safeString("mode") ?: "manual",
                 safetyMessages = messages,
-                status = doc.getString("status") ?: "scheduled",
-                sentAt = doc.getLong("sentAt"),
-                repeatIntervalMinutes = (doc.getLong("repeatIntervalMinutes") ?: 5L).toInt().coerceAtLeast(1),
-                maxRepeatCount = (doc.getLong("maxRepeatCount") ?: 6L).toInt().coerceAtLeast(0),
-                repeatCount = (doc.getLong("repeatCount") ?: 0L).toInt().coerceAtLeast(0),
+                status = doc.safeString("status") ?: "scheduled",
+                sentAt = doc.safeLong("sentAt"),
+                repeatIntervalMinutes = (doc.safeLong("repeatIntervalMinutes") ?: 5L).toInt().coerceAtLeast(1),
+                maxRepeatCount = (doc.safeLong("maxRepeatCount") ?: 6L).toInt().coerceAtLeast(0),
+                repeatCount = (doc.safeLong("repeatCount") ?: 0L).toInt().coerceAtLeast(0),
             )
         }
     }
@@ -338,12 +390,12 @@ data class ChecklistItem(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): ChecklistItem? {
             if (!doc.exists()) return null
-            val text = doc.getString("text") ?: return null
+            val text = doc.safeString("text") ?: return null
             return ChecklistItem(
                 id = doc.id,
                 text = text,
-                order = (doc.getLong("order") ?: 0L).toInt(),
-                active = doc.getBoolean("active") ?: true,
+                order = (doc.safeLong("order") ?: 0L).toInt(),
+                active = doc.safeBool("active") ?: true,
             )
         }
     }
@@ -381,33 +433,33 @@ data class CheckSubmission(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): CheckSubmission? {
             if (!doc.exists()) return null
-            val branchId = doc.getString("branchId") ?: return null
-            val vehicleId = doc.getString("vehicleId") ?: return null
-            val date = doc.getString("date") ?: return null
+            val branchId = doc.safeString("branchId") ?: return null
+            val vehicleId = doc.safeString("vehicleId") ?: return null
+            val date = doc.safeString("date") ?: return null
             val rawMsgs = doc.get("safetyMessages") as? List<*>
             val msgs = rawMsgs?.mapNotNull { it as? String }?.filter { it.isNotBlank() }
-                ?: listOfNotNull(doc.getString("safetyMessage")?.takeIf { it.isNotBlank() })
+                ?: listOfNotNull(doc.safeString("safetyMessage")?.takeIf { it.isNotBlank() })
             val rawIdx = doc.get("checkedMessageIndices") as? List<*>
             val indices = rawIdx?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
             return CheckSubmission(
                 id = doc.id,
                 branchId = branchId,
                 vehicleId = vehicleId,
-                callsign = doc.getString("callsign") ?: "",
-                driverName = doc.getString("driverName"),
+                callsign = doc.safeString("callsign") ?: "",
+                driverName = doc.safeString("driverName"),
                 date = date,
                 checkedItemIds = doc.stringList("checkedItemIds"),
                 checkedItems = doc.stringList("checkedItems"),
-                memo = doc.getString("memo") ?: "",
+                memo = doc.safeString("memo") ?: "",
                 safetyMessages = msgs,
                 checkedMessageIndices = indices,
-                safetyMessageChecked = doc.getBoolean("safetyMessageChecked") ?: false,
-                confirmText = doc.getString("confirmText") ?: "",
-                scheduledTime = doc.getString("scheduledTime"),
-                submittedAt = doc.getLong("submittedAt") ?: 0L,
-                weather = doc.getString("weather") ?: "",
-                photoBase64 = doc.getString("photoBase64"),
-                workerName = doc.getString("workerName") ?: "",
+                safetyMessageChecked = doc.safeBool("safetyMessageChecked") ?: false,
+                confirmText = doc.safeString("confirmText") ?: "",
+                scheduledTime = doc.safeString("scheduledTime"),
+                submittedAt = doc.safeLong("submittedAt") ?: 0L,
+                weather = doc.safeString("weather") ?: "",
+                photoBase64 = doc.safeString("photoBase64"),
+                workerName = doc.safeString("workerName") ?: "",
             )
         }
     }
@@ -434,17 +486,17 @@ data class PushLog(
             val count = rawMsgs?.count { it is String && (it as String).isNotBlank() } ?: 1
             return PushLog(
                 id = doc.id,
-                date = doc.getString("date") ?: "",
-                time = doc.getString("time") ?: "",
-                branchId = doc.getString("branchId") ?: "",
-                safetyMessage = doc.getString("safetyMessage") ?: "",
+                date = doc.safeString("date") ?: "",
+                time = doc.safeString("time") ?: "",
+                branchId = doc.safeString("branchId") ?: "",
+                safetyMessage = doc.safeString("safetyMessage") ?: "",
                 messageCount = maxOf(count, 1),
-                sentAtMs = doc.getLong("sentAtMs") ?: 0L,
-                sentCount = (doc.getLong("sentCount") ?: 0L).toInt(),
-                failedCount = (doc.getLong("failedCount") ?: 0L).toInt(),
-                targetCount = (doc.getLong("targetCount") ?: 0L).toInt(),
-                status = doc.getString("status") ?: "",
-                note = doc.getString("note") ?: "",
+                sentAtMs = doc.safeLong("sentAtMs") ?: 0L,
+                sentCount = (doc.safeLong("sentCount") ?: 0L).toInt(),
+                failedCount = (doc.safeLong("failedCount") ?: 0L).toInt(),
+                targetCount = (doc.safeLong("targetCount") ?: 0L).toInt(),
+                status = doc.safeString("status") ?: "",
+                note = doc.safeString("note") ?: "",
             )
         }
     }
@@ -464,7 +516,7 @@ data class SafetyTemplate(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): SafetyTemplate? {
             if (!doc.exists()) return null
-            val title = doc.getString("title") ?: return null
+            val title = doc.safeString("title") ?: return null
             val raw = doc.get("messages") as? List<*>
             val msgs = raw?.mapNotNull { it as? String }?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
             if (msgs.isEmpty()) return null
@@ -473,7 +525,7 @@ data class SafetyTemplate(
                 title = title,
                 messages = msgs.take(MAX_SAFETY_MESSAGES),
                 builtIn = false,
-                order = (doc.getLong("order") ?: 0L).toInt(),
+                order = (doc.safeLong("order") ?: 0L).toInt(),
             )
         }
     }
@@ -558,21 +610,26 @@ data class AppReleaseInfo(
     val updatedAt: Long? = null,
 ) {
     companion object {
-        fun fromDoc(doc: DocumentSnapshot): AppReleaseInfo? {
+        /**
+         * v1.0.5: 서버(app_release) 문서 필드 타입이 예상과 달라도 절대 예외를 던지지 않습니다.
+         * (v1.0.4 배포 사고: updatedAt 이 Timestamp 로 기록되자 getLong() 이 RuntimeException 을 던져
+         *  앱 시작 직후 실시간 리스너 콜백에서 앱이 종료됨 → safeLong 이 Timestamp 도 밀리초로 읽어 해결)
+         */
+        fun fromDoc(doc: DocumentSnapshot): AppReleaseInfo? = runCatching {
             if (!doc.exists()) return null
-            val code = (doc.getLong("latestVersionCode") ?: 0L).toInt()
+            val code = (doc.safeLong("latestVersionCode") ?: 0L).toInt()
             if (code <= 0) return null
-            return AppReleaseInfo(
+            AppReleaseInfo(
                 latestVersionCode = code,
-                latestVersionName = doc.getString("latestVersionName") ?: "",
-                minRequiredVersionCode = (doc.getLong("minRequiredVersionCode") ?: 1L).toInt(),
-                apkDownloadUrl = doc.getString("apkDownloadUrl") ?: "",
-                sha256 = doc.getString("sha256") ?: "",
-                forceUpdate = doc.getBoolean("forceUpdate") ?: false,
-                releaseNotes = doc.getString("releaseNotes") ?: "",
-                updatedAt = doc.getLong("updatedAt"),
+                latestVersionName = doc.safeString("latestVersionName") ?: "",
+                minRequiredVersionCode = (doc.safeLong("minRequiredVersionCode") ?: 1L).toInt(),
+                apkDownloadUrl = doc.safeString("apkDownloadUrl") ?: "",
+                sha256 = doc.safeString("sha256") ?: "",
+                forceUpdate = doc.safeBool("forceUpdate") ?: false,
+                releaseNotes = doc.safeString("releaseNotes") ?: "",
+                updatedAt = doc.safeLong("updatedAt"),
             )
-        }
+        }.getOrNull()
     }
 }
 
@@ -616,15 +673,15 @@ data class SecurityBlock(
             if (!doc.exists()) return null
             return SecurityBlock(
                 uid = doc.id,
-                blockedAt = doc.getLong("blockedAt") ?: 0L,
-                reason = doc.getString("reason") ?: "",
-                lockedUntil = doc.getTimestamp("lockedUntil")?.toDate()?.time,
-                permanent = doc.getBoolean("permanent") ?: false,
-                active = doc.getBoolean("active") ?: false,
-                targetRole = doc.getString("targetRole") ?: "unknown",
-                branchId = doc.getString("branchId") ?: "",
-                unlockedAt = doc.getLong("unlockedAt"),
-                unlockedByRole = doc.getString("unlockedByRole"),
+                blockedAt = doc.safeLong("blockedAt") ?: 0L,
+                reason = doc.safeString("reason") ?: "",
+                lockedUntil = doc.safeTimestampMillis("lockedUntil"),
+                permanent = doc.safeBool("permanent") ?: false,
+                active = doc.safeBool("active") ?: false,
+                targetRole = doc.safeString("targetRole") ?: "unknown",
+                branchId = doc.safeString("branchId") ?: "",
+                unlockedAt = doc.safeLong("unlockedAt"),
+                unlockedByRole = doc.safeString("unlockedByRole"),
             )
         }
     }
@@ -656,12 +713,12 @@ data class SecurityAuditLog(
             if (!doc.exists()) return null
             return SecurityAuditLog(
                 id = doc.id,
-                createdAt = doc.getLong("createdAt") ?: 0L,
-                uid = doc.getString("uid") ?: "",
-                eventType = doc.getString("eventType") ?: "",
-                targetRole = doc.getString("targetRole") ?: "",
-                detail = doc.getString("detail") ?: "",
-                masterRead = doc.getBoolean("masterRead") ?: false,
+                createdAt = doc.safeLong("createdAt") ?: 0L,
+                uid = doc.safeString("uid") ?: "",
+                eventType = doc.safeString("eventType") ?: "",
+                targetRole = doc.safeString("targetRole") ?: "",
+                detail = doc.safeString("detail") ?: "",
+                masterRead = doc.safeBool("masterRead") ?: false,
             )
         }
     }
@@ -674,14 +731,14 @@ data class SecurityPolicy(
     val updatedAt: Long? = null,
 ) {
     companion object {
-        fun fromDoc(doc: DocumentSnapshot): SecurityPolicy? {
+        fun fromDoc(doc: DocumentSnapshot): SecurityPolicy? = runCatching {
             if (!doc.exists()) return null
-            return SecurityPolicy(
-                maintenanceMode = doc.getBoolean("maintenanceMode") ?: false,
-                lastReadAt = doc.getLong("lastReadAt") ?: 0L,
-                updatedAt = doc.getLong("updatedAt"),
+            SecurityPolicy(
+                maintenanceMode = doc.safeBool("maintenanceMode") ?: false,
+                lastReadAt = doc.safeLong("lastReadAt") ?: 0L,
+                updatedAt = doc.safeLong("updatedAt"),
             )
-        }
+        }.getOrNull()
     }
 }
 
@@ -717,19 +774,19 @@ data class PushReceipt(
     companion object {
         fun fromDoc(doc: DocumentSnapshot): PushReceipt? {
             if (!doc.exists()) return null
-            val date = doc.getString("date") ?: return null
-            val branchId = doc.getString("branchId") ?: return null
-            val vehicleId = doc.getString("vehicleId") ?: return null
+            val date = doc.safeString("date") ?: return null
+            val branchId = doc.safeString("branchId") ?: return null
+            val vehicleId = doc.safeString("vehicleId") ?: return null
             return PushReceipt(
                 id = doc.id,
                 date = date,
                 branchId = branchId,
                 vehicleId = vehicleId,
-                callsign = doc.getString("callsign") ?: "",
-                scheduledTime = doc.getString("scheduledTime") ?: "",
-                receivedAtMs = doc.getLong("receivedAtMs") ?: 0L,
-                openedAtMs = doc.getLong("openedAtMs"),
-                source = doc.getString("source") ?: "",
+                callsign = doc.safeString("callsign") ?: "",
+                scheduledTime = doc.safeString("scheduledTime") ?: "",
+                receivedAtMs = doc.safeLong("receivedAtMs") ?: 0L,
+                openedAtMs = doc.safeLong("openedAtMs"),
+                source = doc.safeString("source") ?: "",
             )
         }
     }

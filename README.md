@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.4 (versionCode 5)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.5 (versionCode 6)**
 
 > 🔐 보안 구조·자동 차단·마스터 잠금 모드·감사 로그·인앱 업데이트는 **[SECURITY.md](SECURITY.md)** 를 참고하세요.
 
@@ -297,6 +297,13 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.0.5 (versionCode 6)** — 2026-12-31
+  - 🚨 **앱 실행 직후 종료(켜자마자 꺼짐) 오류 수정**
+    - 원인: v1.0.4 배포 때 Firestore `system_config/app_release` 문서의 `updatedAt` 필드가 숫자(epoch millis)가 아니라 **Timestamp** 로 저장되어, 앱 시작 시 실시간 리스너(`observeLatestRelease`)가 `AppReleaseInfo.fromDoc` 안에서 `doc.getLong("updatedAt")` 을 호출하다 `RuntimeException: Field 'updatedAt' is not a java.lang.Number` 를 던져 앱 프로세스가 종료됐습니다. 실행 직후(로그인 화면/대시보드 진입 전) `app_release` 첫 스냅샷이 도착하는 순간 터지므로 기존 설치본(v1.0.3·v1.0.4) 모두 같은 증상이 났습니다.
+    - 코드 수정: `Models.kt` 에 타입 관대 읽기 헬퍼(`DocumentSnapshot.safeLong/safeString/safeBool/safeTimestampMillis`)를 추가해 `updatedAt` 이 Long·Number·Timestamp·Date 어느 형태여도 밀리초 Long 으로 읽습니다. `AppReleaseInfo.fromDoc`·`SecurityPolicy.fromDoc` 등 모든 `fromDoc` 파싱을 이 헬퍼 + `runCatching` 으로 보강했습니다.
+    - 리스너 보강: `observeLatestRelease`·`observeSecurityPolicy`·`observeBranches`·`observeBranch`·`observeHqAdmins`·`observeSecurityAuditLogs` 스냅샷 콜백(메인 스레드)의 파싱을 전부 `runCatching` 으로 감싸 서버 문서 필드 타입이 달라도 앱이 절대 종료되지 않습니다.
+    - `restoreSession()`(자동 로그인 복원) 전체를 `runCatching` 으로 감쌌고, `saveAppRelease()` 에 `updatedAt` 을 반드시 숫자(밀리초)로 저장하라는 주석을 남겼습니다.
+    - 서버 데이터(`system_config/app_release.updatedAt`)도 **숫자(밀리초)**로 정정해, 새 버전(v1.0.5)을 설치하기 전에 기존 앱(v1.0.3·v1.0.4)을 열어도 더 이상 종료되지 않고 v1.0.5 강제 업데이트 안내가 뜹니다.
 - **v1.0.4 (versionCode 5)** — 2026-12-31
   - ✨ **체크리스트 탭 → 일괄 발송(예약)**: 발송 날짜(오늘/내일/모레, 전날·다음날)와 시각(TimePicker + 빠른 선택 `04:00`~`06:00`), 사용 중인 체크리스트 항목을 체크박스로 일괄 선택(전체 선택/해제, 기본 전체), 추가 공지(선택)를 정해 **선택한 소팀(기본 활성 소팀 전체)에 한 번에 예약 발송**
   - 대상은 개별 차량 선택 없이 **선택 소팀이 관리하는 활성 호출부(차량) 전체에 동일하게 발송**(화면·확인 다이얼로그에 소팀별 호출부 수 N대·총 M대 표시). 저장 형식은 기존 `daily_schedules`(`status=scheduled`, `safetyMessages` 최대 5개)와 100% 호환 — 5개 초과 선택 시 앞 4개 + 나머지 1개 통합 문구로 저장
