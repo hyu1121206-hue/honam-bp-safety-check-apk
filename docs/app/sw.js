@@ -20,7 +20,7 @@
            알림 클릭 시 /app/?mode=vehicle&go=check 로 차량 '안전체크' 탭 직행(열려 있는 창은 포커스 + postMessage).
    v124-1: v1.2.4 — 알림 제목·본문 고정 멘트("호남안전ON" / "오늘도 안전! 안전 메시지 확인하세요." · 재알림 "[재알림 N차] …") ·
            계절×주야 안전 문구 1칸 1항목 개편 · 발송 완료 알림 삭제 · 차량 안전체크 최근 24시간 + 날짜별 넘김. */
-const CACHE = 'honam-safety-on-pwa-v124-1';
+const CACHE = 'honam-safety-on-pwa-v124-2';
 const SHELL = [
   './',
   './index.html',
