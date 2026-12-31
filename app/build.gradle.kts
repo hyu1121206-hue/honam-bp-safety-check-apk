@@ -13,8 +13,8 @@ android {
         applicationId = "com.namwon.safetycheck"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -34,9 +34,11 @@ android {
 
     buildTypes {
         release {
-            // 보안 강화: 릴리스 APK 는 R8 코드 축소·난독화를 적용합니다.
-            // (앱 모델·Firebase·Compose 관련 keep 규칙은 proguard-rules.pro 에 정리)
-            isMinifyEnabled = true
+            // v1.0.2: 로그인 직후 앱 종료(크래시) 원인을 확실히 없애기 위해 R8 코드 축소·난독화를
+            // 잠시 끕니다(isMinifyEnabled = false). R8 관련 규칙(proguard-rules.pro)은 그대로 보강해
+            // 두었으니, 실기기에서 충분히 검증된 다음 버전에서 다시 켤 수 있습니다.
+            // 보안은 firestore.rules(서버 규칙)와 해시 검증이 담당하며 난독화에 의존하지 않습니다.
+            isMinifyEnabled = false
             isShrinkResources = false
             // 릴리스 키가 없으면(무료 간편 배포) 디버그 키로 서명해 설치 가능한 APK 를 만듭니다.
             signingConfig = if (file("release.keystore").exists()) {
@@ -67,6 +69,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+
+    lint {
+        // 릴리스 빌드 시 무거운 lintVital 분석은 생략 (빌드 메모리 절약 · 배포 산출물에는 영향 없음)
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 }
 

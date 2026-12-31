@@ -9,9 +9,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +27,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.google.firebase.FirebaseApp
 import com.namwon.safetycheck.data.AppReleaseInfo
@@ -88,8 +99,15 @@ class MainActivity : ComponentActivity() {
                 val checkAlert = checkAlertState.value
                 val inviteTab = inviteTabState.value
 
+                // 전역 크래시 캐처(SafetyApp)가 저장해 둔 "이전 오류 보고서" — 있으면 첫 화면에 다이얼로그로 보여 줍니다.
+                var lastCrash by remember { mutableStateOf(CrashLog.peek(applicationContext)) }
+
                 LaunchedEffect(Unit) {
-                    session = repo.restoreSession()
+                    // 자동 로그인 체크박스가 켜져 있고, 서버 bindings/{uid} 가 유효할 때만 세션을 복원해
+                    // 로그인 화면을 건너뜁니다. 체크가 꺼져 있으면 항상 로그인 화면부터 시작합니다.
+                    session = if (runCatching { repo.isAutoLoginEnabled() }.getOrDefault(true)) {
+                        repo.restoreSession()
+                    } else null
                     loading = false
                 }
 
@@ -205,6 +223,41 @@ class MainActivity : ComponentActivity() {
                             currentVersionCode = BuildConfig.VERSION_CODE,
                             currentVersionName = BuildConfig.VERSION_NAME,
                             onDismiss = { dismissedReleaseCode = release.latestVersionCode },
+                        )
+                    }
+
+                    // ---- 이전 오류 보고서 보기 ----
+                    // SafetyApp 의 전역 UncaughtExceptionHandler 가 저장한 마지막 크래시 요약입니다.
+                    // (비밀번호·전화번호 같은 개인정보는 저장하지 않습니다)
+                    val crash = lastCrash
+                    if (crash != null) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                CrashLog.clear(applicationContext)
+                                lastCrash = null
+                            },
+                            title = { Text("이전 오류 보고서 보기", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Column(Modifier.verticalScroll(rememberScrollState())) {
+                                    Text(
+                                        "앱이 예기치 않게 종료될 때 남긴 마지막 기록입니다.\n확인을 누르면 삭제됩니다.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        crash.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    CrashLog.clear(applicationContext)
+                                    lastCrash = null
+                                }) { Text("확인") }
+                            },
                         )
                     }
                 }

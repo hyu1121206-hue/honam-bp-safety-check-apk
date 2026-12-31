@@ -2,12 +2,14 @@ package com.namwon.safetycheck.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -202,7 +204,22 @@ fun MasterDashboardScreen(
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
                 }
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            // ⚠ 레이아웃 주의(로그인 직후 앱 꺼짐의 원인):
+            //   아래 탭 화면들(HqOverviewTab·HqBranchesTab·HqAdminsTab·PushLogsTab·AppReleaseTab·
+            //   SecurityAdminTab·MasterPreviewTab·ChecklistTemplateEditor)은 각자 세로 스크롤
+            //   (Modifier.verticalScroll)을 가지고 있습니다. 세로 스크롤 안에 세로 스크롤을 또 넣으면
+            //   높이 제약이 무한대(Infinity)가 되어 Compose 가 예외를 던지고 앱이 즉시 종료됩니다.
+            //   그래서 상단 알림 영역만 자체 스크롤(최대 300dp)로 따로 두고, 탭 내용은 남은 높이
+            //   (weight 1f)를 그대로 받는 Box 안에서 자기 스크롤을 쓰도록 분리합니다.
+            val hasHeader = unreadSecurityCount > 0 || securityBlockedCount > 0 || maintenanceOn ||
+                pending.isNotEmpty() || actionMessage != null || actionInfo != null
+            if (hasHeader) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                 // ---- 보안 알림 배지 (미확인 보안 기록 / 차단 중 UID / 잠금 모드) ----
                 if (unreadSecurityCount > 0 || securityBlockedCount > 0 || maintenanceOn) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -307,6 +324,10 @@ fun MasterDashboardScreen(
                     }
                 }
 
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (tab) {
                     0 -> HqOverviewTab(repo)
                     1 -> HqBranchesTab(repo)

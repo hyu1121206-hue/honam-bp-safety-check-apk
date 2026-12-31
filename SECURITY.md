@@ -12,13 +12,15 @@
 |---|---|
 | **통신** | `android:usesCleartextTraffic="false"` + `res/xml/network_security_config.xml` → **HTTPS(TLS)만 허용**, 시스템 CA만 신뢰 |
 | **저장(로컬)** | `android:allowBackup="false"` · `fullBackupContent="false"` · `data_extraction_rules.xml` → 클라우드 백업/기기 이전 차단 |
-| **릴리스 빌드** | `isMinifyEnabled = true` (R8 코드 축소·난독화) + `proguard-rules.pro` 유지 규칙 |
+| **릴리스 빌드** | v1.0.2는 안정성을 위해 `isMinifyEnabled = false`(R8 축소·난독화 끔). 난독화는 보안의 근거로 쓰지 않으며 실제 차단은 서버 규칙(`firestore.rules`)·해시 검증이 담당. `proguard-rules.pro` 유지 규칙은 보강해 두어 추후 다시 켤 수 있음 |
 | **인증** | Firebase **익명(Anonymous) 인증** + Firestore 규칙의 서버측 검증. 마스터 비밀번호는 `SHA-256("pw:"+SALT+":"+비밀번호)`, 전화번호는 `SHA-256("phone:"+SALT+":"+번호)` 해시만 비교 |
 | **인가** | 4단계 역할(MASTER > HQ(최대 3명) > BRANCH_MANAGER > VEHICLE). 모든 업무 데이터 접근은 `bindings/{uid}` + 실제 디렉터리 문서를 규칙이 함께 확인 |
 | **자동 차단** | 로그인 **연속 5회 실패** → 15분 자동 잠금(로컬 SharedPreferences + Firestore `security_blocks/{uid}`), 반복되면 영구 잠금 플래그 |
 | **감사 로그** | `security_audit_logs` — 로그인 실패·자동 잠금·점검 모드 차단·관리자 잠금 해제 이력 **영구 보관**, 마스터만 조회/삭제 |
 | **점검 모드** | `system_config/security_policy.maintenanceMode` — 켜면 마스터를 제외한 모든 로그인·업무 데이터 접근을 **서버 규칙에서** 차단 |
 | **인앱 업데이트** | `system_config/app_release` — 인증 사용자 읽기, 마스터만 쓰기. APK 링크는 `https://`만 허용, SHA-256 무결성 값 표시 |
+| **자동 로그인** | 로그인 화면 체크박스(기본 켜짐). 기기에는 `autoLoginEnabled` Boolean 하나만 저장하고 **비밀번호·전화번호는 저장하지 않음**. 앱 시작 시 서버 `bindings/{uid}`(규칙이 해시 검증)와 `security_blocks/{uid}`(차단)·`system_config/master_admin`(마스터 해시 일치)을 확인해 유효할 때만 로그인 화면을 건너뜀. 로그아웃하면 자동 로그인 해제 + 바인딩 삭제 |
+| **오류 보고** | `SafetyApp` 전역 UncaughtExceptionHandler가 마지막 크래시 요약(시각·스레드·예외·스택 25줄, 5자리 이상 숫자는 가림)을 기기에 저장 → 다음 실행 시 "이전 오류 보고서 보기" 다이얼로그로 확인 후 삭제 |
 
 ---
 

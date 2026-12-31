@@ -1,19 +1,23 @@
 package com.namwon.safetycheck.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -101,6 +105,9 @@ fun LoginScreen(
     var banner by remember { mutableStateOf<String?>(null) }
     var pinRequired by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    // 자동 로그인 체크박스 — 마지막으로 저장해 둔 선택값(기본: 켜짐)을 그대로 보여 줍니다.
+    // 비밀번호는 저장하지 않고 이 값만 기기에 남깁니다.
+    var autoLogin by remember { mutableStateOf(runCatching { repo.isAutoLoginEnabled() }.getOrDefault(true)) }
     var hqInitialized by remember { mutableStateOf<Boolean?>(null) }
     var showBootstrap by remember { mutableStateOf(false) }
     var maintenanceOn by remember { mutableStateOf(false) }
@@ -160,7 +167,11 @@ fun LoginScreen(
         pinRequired = false
         scope.launch {
             when (val r = repo.loginAdmin(name, phone, pin, adminTeam)) {
-                is LoginOutcome.Success -> { failStreak = 0; onLoggedIn(r.session) }
+                is LoginOutcome.Success -> {
+                    failStreak = 0
+                    runCatching { repo.setAutoLoginEnabled(autoLogin) }
+                    onLoggedIn(r.session)
+                }
                 is LoginOutcome.Failure -> {
                     message = r.message
                     pinRequired = r.pinRequired
@@ -178,7 +189,11 @@ fun LoginScreen(
         pinRequired = false
         scope.launch {
             when (val r = repo.joinVehicle(callSign, vehiclePhone, vehiclePin, vehicleTeam)) {
-                is LoginOutcome.Success -> { failStreak = 0; onLoggedIn(r.session) }
+                is LoginOutcome.Success -> {
+                    failStreak = 0
+                    runCatching { repo.setAutoLoginEnabled(autoLogin) }
+                    onLoggedIn(r.session)
+                }
                 is LoginOutcome.Failure -> {
                     message = r.message
                     pinRequired = r.pinRequired
@@ -196,7 +211,11 @@ fun LoginScreen(
         pinRequired = false
         scope.launch {
             when (val r = repo.loginMaster(masterName, masterPhone, masterPassword)) {
-                is LoginOutcome.Success -> { failStreak = 0; onLoggedIn(r.session) }
+                is LoginOutcome.Success -> {
+                    failStreak = 0
+                    runCatching { repo.setAutoLoginEnabled(autoLogin) }
+                    onLoggedIn(r.session)
+                }
                 is LoginOutcome.Failure -> {
                     // 계정 존재 여부를 드러내지 않는 일반 메시지 유지
                     message = r.message
@@ -313,6 +332,8 @@ fun LoginScreen(
                                 supportingText = if (pinRequired) "PIN이 필요합니다." else null,
                             )
                             Spacer(Modifier.height(10.dp))
+                            AutoLoginRow(checked = autoLogin, onCheckedChange = { autoLogin = it })
+                            Spacer(Modifier.height(6.dp))
                             Button(
                                 onClick = { submitAdmin() },
                                 enabled = !busy && cooldownLeft == 0,
@@ -384,6 +405,8 @@ fun LoginScreen(
                                 supportingText = if (pinRequired) "PIN이 필요합니다." else null,
                             )
                             Spacer(Modifier.height(10.dp))
+                            AutoLoginRow(checked = autoLogin, onCheckedChange = { autoLogin = it })
+                            Spacer(Modifier.height(6.dp))
                             Button(
                                 onClick = { submitVehicle() },
                                 enabled = !busy && cooldownLeft == 0,
@@ -425,6 +448,8 @@ fun LoginScreen(
                                 isPassword = true,
                             )
                             Spacer(Modifier.height(10.dp))
+                            AutoLoginRow(checked = autoLogin, onCheckedChange = { autoLogin = it })
+                            Spacer(Modifier.height(6.dp))
                             Button(
                                 onClick = { submitMaster() },
                                 enabled = !busy && cooldownLeft == 0,
@@ -460,10 +485,33 @@ fun LoginScreen(
             initialPhone = phone,
             onDismiss = { showBootstrap = false },
             onDone = { session ->
+                runCatching { repo.setAutoLoginEnabled(autoLogin) }
                 showBootstrap = false
                 onLoggedIn(session)
             },
         )
+    }
+}
+
+@Composable
+private fun AutoLoginRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Spacer(Modifier.width(4.dp))
+        Column(Modifier.weight(1f)) {
+            Text("자동 로그인", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "체크하면 다음에 앱을 열 때 로그인 화면 없이 바로 들어갑니다. (비밀번호는 저장하지 않음 · 로그아웃하면 해제)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

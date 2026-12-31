@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.Timestamp
@@ -38,6 +39,10 @@ private const val MAX_LOGIN_FAILS_BEFORE_BLOCK = 5
 private const val AUTO_LOCK_MINUTES = 15L
 private const val SECURITY_PREFS = "safety_security_prefs"
 
+// 자동 로그인 설정(비밀번호 아님 — 체크박스 값 하나만 기기에 저장)
+private const val LOGIN_PREFS = "safety_login_prefs"
+private const val KEY_AUTO_LOGIN = "auto_login_enabled"
+
 class SafetyRepository(private val appContext: Context? = null) {
 
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
@@ -69,6 +74,14 @@ class SafetyRepository(private val appContext: Context? = null) {
         val role = Role.fromWire(doc.getString("role")) ?: return null
         val name = doc.getString("name") ?: return null
         val phone = doc.getString("phone") ?: return null
+        // 보안 차단(연속 실패 자동 잠금 등) 중인 UID 는 세션 복원을 거부하고 로그인 화면으로 보냄
+        val block = runCatching {
+            SecurityBlock.fromDoc(col("security_blocks").document(uid).get().await())
+        }.getOrNull()
+        if (block?.isCurrentlyBlocking == true) {
+            runCatching { bindingRef(uid).delete().await() }
+            return null
+        }
         val session = Session(uid, role, name, phone, doc.getString("branchId"), doc.getString("vehicleId"))
         val stillValid = runCatching { isSessionStillValid(session) }.getOrDefault(true)
         if (stillValid) return session
@@ -79,7 +92,20 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     private suspend fun isSessionStillValid(s: Session): Boolean = when (s.role) {
-        Role.MASTER -> bindingRef(s.uid).get().await().exists()
+        Role.MASTER -> {
+            // 마스터는 bindings 의 이름·전화해시·비밀번호해시가 system_config/master_admin 과
+            // 모두 일치해야만 활성입니다. 규칙이 master_admin 읽기를 그 일치 여부로만 허용하므로,
+            // 비밀번호 해시가 바뀐 뒤에는 PERMISSION_DENIED 가 나고 여기서 세션을 무효 처리합니다.
+            val result = runCatching { col("system_config").document("master_admin").get().await() }
+            val err = result.exceptionOrNull()
+            when {
+                result.isSuccess -> (result.getOrNull()?.exists() == true) && bindingRef(s.uid).get().await().exists()
+                err is FirebaseFirestoreException &&
+                    err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED -> false
+                // 오프라인 등 일시적 오류는 세션 유지(실제 데이터 접근은 규칙이 계속 검증)
+                else -> true
+            }
+        }
         Role.HQ -> col("hq_admins").document(s.phone).get().await().exists()
         Role.BRANCH_MANAGER -> {
             val bid = s.branchId ?: return false
@@ -456,9 +482,27 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     suspend fun logout() {
+        // 로그아웃 = 자동 로그인 해제. 다음 실행에서 로그인 화면부터 시작합니다.
+        setAutoLoginEnabled(false)
         val uid = auth.currentUser?.uid
         if (uid != null) runCatching { bindingRef(uid).delete().await() }
         runCatching { auth.signOut() }
+    }
+
+    // ----------------------- 자동 로그인 설정 -----------------------
+
+    private fun loginPrefs() = appContext?.getSharedPreferences(LOGIN_PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * 자동 로그인 체크박스 값(기본: 켜짐).
+     * - 비밀번호·전화번호는 절대 저장하지 않고 이 Boolean 값 하나만 SharedPreferences 에 남깁니다.
+     * - 실제 세션은 Firebase 익명 UID + 서버 bindings/{uid}(규칙이 해시를 검증)로만 복원됩니다.
+     */
+    fun isAutoLoginEnabled(): Boolean =
+        loginPrefs()?.getBoolean(KEY_AUTO_LOGIN, true) ?: true
+
+    fun setAutoLoginEnabled(enabled: Boolean) {
+        loginPrefs()?.edit()?.putBoolean(KEY_AUTO_LOGIN, enabled)?.apply()
     }
 
     /** 로그인 후 FCM 토큰을 현재 기기 토큰으로 갱신 */

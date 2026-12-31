@@ -1,31 +1,45 @@
-# 호남안전ON ProGuard/R8 규칙 (릴리스 빌드: isMinifyEnabled = true)
+# 호남안전ON ProGuard/R8 규칙
 #
-# - 앱 데이터 모델·Compose 화면·Firebase/Compose 가 런타임에 name·annotation·signature 를
-#   참조하므로 필요한 것만 보존하고, 나머지는 R8 이 축소·난독화합니다.
-# - 디버그 빌드는 minify 를 적용하지 않습니다.
+# - v1.0.2 릴리스 빌드는 isMinifyEnabled = false (R8 축소·난독화 끔) 로 빌드합니다.
+#   (v1.0.1 에서 R8 을 처음 켠 뒤 로그인 직후 크래시가 보고되어, 확실히 안 튕기는 쪽을 택했습니다.
+#    실제 크래시 원인은 MasterDashboardScreen 의 세로 스크롤 중첩이었지만, 검증되지 않은 다른 화면까지
+#    R8 예외 가능성을 남기지 않기 위해 이번 버전에서는 축소를 끕니다.)
+# - 아래 규칙은 나중에 isMinifyEnabled = true 로 다시 켤 때를 위한 보강된 keep 규칙입니다.
 
-# 앱 자체 클래스(모델·리포지토리·화면)는 이름과 멤버를 유지
+# ---- 앱 자체 클래스: 이름·멤버·리플렉션 정보 유지 ----
+-keep class com.namwon.safetycheck.SafetyApp { *; }
+-keep class com.namwon.safetycheck.MainActivity { *; }
 -keep class com.namwon.safetycheck.data.** { *; }
 -keep class com.namwon.safetycheck.service.** { *; }
 -keep class com.namwon.safetycheck.util.** { *; }
 -keep class com.namwon.safetycheck.ui.** { *; }
--keep class com.namwon.safetycheck.MainActivity { *; }
+-keep enum com.namwon.safetycheck.data.Role { *; }
 
-# Android 컴포넌트(매니페스트에 선언된 클래스)는 이름 유지
+# ---- Android 컴포넌트(매니페스트에 선언된 클래스) ----
+-keep public class * extends android.app.Application
 -keep public class * extends android.app.Activity
 -keep public class * extends android.app.Service
 -keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.content.ContentProvider
 
-# Firebase (Firestore/Auth/Messaging) 리플렉션 보호
--keep class com.google.firebase.** { *; }
--keep class com.google.android.gms.** { *; }
--dontwarn com.google.firebase.**
--dontwarn com.google.android.gms.**
-
-# 어노테이션·제네릭 시그니처·inner class 메타데이터 유지
--keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*,Exceptions
-
-# Kotlin 코루틴 내부 클래스
+# ---- Kotlin 메타데이터·코루틴 ----
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*,Exceptions,SourceFile,LineNumberTable
+-keep class kotlin.Metadata { *; }
+-keep class kotlin.enums.** { *; }
 -dontwarn kotlinx.coroutines.**
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
+-keepclassmembers class **$WhenMappings { *; }
+-keep class **$$ExternalSyntheticLambda* { *; }
+
+# ---- Firebase (Firestore/Auth/Messaging) ----
+-keep class com.google.firebase.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**
+-dontwarn com.google.android.recaptcha.**
+
+# ---- Compose ----
+-keep class androidx.compose.runtime.** { *; }
+-keep class androidx.compose.ui.** { *; }
+-dontwarn androidx.compose.**
