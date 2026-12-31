@@ -171,7 +171,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   /** 알림 회차 예정 시각(ms, KST) — 날짜 + 시각 */
   function roundScheduledAtMs(date, time) {
-    const t = isValidTime(time) ? time : "00:00";
+    const t = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(time || "")) ? time : "00:00";
     const ms = Date.parse(`${date}T${t}:00+09:00`);
     return Number.isNaN(ms) ? null : ms;
   }
