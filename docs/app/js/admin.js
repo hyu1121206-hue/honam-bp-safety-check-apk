@@ -450,7 +450,7 @@ async function renderPushLogsTab(host) {
         el("strong", { text: `${l.date || "-"} ${l.time || ""}` }),
         l.status === "sent" || l.status === "success" ? Pill.green(l.status) : Pill.gray(l.status || "-"),
       ]),
-      el("div", { class: "small muted mt6", text: `대상 ${l.targetCount}대 · 성공 ${l.sentCount} · 실패 ${l.failedCount} · 안전 문구 ${l.messageCount}개` }),
+      el("div", { class: "small muted mt6", text: `대상 ${l.targetCount}대 · 성공 ${l.sentCount} · 실패 ${l.failedCount}` + (l.webTargetCount > 0 ? ` · 웹푸시 대상 ${l.webTargetCount}/성공 ${l.webSentCount}` : "") + ` · 안전 문구 ${l.messageCount}개` }),
       l.safetyMessage ? el("div", { class: "small", text: l.safetyMessage + (l.messageCount > 1 ? ` 외 ${l.messageCount - 1}건` : "") }) : null,
       l.note ? el("div", { class: "small muted", text: l.note }) : null,
     ));

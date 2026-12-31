@@ -1,6 +1,9 @@
 package com.namwon.safetycheck.ui
 
+import android.content.Intent
 import android.net.Uri
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +49,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.namwon.safetycheck.data.CONFIRM_TEXT
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.ChecklistItem
@@ -53,6 +60,8 @@ import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.LocalAlarmScheduler
 import com.namwon.safetycheck.data.PHOTO_REQUIRED_WEATHERS
 import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SafetyNews
+import com.namwon.safetycheck.data.SafetyNewsItem
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
@@ -60,6 +69,7 @@ import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.data.WEATHER_OPTIONS
 import com.namwon.safetycheck.data.isConfirmTextValid
 import com.namwon.safetycheck.util.PhotoUtils
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 private data class VehicleLoad(
@@ -119,6 +129,11 @@ fun VehicleChecklistScreen(
     var editing by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
+
+    // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
+    var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
+    var showNewsDialog by remember { mutableStateOf(false) }
+    var playingNews by remember { mutableStateOf<SafetyNewsItem?>(null) }
 
     // 카메라 촬영 / 갤러리 선택
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -187,6 +202,13 @@ fun VehicleChecklistScreen(
             workerName = ""
             onConsumedDeepLink()
             reloadKey++
+        }
+    }
+
+    // 오늘의 안전 뉴스 실시간 구독: 서버(system_config/safety_news)가 바뀌면 즉시 새 영상으로 교체
+    LaunchedEffect(Unit) {
+        repo.observeSafetyNews().collect { news ->
+            if (news != null) safetyNews = news
         }
     }
 
@@ -279,6 +301,37 @@ fun VehicleChecklistScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+            }
+
+            // ---- 오늘의 안전 뉴스 (공식 방송사 유튜브 뉴스 2~3건 · 매일 자동 교체) ----
+            Spacer(Modifier.height(10.dp))
+            val newsItems = safetyNews?.items ?: emptyList()
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (newsItems.isNotEmpty()) "공식 방송사 뉴스 영상 ${newsItems.size}건 · ${safetyNews?.date ?: ""}"
+                            else "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    StatusPill(if (newsItems.isNotEmpty()) "${newsItems.size}건" else "준비 중", PillBlueBg, PillBlueFg)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "※ 출발 전·정차 중에만 시청해 주세요",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PillRedFg,
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { showNewsDialog = true },
+                    enabled = newsItems.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("▶ 오늘의 안전 뉴스 보기 (${newsItems.size}건)") }
             }
 
             if (sub != null && !editing) {
@@ -670,5 +723,187 @@ fun VehicleChecklistScreen(
 
     zoomPhoto?.let { b64 ->
         PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
+    }
+
+    if (showNewsDialog) {
+        val news = safetyNews
+        if (news != null && news.items.isNotEmpty()) {
+            SafetyNewsDialog(
+                news = news,
+                onPlay = { item -> playingNews = item },
+                onDismiss = { showNewsDialog = false },
+            )
+        }
+    }
+
+    playingNews?.let { item ->
+        YoutubePlayerDialog(item = item, onDismiss = { playingNews = null })
+    }
+}
+
+/** 오늘의 안전 뉴스 목록 다이얼로그 — 출처·제목·한 줄 요약 카드 + 공식 유튜브 재생 버튼 */
+@Composable
+private fun SafetyNewsDialog(
+    news: SafetyNews,
+    onPlay: (SafetyNewsItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "${news.date} · 공식 방송사 뉴스 영상 ${news.items.size}건",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = PillRedBg,
+                    contentColor = PillRedFg,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "※ 출발 전·정차 중에만 시청해 주세요",
+                        modifier = Modifier.padding(10.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                news.items.forEachIndexed { idx, item ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StatusPill(item.source.ifBlank { "뉴스" }, PillBlueBg, PillBlueFg)
+                                if (item.region.isNotBlank()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    StatusPill(item.region, PillGrayBg, PillGrayFg)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "${idx + 1}/${news.items.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            if (item.summary.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(item.summary, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { onPlay(item) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("▶ 공식 영상 재생")
+                            }
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(item.youtubeUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("유튜브 앱·브라우저에서 열기") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+            }
+        }
+    }
+}
+
+/** 공식 유튜브 영상 임베드 재생 다이얼로그 (WebView) + 유튜브 앱/브라우저 열기 폴백 */
+@Composable
+private fun YoutubePlayerDialog(
+    item: SafetyNewsItem,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val videoId = item.videoId.ifBlank {
+        Regex("v=([A-Za-z0-9_-]{11})").find(item.youtubeUrl)?.groupValues?.getOrNull(1) ?: ""
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF0B1220),
+            contentColor = Color.White,
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White)
+                Spacer(Modifier.height(4.dp))
+                Text("※ 출발 전·정차 중에만 시청해 주세요", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFB4AB), fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                if (videoId.isNotBlank()) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                webViewClient = WebViewClient()
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                val html = """
+                                    <!DOCTYPE html><html><head>
+                                    <meta name="viewport" content="width=device-width, initial-scale=1">
+                                    <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}iframe{width:100%;height:100%;border:0}</style>
+                                    </head><body>
+                                    <iframe src="https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+                                    </body></html>
+                                """.trimIndent()
+                                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                        onRelease = { wv ->
+                            runCatching { wv.loadUrl("about:blank"); wv.destroy() }
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Button(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(item.youtubeUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("유튜브 앱·브라우저에서 열기") }
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                    Text("닫기", color = Color.White)
+                }
+            }
+        }
     }
 }

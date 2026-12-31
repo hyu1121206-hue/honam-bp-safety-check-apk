@@ -808,6 +808,55 @@ data class CsvDayData(
 )
 
 /**
+ * 오늘의 안전 뉴스 항목 (공식 방송사 유튜브 뉴스 영상 · 저작권 안전 임베드용).
+ * Firestore system_config/safety_news.items[] 한 건.
+ */
+data class SafetyNewsItem(
+    val title: String = "",
+    val source: String = "",
+    val youtubeUrl: String = "",
+    val videoId: String = "",
+    val summary: String = "",
+    val region: String = "",
+)
+
+/**
+ * 오늘의 안전 뉴스 (Firestore system_config/safety_news).
+ * 서버 문서만 매일 새 공식 뉴스 영상으로 바뀌면 앱 업데이트 없이 차량 화면에 즉시 반영됩니다.
+ */
+data class SafetyNews(
+    val date: String = "",
+    val updatedAt: Long? = null,
+    val items: List<SafetyNewsItem> = emptyList(),
+) {
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): SafetyNews? = runCatching {
+            if (!doc.exists()) return null
+            val rawItems = doc.get("items")
+            val items = (rawItems as? List<*>)?.mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val videoId = (m["videoId"] as? String)?.trim().orEmpty()
+                val youtubeUrl = (m["youtubeUrl"] as? String)?.trim().orEmpty()
+                if (videoId.isEmpty() && youtubeUrl.isEmpty()) return@mapNotNull null
+                SafetyNewsItem(
+                    title = (m["title"] as? String)?.trim().orEmpty(),
+                    source = (m["source"] as? String)?.trim().orEmpty(),
+                    youtubeUrl = youtubeUrl.ifEmpty { "https://www.youtube.com/watch?v=$videoId" },
+                    videoId = videoId,
+                    summary = (m["summary"] as? String)?.trim().orEmpty(),
+                    region = (m["region"] as? String)?.trim().orEmpty(),
+                )
+            }?.take(3) ?: emptyList()
+            SafetyNews(
+                date = doc.safeString("date") ?: "",
+                updatedAt = doc.safeLong("updatedAt"),
+                items = items,
+            )
+        }.getOrNull()
+    }
+}
+
+/**
  * 로그인 화면에서 기억해 두는 비민감 식별 정보 (이 기기의 SharedPreferences 에만 저장).
  * - 마스터: 이름 · 핸드폰번호 (비밀번호는 절대 저장하지 않음)
  * - 관리자(본부/소팀장): 소팀명 · 이름(명칭) · 핸드폰번호 (PIN 은 절대 저장하지 않음)

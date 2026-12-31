@@ -9,7 +9,11 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.0.6";
+export const APP_VERSION = "1.0.7";
+
+// 웹 푸시(Web Push · VAPID) 공개키 — 공개키는 공개되어도 안전하며, 개인키는 GitHub Actions Secret(VAPID_PRIVATE_KEY)에만 둡니다.
+export const WEB_PUSH_VAPID_PUBLIC_KEY =
+  "BK4zvm2xkv9eUsf8M3rtKadiSl2HFIOW4hf0O4GJ_qvH0ULw32yQkNvAVUhX37V0n934yHWvbQO2Q6pzvlLbUAY";
 
 // 배포 주소 (공개 · 개인정보 아님)
 export const SELECT_PAGE_URL = "https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/";

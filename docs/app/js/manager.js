@@ -11,6 +11,7 @@ import * as core from "./core.js";
 import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js";
 import { renderSecurityBlocksTab } from "./security.js";
 import { openSendLinkModal, buildVehicleMessage, VEHICLE_LINK_KINDS } from "./messages.js";
+import { buildWebPushCard } from "./webpush.js";
 
 function vehicleJoinPill(v) {
   if (v.joinCompleted) return Pill.green("가입 완료 · 앱 연결됨");
@@ -205,6 +206,9 @@ export async function renderManager(root, { session, onLogout }) {
       tcard.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
     }
     host.appendChild(tcard);
+
+    // 알림 받기 (웹 푸시 · 소팀장 본인 기기도 예약 시각 알림 수신)
+    host.appendChild(buildWebPushCard(session));
 
     // 오늘 제출 현황 + CSV
     const pct = vehicles.length ? Math.round((done / vehicles.length) * 100) : 0;

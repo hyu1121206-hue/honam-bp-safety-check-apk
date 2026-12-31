@@ -1,6 +1,7 @@
 /* 호남안전ON PWA 서비스 워커 — 앱 껍데기(HTML/CSS/JS/아이콘)를 캐시해 빠르게 열고 오프라인에서도 화면이 뜨게 합니다.
-   Firestore 데이터는 Firebase SDK 가 직접 처리합니다(오프라인 쓰기 대기 미지원). */
-const CACHE = 'honam-safety-on-pwa-v106-4';
+   Firestore 데이터는 Firebase SDK 가 직접 처리합니다(오프라인 쓰기 대기 미지원).
+   v1.0.7: 웹 푸시(Web Push) push / notificationclick 핸들러 추가. */
+const CACHE = 'honam-safety-on-pwa-v107-1';
 const SHELL = [
   './',
   './index.html',
@@ -10,6 +11,7 @@ const SHELL = [
   './js/util.js',
   './js/core.js',
   './js/messages.js',
+  './js/webpush.js',
   './js/vehicle.js',
   './js/manager.js',
   './js/admin.js',
@@ -74,4 +76,57 @@ self.addEventListener('fetch', (event) => {
       return cached || network;
     })
   );
+});
+
+/* ---------------- 웹 푸시: 잠금화면 알림 표시 ---------------- */
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try { payload = event.data ? event.data.json() : {}; }
+  catch (e) { payload = { title: '🚨 호남안전ON', body: event.data ? event.data.text() : '' }; }
+
+  const data = (payload && payload.data) || {};
+  const title = (payload && payload.title) || '🚨 호남안전ON — 오늘의 안전점검';
+  const body = (payload && payload.body) || "오늘의 안전점검을 확인하고 '확인완료'를 입력해 주세요.";
+  const scopeUrl = self.registration.scope;
+  const qs = [];
+  qs.push('push=1');
+  if (data.date) qs.push('date=' + encodeURIComponent(data.date));
+  if (data.time) qs.push('time=' + encodeURIComponent(data.time));
+  const targetUrl = (payload && payload.url) || new URL('./?tab=vehicle&' + qs.join('&'), scopeUrl).href;
+  const iconUrl = new URL('../assets/icon-192.png', scopeUrl).href;
+  const tag = (payload && payload.tag) || ('honam-safety-' + (data.date || 'today') + '-' + (data.repeatRound || '1'));
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: iconUrl,
+      badge: iconUrl,
+      tag,
+      renotify: true,
+      data: Object.assign({ url: targetUrl, title, body }, data),
+    })
+  );
+});
+
+/* ---------------- 웹 푸시: 알림 탭 → 호남안전ON 웹앱 열기/포커스 ---------------- */
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const scopeUrl = self.registration.scope;
+  const targetUrl = data.url || new URL('./?tab=vehicle&push=1', scopeUrl).href;
+  event.waitUntil((async () => {
+    try {
+      const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const c of all) {
+        if (c.url && c.url.indexOf(scopeUrl) === 0) {
+          try { await c.focus(); } catch (e) {}
+          if ('navigate' in c) { try { await c.navigate(targetUrl); } catch (e) {} }
+          return;
+        }
+      }
+      if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
+    } catch (e) {
+      if (self.clients.openWindow) { try { await self.clients.openWindow(targetUrl); } catch (_) {} }
+    }
+  })());
 });

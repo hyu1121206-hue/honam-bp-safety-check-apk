@@ -174,6 +174,8 @@ export function parsePushLog(id, d) {
     safetyMessage: safeStr(d.safetyMessage) || "", messageCount: Math.max(cnt, 1),
     sentAtMs: safeLong(d.sentAtMs) ?? 0, sentCount: safeLong(d.sentCount) ?? 0,
     failedCount: safeLong(d.failedCount) ?? 0, targetCount: safeLong(d.targetCount) ?? 0,
+    webSentCount: safeLong(d.webSentCount) ?? 0, webFailedCount: safeLong(d.webFailedCount) ?? 0,
+    webTargetCount: safeLong(d.webTargetCount) ?? 0,
     status: safeStr(d.status) || "", note: safeStr(d.note) || "",
   };
 }
@@ -249,6 +251,23 @@ export function parseAppRelease(d) {
     forceUpdate: safeBool(d.forceUpdate) || false, releaseNotes: safeStr(d.releaseNotes) || "",
     updatedAt: safeLong(d.updatedAt),
   };
+}
+
+/* ---------------- 오늘의 안전 뉴스 (system_config/safety_news) ---------------- */
+export function parseSafetyNews(d) {
+  if (!d) return null;
+  const raw = Array.isArray(d.items) ? d.items : [];
+  const items = raw.map((m) => {
+    if (!m || typeof m !== "object") return null;
+    const videoId = safeStr(m.videoId) || "";
+    const youtubeUrl = safeStr(m.youtubeUrl) || (videoId ? `https://www.youtube.com/watch?v=${videoId}` : "");
+    if (!videoId && !youtubeUrl) return null;
+    return {
+      title: safeStr(m.title) || "", source: safeStr(m.source) || "", youtubeUrl, videoId,
+      summary: safeStr(m.summary) || "", region: safeStr(m.region) || "",
+    };
+  }).filter(Boolean).slice(0, 3);
+  return { date: safeStr(d.date) || "", updatedAt: safeLong(d.updatedAt), items };
 }
 
 /* ---------------- 인증 ---------------- */
@@ -503,13 +522,8 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
     const matched = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).find((v) => callSignsMatch(v.callsign, callsign));
     if (!matched) return { ok: false, message: "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n팀장님께 확인해 주세요." };
     lastAttemptBranchId = matched.branchId;
-    if (!String(teamInput || "").trim()) return { ok: false, message: "소팀명을 입력하세요. (예: 남원BP소팀)", credentialFailure: false };
-    const bsnap = await getDoc(doc(db, "branches", matched.branchId));
-    const branchObj = bsnap.exists() ? parseBranch(bsnap.id, bsnap.data()) : null;
-    const expectedTeam = branchObj ? branchObj.displayTeamName : toTeamName(branchObj ? branchObj.name : "");
-    if (toTeamName(teamInput) !== expectedTeam) {
-      return { ok: false, message: "소팀명이 일치하지 않습니다.\n등록된 소팀명을 확인하세요. (예: 남원BP소팀)" };
-    }
+    // 사전 등록된 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
+    // (소팀명은 참고값이며 비어 있거나 표기가 달라도 막지 않습니다. 차량 문서의 branchId 가 기준입니다. active=false 차량은 위 쿼리에서 이미 제외)
     const outcome = await saveBinding(uid, "vehicle", matched.callsign, phone, matched.branchId, matched.id, matched.pinHash, pin);
     if (!outcome.ok) return outcome;
     await updateDoc(doc(db, "vehicles", matched.id), {
@@ -1110,6 +1124,38 @@ export async function loadCsvDayData(date, branches, onlyBranchId = null) {
     receipts = snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
   } catch {}
   return { date, schedules: scheduleMap, submissions, receipts };
+}
+
+/* ---------------- 오늘의 안전 뉴스 (system_config/safety_news — 공개 읽기) ---------------- */
+export async function getSafetyNews() {
+  try {
+    const snap = await getDoc(doc(db, "system_config", "safety_news"));
+    return snap.exists() ? parseSafetyNews(snap.data()) : null;
+  } catch { return null; }
+}
+
+/* ---------------- 웹 푸시 구독 (web_push_subscriptions/{uid}) ---------------- */
+export async function saveWebPushSubscription(session, sub) {
+  try {
+    const uid = await ensureSignedIn();
+    if (!uid) throw new Error("로그인이 필요합니다.");
+    await setDoc(doc(db, "web_push_subscriptions", uid), {
+      uid, role: session.role || "", branchId: session.branchId || "", vehicleId: session.vehicleId || "",
+      name: session.name || "", endpoint: sub.endpoint || "", p256dh: sub.p256dh || "", auth: sub.auth || "",
+      userAgent: String(navigator.userAgent || "").slice(0, 300), platform: String(navigator.platform || "").slice(0, 40),
+      active: true, createdAt: Date.now(), updatedAt: Date.now(),
+    }, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export async function deactivateWebPushSubscription() {
+  try {
+    const uid = await ensureSignedIn();
+    if (!uid) return { ok: false };
+    await setDoc(doc(db, "web_push_subscriptions", uid), { active: false, updatedAt: Date.now() }, { merge: true });
+    return { ok: true };
+  } catch { return { ok: false }; }
 }
 
 /* ---------------- 배포 관리 (app_release) ---------------- */

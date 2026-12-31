@@ -404,7 +404,7 @@ fun LoginScreen(
                             FormField(
                                 value = vehicleTeam,
                                 onValueChange = { vehicleTeam = it },
-                                label = "소팀명",
+                                label = "소팀명 (선택)",
                                 placeholder = "예: 남원BP소팀",
                             )
                             Spacer(Modifier.height(6.dp))
@@ -443,9 +443,8 @@ fun LoginScreen(
 
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "입력한 [소팀명 + 호출부호 + 핸드폰번호]가 지사팀장이 미리 등록한 정보와 일치할 때만 가입됩니다.\n" +
-                                    "일치하지 않으면 가입이 차단됩니다. (무료 기본 모드: 사전 등록 데이터 대조 + 선택 PIN. " +
-                                    "SMS OTP 인증은 유료 전환 없이 켜지 않음)",
+                                "지사팀장이 등록한 [호출부호 + 핸드폰번호]와 일치하는 차량은 별도 승인 없이 바로 입장·사용됩니다.\n" +
+                                    "일치하지 않거나 비활성화된 차량은 가입이 차단됩니다. (무료 기본 모드: 사전 등록 데이터 대조 + 선택 PIN)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

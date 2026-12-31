@@ -305,11 +305,12 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     /**
      * 가입 인증 순서:
-     *  1. 입력한 [호출부호 + 핸드폰번호] 를 지사팀장이 사전 등록한 vehicles 문서와 먼저 대조
-     *  2. 일치하지 않으면 즉시 차단 (임의 가입 불가)
-     *  3. 일치하면 PIN 검증(설정된 차량만) → bindings 생성 → registered=true, registeredAt, fcmToken 저장
-     *     (현재 무료 Spark 기본 모드에서는 OTP 없이 이 방식으로 즉시 가입. Phone Auth SMS OTP 확장 훅은
-     *      PhoneOtpVerifier.kt / ARCHITECTURE.md 참고)
+     *  1. 입력한 [호출부호 + 핸드폰번호] 를 지사팀장이 사전 등록한 vehicles 문서(active = true)와 먼저 대조
+     *  2. 일치하지 않거나 비활성(active=false) 차량이면 즉시 차단 (임의 가입 불가)
+     *  3. 사전 등록된 차량과 일치하면 **마스터·소팀장의 추가 승인 없이 즉시** PIN 검증(설정된 차량만)
+     *     → bindings 생성 → registered=true, registeredAt, fcmToken 저장 → 차량 체크리스트 화면 바로 진입
+     *     (지사 approvalStatus 와 무관 — 지사가 보내준 차량은 바로 사용 가능. 현재 무료 Spark 기본 모드에서는
+     *      OTP 없이 이 방식으로 즉시 가입. Phone Auth SMS OTP 확장 훅은 PhoneOtpVerifier.kt / ARCHITECTURE.md 참고)
      */
     suspend fun joinVehicle(
         callSignInput: String,
@@ -361,13 +362,8 @@ class SafetyRepository(private val appContext: Context? = null) {
                 )
             }
             lastAttemptBranchId = matched.branchId
-            // 1-2) 소팀명 대조 (가입자가 직접 입력한 소팀명을 displayTeamName 기준으로 정규화 비교)
-            if (teamInput.isBlank()) return LoginOutcome.Failure("소팀명을 입력하세요. (예: 남원BP소팀)", credentialFailure = false)
-            val branchObj = Branch.fromDoc(col("branches").document(matched.branchId).get().await())
-            val expectedTeam = branchObj?.displayTeamName ?: toTeamName(branchObj?.name ?: "")
-            if (toTeamName(teamInput) != expectedTeam) {
-                return LoginOutcome.Failure("소팀명이 일치하지 않습니다.\n등록된 소팀명을 확인하세요. (예: 남원BP소팀)")
-            }
+            // 1-2) 사전 등록 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
+            //      (소팀명은 참고값이며, 비어 있거나 표기가 달라도 가입을 막지 않습니다. 차량 문서의 branchId 가 기준입니다.)
             // 2) 일치 → PIN 검증(설정된 차량만) → 바인딩 생성 → 가입 완료 저장
             val outcome = saveBinding(
                 uid = uid,
@@ -1581,6 +1577,22 @@ class SafetyRepository(private val appContext: Context? = null) {
                 SetOptions.merge(),
             ).await()
         }
+    }
+
+    // ======================= 오늘의 안전 뉴스 (system_config/safety_news) =======================
+
+    private fun safetyNewsRef() = col("system_config").document("safety_news")
+
+    suspend fun getSafetyNews(): SafetyNews? =
+        runCatching { SafetyNews.fromDoc(safetyNewsRef().get().await()) }.getOrNull()
+
+    /** 오늘의 안전 뉴스 실시간 구독 — 서버 문서가 매일 새 영상으로 바뀌면 앱 업데이트 없이 즉시 반영 */
+    fun observeSafetyNews(): Flow<SafetyNews?> = callbackFlow {
+        val registration = safetyNewsRef().addSnapshotListener { snap, _ ->
+            val news = runCatching { snap?.let { SafetyNews.fromDoc(it) } }.getOrNull()
+            trySend(news)
+        }
+        awaitClose { registration.remove() }
     }
 
     // ======================= 보안: 연속 실패 자동 차단 / 점검 모드 / 감사 로그 =======================

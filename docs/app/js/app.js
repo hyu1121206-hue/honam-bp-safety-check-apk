@@ -133,7 +133,7 @@ function renderLogin() {
     const tabsEl = el("div", { class: "tabs", style: { position: "static", borderRadius: "12px", marginBottom: "8px", padding: "4px" } });
     [["admin", "관리자 로그인"], ["vehicle", "차량 가입/입장"], ["master", "마스터"]].forEach(([k, lb]) => {
       tabsEl.appendChild(el("button", { type: "button", class: `tab${tab === k ? " active" : ""}`, text: lb, on: { click: () => {
-        tab = k; message = null; pinRequired = false; failStreak = 0; core.rememberLogin({ lastTab: tabKeyOf(k) }); draw(); updateHqInit();
+        tab = k; message = null; pinRequired = false; failStreak = 0; core.rememberLogin({ lastTab: tabKeyOf(k) }); draw();
       } } }));
     });
     theCard.appendChild(tabsEl);
@@ -189,13 +189,13 @@ function renderLogin() {
       const phoneIn = mkInput(vehiclePhone, (v) => { vehiclePhone = v; }, { type: "tel", inputmode: "tel", placeholder: "010-1234-5678" });
       const pinIn = mkInput(vehiclePin, (v) => { vehiclePin = v.replace(/\D/g, "").slice(0, 4); pinIn.value = vehiclePin; }, { type: "password", inputmode: "numeric", maxlength: "4", placeholder: "PIN 없는 차량은 비워두세요" });
       if (pinRequired) theCard.appendChild(banner("PIN이 필요합니다.", "info"));
-      theCard.appendChild(field("소팀명", teamIn));
+      theCard.appendChild(field("소팀명 (선택)", teamIn));
       theCard.appendChild(field("호출부호", csIn));
       theCard.appendChild(field("핸드폰번호 (지사팀장이 등록한 번호)", phoneIn));
       theCard.appendChild(field("PIN 4자리 (선택)", pinIn));
       theCard.appendChild(makeAutoLoginRow());
       theCard.appendChild(submitBtn);
-      theCard.appendChild(el("div", { class: "small muted mt10 pre", text: "입력한 [소팀명 + 호출부호 + 핸드폰번호]가 지사팀장이 미리 등록한 정보와 일치할 때만 가입됩니다.\n일치하지 않으면 가입이 차단됩니다." }));
+      theCard.appendChild(el("div", { class: "small muted mt10 pre", text: "지사팀장이 등록한 [호출부호 + 핸드폰번호]와 일치하는 차량은 별도 승인 없이 바로 입장·사용됩니다.\n일치하지 않거나 비활성화된 차량은 가입이 차단됩니다." }));
       submitBtn.addEventListener("click", async () => {
         busy = true; message = null; pinRequired = false; refreshBtn();
         const r = await core.joinVehicle(vehicleCallSign, vehiclePhone, vehiclePin, vehicleTeam);
@@ -238,7 +238,7 @@ function renderLogin() {
     wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "호남안전ON 웹앱 v" + APP_VERSION }));
     wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" } }, [
       el("a", { href: SELECT_PAGE_URL, text: "설치·접속 페이지 (안드로이드 앱 · 아이폰/업무폰 웹앱)" }),
-      " · 웹앱은 알림(홈 화면 추가 후 기기 설정에서 허용)과 실시간 체크리스트 제출·관리를 지원합니다.",
+      " · 웹앱은 [알림 받기] 버튼으로 웹 푸시(잠금화면 알림)를 받을 수 있습니다(아이폰은 홈 화면 추가 후 허용).",
     ]));
   };
 

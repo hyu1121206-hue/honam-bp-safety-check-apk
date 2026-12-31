@@ -28,11 +28,17 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
 
 환경 변수:
   FIREBASE_SERVICE_ACCOUNT : Firebase 서비스 계정 JSON 문자열 (GitHub Secrets)
+  VAPID_PRIVATE_KEY        : 웹 푸시(Web Push) VAPID 개인키 (base64url, GitHub Secrets — 저장소에 절대 커밋 금지)
+  VAPID_SUBJECT            : VAPID 연락처 (기본 https://honam-safety-on.web.app/)
+
+매일 자동: 맨 처음에 system_config/safety_news 가 오늘 날짜가 아니면 공식 방송사 유튜브 뉴스 2~3건으로
+            갱신합니다(update_safety_news.py).
 
 사용 예:
   python scheduler/dispatch_pushes.py --dry-run
   python scheduler/dispatch_pushes.py --grace-minutes 180
   python scheduler/dispatch_pushes.py --date 2026-12-31 --now 04:30 --dry-run
+  python scheduler/dispatch_pushes.py --skip-news-refresh
 """
 from __future__ import annotations
 
@@ -69,6 +75,8 @@ def parse_args(argv=None):
     parser.add_argument("--date", default=None, help="기준 날짜 YYYY-MM-DD (기본: 한국 시간 오늘)")
     parser.add_argument("--now", default=None, help="현재 시각 강제 지정 HH:MM (테스트용, 한국 시간)")
     parser.add_argument("--no-repeat", action="store_true", help="재알림 단계를 건너뜁니다.")
+    parser.add_argument("--skip-news-refresh", action="store_true", help="오늘의 안전 뉴스 자동 갱신을 건너뜁니다.")
+    parser.add_argument("--force-news-refresh", action="store_true", help="오늘 날짜여도 오늘의 안전 뉴스를 다시 갱신합니다.")
     return parser.parse_args(argv)
 
 
@@ -201,6 +209,90 @@ def clear_invalid_tokens(db, invalid_vehicle_ids):
         print(f"    · {vid} 만료된 토큰 → fcmToken 삭제")
 
 
+# ======================= 웹 푸시 (PWA · Web Push · VAPID) =======================
+
+def fetch_web_push_subscribers(db, branch_id, vehicle_ids, include_managers=True):
+    """활성 웹 푸시 구독자(web_push_subscriptions) 조회.
+
+    - role == 'vehicle'  : 해당 지사 + vehicle_ids(활성/미제출 차량) 에 포함된 차량 구독
+    - role == 'branch_manager': 해당 지사 소팀장 구독(include_managers=True 일 때)
+    """
+    try:
+        snaps = list(db.collection("web_push_subscriptions").where("active", "==", True).stream())
+    except Exception as exc:  # noqa: BLE001
+        print(f"    · 웹 푸시 구독 조회 실패: {exc}")
+        return []
+    vids = set(vehicle_ids or [])
+    out = []
+    for s in snaps:
+        d = dict(s.to_dict() or {}, _id=s.id)
+        if d.get("branchId") != branch_id:
+            continue
+        role = d.get("role")
+        if role == "vehicle" and d.get("vehicleId") in vids:
+            out.append(d)
+        elif role == "branch_manager" and include_managers:
+            out.append(d)
+    return out
+
+
+def send_web_pushes(subscriptions, title, body, data, tag):
+    """pywebpush 로 웹 푸시 발송. (성공 수, 실패 수, 만료(404/410) 구독 doc id 목록) 반환."""
+    if not subscriptions:
+        return 0, 0, []
+    raw_key = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+    subject = os.environ.get("VAPID_SUBJECT", "").strip() or "https://honam-safety-on.web.app/"
+    if not raw_key:
+        print("    · VAPID_PRIVATE_KEY 없음 → 웹 푸시 건너뜀 (GitHub Secrets 에 등록하세요)")
+        return 0, 0, []
+    try:
+        from pywebpush import webpush, WebPushException
+    except Exception as exc:  # noqa: BLE001
+        print(f"    · pywebpush 미설치 → 웹 푸시 건너뜀 ({exc})")
+        return 0, 0, []
+
+    payload = json.dumps({"title": title, "body": body, "data": data, "tag": tag}, ensure_ascii=False)
+    success = 0
+    failed = 0
+    expired = []
+    for s in subscriptions:
+        endpoint = s.get("endpoint") or ""
+        p256dh = s.get("p256dh") or ""
+        auth = s.get("auth") or ""
+        if not endpoint or not p256dh or not auth:
+            continue
+        try:
+            webpush(
+                subscription_info={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
+                data=payload,
+                vapid_private_key=raw_key,
+                vapid_claims={"sub": subject},
+                ttl=1800,
+                timeout=20,
+            )
+            success += 1
+        except WebPushException as exc:  # noqa: F821
+            failed += 1
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            if code in (404, 410):
+                expired.append(s.get("_id"))
+            else:
+                print(f"    ✗ 웹 푸시 오류({code}) {s.get('_id')}: {str(exc)[:140]}")
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"    ✗ 웹 푸시 오류 {s.get('_id')}: {exc}")
+    return success, failed, expired
+
+
+def deactivate_web_push_subscriptions(db, ids):
+    for sid in ids:
+        try:
+            db.collection("web_push_subscriptions").document(sid).update({"active": False})
+            print(f"    · {sid} 만료된 웹 푸시 구독 → active=false")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main(argv=None):
     args = parse_args(argv)
     now_kst = datetime.now(KST)
@@ -222,8 +314,18 @@ def main(argv=None):
 
     db, firestore, messaging = init_firebase()
 
+    # ==================== 0) 오늘의 안전 뉴스 자동 갱신 (매일 1회) ====================
+    if not args.skip_news_refresh:
+        try:
+            from update_safety_news import refresh_safety_news
+
+            refresh_safety_news(db, firestore, now_kst=now_kst, force=args.force_news_refresh, dry_run=args.dry_run)
+        except Exception as exc:  # noqa: BLE001
+            print(f"- 오늘의 안전 뉴스 갱신 오류(계속 진행): {exc}")
+
     # ==================== 1) 1차 예정 발송 ====================
     sent_total = 0
+    web_sent_total = 0
     schedule_snaps = list(
         db.collection("daily_schedules")
         .where("date", "==", date_str)
@@ -303,15 +405,18 @@ def main(argv=None):
 
         vehicles = fetch_active_vehicles(db, branch_id)
         targets = [(v["_id"], v.get("fcmToken")) for v in vehicles if v.get("fcmToken")]
+        web_subs = fetch_web_push_subscribers(db, branch_id, [v["_id"] for v in vehicles], include_managers=True)
         print(
             f"- [{snap.id}] {time_str} 예정 → 활성 차량 {len(vehicles)}대, "
-            f"토큰 보유 {len(targets)}대, 문구 {len(messages)}개"
+            f"토큰 보유 {len(targets)}대, 웹 푸시 {len(web_subs)}대, 문구 {len(messages)}개"
         )
         print(f"    · 문구: {summary_msg}")
 
         if args.dry_run:
             for vid, token in targets:
                 print(f"    · DRY-RUN 대상 {vid}: {str(token)[:14]}…")
+            for s in web_subs:
+                print(f"    · DRY-RUN 웹 푸시 대상 {s.get('_id')} ({s.get('role')}/{s.get('vehicleId') or '-'})")
             continue
 
         title, body = build_push_text(messages)
@@ -322,13 +427,15 @@ def main(argv=None):
             "branchId": branch_id,
         }
 
-        if not vehicles:
+        if not vehicles and not web_subs:
             snap.reference.update(
                 {
                     "status": "sent",
                     "sentAt": firestore.SERVER_TIMESTAMP,
                     "sentCount": 0,
                     "targetCount": 0,
+                    "webSentCount": 0,
+                    "webTargetCount": 0,
                     "repeatCount": 0,
                     "note": "활성 차량 없음",
                     "updatedAt": firestore.SERVER_TIMESTAMP,
@@ -348,19 +455,26 @@ def main(argv=None):
                     "sentCount": 0,
                     "failedCount": 0,
                     "targetCount": 0,
+                    "webSentCount": 0,
+                    "webTargetCount": 0,
                     "note": "활성 차량 없음",
                 },
             )
             continue
 
-        success, failed, invalid_vehicle_ids = send_to_tokens(messaging, targets, title, body, data)
+        success, failed, invalid_vehicle_ids = send_to_tokens(messaging, targets, title, body, data) if targets else (0, 0, [])
         clear_invalid_tokens(db, invalid_vehicle_ids)
+        web_success, web_failed, web_expired = send_web_pushes(web_subs, title, body, data, tag=f"{date_str}_{branch_id}_1")
+        deactivate_web_push_subscriptions(db, web_expired)
 
-        note = ""
-        if not targets:
-            note = "앱에 가입(토큰 등록)된 차량이 없음"
-        elif invalid_vehicle_ids:
-            note = f"만료된 토큰 {len(invalid_vehicle_ids)}개 삭제"
+        notes = []
+        if vehicles and not targets:
+            notes.append("앱에 가입(FCM 토큰 등록)된 차량 없음")
+        if invalid_vehicle_ids:
+            notes.append(f"만료된 토큰 {len(invalid_vehicle_ids)}개 삭제")
+        if web_expired:
+            notes.append(f"만료된 웹 푸시 구독 {len(web_expired)}개 해제")
+        note = " · ".join(notes)
 
         snap.reference.update(
             {
@@ -369,6 +483,9 @@ def main(argv=None):
                 "sentCount": success,
                 "failedCount": failed,
                 "targetCount": len(targets),
+                "webSentCount": web_success,
+                "webFailedCount": web_failed,
+                "webTargetCount": len(web_subs),
                 "repeatCount": 0,
                 "note": note,
                 "updatedAt": firestore.SERVER_TIMESTAMP,
@@ -388,14 +505,19 @@ def main(argv=None):
                 "sentCount": success,
                 "failedCount": failed,
                 "targetCount": len(targets),
+                "webSentCount": web_success,
+                "webFailedCount": web_failed,
+                "webTargetCount": len(web_subs),
                 "note": note,
             },
         )
         sent_total += success
-        print(f"  → 성공 {success}건, 실패 {failed}건")
+        web_sent_total += web_success
+        print(f"  → FCM 성공 {success}건/실패 {failed}건 · 웹 푸시 성공 {web_success}건/실패 {web_failed}건")
 
     # ==================== 2) 미제출 차량 재알림 (5분 간격) ====================
     repeat_total = 0
+    web_repeat_total = 0
     if args.no_repeat:
         print("재알림 단계 건너뜀 (--no-repeat)")
     else:
@@ -436,23 +558,26 @@ def main(argv=None):
                 if not db.collection("submissions").document(sub_id).get().exists:
                     unsubmitted.append(v)
             tokens = [(v["_id"], v.get("fcmToken")) for v in unsubmitted if v.get("fcmToken")]
+            web_subs = fetch_web_push_subscribers(db, branch_id, [v["_id"] for v in unsubmitted], include_managers=False)
             messages = extract_safety_messages(sched)
 
             print(
                 f"- 재알림 [{snap.id}] {time_str} 예정 · 경과 {delta}분 → {due_round}차 (전송 {repeat_count}차) · "
-                f"미제출 {len(unsubmitted)}대 / 토큰 {len(tokens)}개"
+                f"미제출 {len(unsubmitted)}대 / 토큰 {len(tokens)}개 / 웹 푸시 {len(web_subs)}대"
             )
 
             if args.dry_run:
                 for vid, token in tokens:
                     print(f"    · DRY-RUN 재알림 대상 {vid}: {str(token)[:14]}…")
+                for s in web_subs:
+                    print(f"    · DRY-RUN 재알림 웹 푸시 대상 {s.get('_id')} ({s.get('vehicleId') or '-'})")
                 continue
 
-            if not unsubmitted or not tokens:
+            if not unsubmitted or (not tokens and not web_subs):
                 snap.reference.update(
                     {
                         "repeatCount": max_repeat,
-                        "note": "미제출(토큰 보유) 차량 없음 → 재알림 종료",
+                        "note": "미제출(수신 가능) 차량 없음 → 재알림 종료",
                         "updatedAt": firestore.SERVER_TIMESTAMP,
                     }
                 )
@@ -467,15 +592,18 @@ def main(argv=None):
                 "branchId": branch_id,
                 "repeatRound": str(due_round),
             }
-            success, failed, invalid_vehicle_ids = send_to_tokens(messaging, tokens, title, body, data)
+            success, failed, invalid_vehicle_ids = send_to_tokens(messaging, tokens, title, body, data) if tokens else (0, 0, [])
             clear_invalid_tokens(db, invalid_vehicle_ids)
+            web_success, web_failed, web_expired = send_web_pushes(web_subs, title, body, data, tag=f"{date_str}_{branch_id}_r{due_round}")
+            deactivate_web_push_subscriptions(db, web_expired)
 
-            note = f"미제출 {len(unsubmitted)}대 중 토큰 {len(tokens)}대 · 재알림 {due_round}차"
+            note = f"미제출 {len(unsubmitted)}대 중 토큰 {len(tokens)}대 · 웹 푸시 {len(web_subs)}대 · 재알림 {due_round}차"
             snap.reference.update(
                 {
                     "repeatCount": due_round,
                     "lastRepeatAt": firestore.SERVER_TIMESTAMP,
                     "lastRepeatSentCount": success,
+                    "lastRepeatWebSentCount": web_success,
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 }
             )
@@ -493,14 +621,18 @@ def main(argv=None):
                     "sentCount": success,
                     "failedCount": failed,
                     "targetCount": len(tokens),
+                    "webSentCount": web_success,
+                    "webFailedCount": web_failed,
+                    "webTargetCount": len(web_subs),
                     "note": note,
                 },
                 suffix=f"_r{due_round}",
             )
             repeat_total += success
-            print(f"  → 재알림 {due_round}차: 성공 {success}건, 실패 {failed}건")
+            web_repeat_total += web_success
+            print(f"  → 재알림 {due_round}차: FCM 성공 {success}건/실패 {failed}건 · 웹 푸시 성공 {web_success}건/실패 {web_failed}건")
 
-    print(f"완료: 1차 {sent_total}건 발송, 재알림 {repeat_total}건 발송")
+    print(f"완료: 1차 FCM {sent_total}건 · 웹 푸시 {web_sent_total}건 / 재알림 FCM {repeat_total}건 · 웹 푸시 {web_repeat_total}건")
     return 0
 
 

@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.6 (versionCode 7)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.7 (versionCode 8)**
 >
 > 📱 **설치·접속 페이지(무료 GitHub Pages)**: <https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/app/> (`docs/app/`)
@@ -301,6 +301,12 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.0.7 (versionCode 8)** — 2026-12-31
+    - **차량 화면 `오늘의 안전 뉴스` 추가(매일 자동 교체)**: Firestore `system_config/safety_news` 문서(`date`, `updatedAt`, `items[]` 최대 3건 — `title`, `source`, `youtubeUrl`, `videoId`, `summary`, `region`)를 **실시간 구독**해 차량 화면의 `오늘의 안전 뉴스` 카드 → **`▶ 오늘의 안전 뉴스 보기`** 다이얼로그에 출처·지역·제목·한 줄 요약 카드와 **`▶ 공식 영상 재생`**(공식 유튜브 임베드 WebView 재생 + `유튜브 앱·브라우저에서 열기` 폴백) 버튼을 표시합니다. 상단에 **`※ 출발 전·정차 중에만 시청해 주세요`** 안전 문구를 항상 표시하며, 관리자 메뉴는 노출되지 않습니다. 서버 문서만 매일 새 영상으로 바뀌면 앱 업데이트 없이 즉시 새 영상으로 교체됩니다.
+    - **웹 푸시(Web Push · VAPID) 기반**: 웹앱(`docs/app/`)에 `알림 받기` (차량 화면 중심·소팀장 화면 포함) 버튼과 `sw.js` `push`/`notificationclick` 핸들러를 추가했습니다. 구독 정보는 `web_push_subscriptions/{uid}`에 저장하며, `scheduler/dispatch_pushes.py`가 기존 Android FCM과 같은 시각에 `pywebpush`로 웹 푸시도 발송합니다. `scheduler/update_safety_news.py`(스케줄러에 통합)가 매일 공식 방송사 유튜브 뉴스 2~3건을 골라 `system_config/safety_news`를 자동 갱신합니다.
+    - **Firestore 규칙(v1.0.7 게시)**: `system_config/safety_news` 공개 읽기(쓰기는 마스터만, `updatedAt is int`), `web_push_subscriptions/{uid}` 본인 쓰기·본인/마스터 읽기.
+    - **이어지는 버전(v1.0.6)의 내용**: 아이폰·업무폰 웹앱(PWA) + 안드로이드/아이폰 선택 페이지, 소팀장 재승인 팝업·내 PIN 변경, `최초 본부 관리자 등록` 삭제, 첫 화면 버전 표시.
+    - `system_config/app_release`: `latestVersionCode = 8`, `latestVersionName = "1.0.7"`, `updatedAt` 은 **숫자(epoch millis, integerValue)** 로 기록.
 - **v1.0.6 (versionCode 7)** — 2026-12-31
     - **로그인 화면 정리(호잇님 요청)**: 관리자 로그인 탭 하단의 `최초 본부 관리자 등록` 안내·버튼과 다이얼로그를 완전히 제거했습니다(본부 관리자(HQ)는 마스터가 `[본부 관리자]` 탭에서 직접 초대·등록만 가능). 로그인 화면 맨 아래에 `호남안전ON v1.0.6` 버전을 작게 표시합니다(웹앱은 `호남안전ON 웹앱 v1.0.6`).
     - **안드로이드/아이폰·업무폰 선택 다운로드 페이지 + 아이폰 PWA 웹앱 (`docs/`)**: GitHub Pages(`https://hyu1121206-hue.github.io/honam-bp-safety-check-apk/`)에 접속 기기 자동 감지 선택 페이지와 웹앱(`docs/app/`: manifest·service worker·순수 HTML/CSS/ES Module + Firebase Web SDK CDN)을 추가했습니다. 웹앱은 마스터/본부/소팀장(오늘 현황·알림 시간표·차량 관리·체크리스트 일괄 예약·보안 잠금·PIN 변경)/차량(체크리스트·날씨·사진 800px 압축·`확인완료`·최근 제출 기록·`push_receipts` 수신 기록)을 지원합니다.

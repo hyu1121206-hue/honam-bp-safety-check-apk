@@ -7,13 +7,14 @@ import {
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, routeError, showModal,
 } from "./util.js";
 import * as core from "./core.js";
+import { buildWebPushCard } from "./webpush.js";
 
 export async function renderVehicle(root, { session, onLogout }) {
   const todayStr = today();
   const branchId = session.branchId, vehicleId = session.vehicleId;
 
   const state = {
-    vehicle: null, templates: [], schedule: null, submission: null, history: [], receipt: null,
+    vehicle: null, templates: [], schedule: null, submission: null, history: [], receipt: null, news: null,
     loading: true, editing: false, message: null, info: null, submitting: false, busyPhoto: false,
   };
   let formStore = { workerName: "", checkedIds: new Set(), checkedMsg: new Set(), memo: "", weather: "", photoBase64: null, confirmInput: "" };
@@ -44,16 +45,18 @@ export async function renderVehicle(root, { session, onLogout }) {
   async function load() {
     state.loading = true;
     try {
-      const [v, tAll, sc, sub, hist] = await Promise.all([
+      const [v, tAll, sc, sub, hist, news] = await Promise.all([
         core.getVehicle(vehicleId).catch(() => null),
         core.listTemplates().catch(() => []),
         core.getSchedule(branchId, todayStr).catch(() => null),
         core.getSubmission(branchId, todayStr, vehicleId).catch(() => null),
         core.listVehicleSubmissions(branchId, vehicleId, 14).catch(() => []),
+        core.getSafetyNews().catch(() => null),
       ]);
       state.vehicle = v;
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
       state.schedule = sc; state.submission = sub; state.history = hist;
+      state.news = news;
       if (sub) state.editing = false;
       state.message = null;
       if (sc && sc.isSent) {
@@ -118,6 +121,22 @@ export async function renderVehicle(root, { session, onLogout }) {
       el("div", { class: "title", text: `오늘의 안전 메시지 (${msgs.length}개)` }),
       el("div", { class: "small", text: "지사팀장이 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요." }),
     ]));
+
+    // ---- 오늘의 안전 뉴스 (공식 방송사 유튜브 뉴스 2~3건 · 매일 자동 교체) ----
+    const newsItems = (state.news && state.news.items) || [];
+    const newsCard = card(
+      el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: "오늘의 안전 뉴스" }),
+        newsItems.length ? Pill.blue(`${newsItems.length}건`) : Pill.gray("준비 중"),
+      ]),
+      el("div", { class: "small muted mt6", text: newsItems.length ? `공식 방송사 뉴스 영상 ${newsItems.length}건 · ${(state.news && state.news.date) || ""}` : "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다." }),
+      el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }),
+      el("div", { class: "mt10" }, [button(`▶ 오늘의 안전 뉴스 보기 (${newsItems.length}건)`, () => openNewsModal(), "primary", { class: "btn btn-primary btn-block", disabled: !newsItems.length })]),
+    );
+    bodyEl.appendChild(newsCard);
+
+    // ---- 알림 받기 (웹 푸시) ----
+    bodyEl.appendChild(buildWebPushCard(session));
 
     if (sub && !state.editing) renderSubmitted(sub, msgs);
     else renderForm(sub, msgs);
@@ -333,6 +352,55 @@ export async function renderVehicle(root, { session, onLogout }) {
       state.message = res.message || "제출 실패";
       render();
     }
+  }
+
+  function openNewsModal() {
+    const news = state.news;
+    const items = (news && news.items) || [];
+    if (!items.length) { toast("오늘의 안전 뉴스가 아직 없습니다.", "info"); return; }
+    const body = el("div", {});
+    body.appendChild(el("div", { class: "small muted", text: `${news.date || ""} · 공식 방송사 뉴스 영상 ${items.length}건` }));
+    body.appendChild(el("div", { class: "banner banner-error mt6", style: { fontWeight: "700" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }));
+    items.forEach((item, idx) => {
+      const box = el("div", { class: "item" }, [
+        el("div", { class: "row row-wrap" }, [
+          Pill.blue(item.source || "뉴스"),
+          item.region ? Pill.gray(item.region) : null,
+          el("span", { class: "small muted", style: { marginLeft: "auto" }, text: `${idx + 1}/${items.length}` }),
+        ]),
+        el("div", { class: "title mt6", style: { fontSize: "15px" }, text: item.title }),
+        item.summary ? el("div", { class: "small", text: item.summary }) : null,
+        el("div", { class: "mt6" }, [button("▶ 공식 영상 재생", () => { modal.close(); openNewsVideo(item); }, "primary", { class: "btn btn-primary btn-block" })]),
+        el("div", { class: "mt6" }, [el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "small", text: "유튜브 앱·브라우저에서 열기 ↗" })]),
+      ]);
+      body.appendChild(box);
+    });
+    const modal = showModal({
+      title: "오늘의 안전 뉴스",
+      body,
+      actions: [{ label: "닫기", kind: "outline" }],
+    });
+  }
+
+  function openNewsVideo(item) {
+    const videoId = item.videoId || (() => { const m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(item.youtubeUrl || ""); return m ? m[1] : ""; })();
+    const body = el("div", {});
+    body.appendChild(el("div", { class: "banner banner-error", style: { fontWeight: "700", margin: "0 0 8px" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }));
+    if (videoId) {
+      const frame = el("iframe", {
+        src: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&rel=0`,
+        allow: "autoplay; encrypted-media; fullscreen", allowfullscreen: true,
+        style: { width: "100%", aspectRatio: "16 / 9", border: "0", borderRadius: "10px", background: "#000", display: "block" },
+      });
+      body.appendChild(frame);
+    }
+    body.appendChild(el("div", { class: "row row-wrap mt6" }, [Pill.blue(item.source || "뉴스"), item.region ? Pill.gray(item.region) : null]));
+    body.appendChild(el("div", { class: "title mt6", style: { fontSize: "15px" }, text: item.title }));
+    if (item.summary) body.appendChild(el("div", { class: "small", text: item.summary }));
+    body.appendChild(el("div", { class: "mt10" }, [
+      el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "btn btn-outline btn-block", text: "유튜브 앱·브라우저에서 열기 ↗" }),
+    ]));
+    showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }] });
   }
 
   function zoomPhoto(b64) {
