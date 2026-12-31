@@ -45,7 +45,7 @@ export async function renderVehicle(root, { session, onLogout }) {
 
   const state = {
     vehicle: null, templates: [], schedules: [], submissions: [], history: [], news: null, newsView: null,
-    inspections: [], branchName: "", loading: true, message: null, info: null, tab: "home",
+    inspections: [], expandedInsp: new Set(), branchName: "", loading: true, message: null, info: null, tab: "home",
   };
   let dialogOpen = false;
   let pushPromptChecked = false;
@@ -203,6 +203,26 @@ export async function renderVehicle(root, { session, onLogout }) {
     // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
     bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
 
+    // ---- v1.2.0: 오늘의 안전 뉴스 바로가기 (카드 클릭 → 안전뉴스 탭) + 오늘 시청 현황 배지 ----
+    const nvHome = state.newsView;
+    const nvDone = newsViewDistinct(nvHome);
+    const nvCount = nvHome && nvHome.viewCount ? nvHome.viewCount : 0;
+    bodyEl.appendChild(el("div", {
+      class: "card card-clickable", role: "button", tabindex: "0",
+      "aria-label": "오늘의 안전 뉴스 바로가기 — 눌러서 안전뉴스 탭으로 이동",
+      on: {
+        click: () => { state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); },
+        keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); } },
+      },
+    }, [
+      el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: "📺 오늘의 안전 뉴스 바로가기" }),
+        nvCount > 0 ? Pill.blue(`오늘 시청 ${nvDone}/${NEWS_VIEW_TARGET}건`) : Pill.gray(`오늘 시청 0/${NEWS_VIEW_TARGET}건`),
+      ]),
+      el("div", { class: "small muted mt6", text: "공식 방송사 교통·안전사고 뉴스 영상을 확인하세요. 눌러서 안전뉴스 탭으로 이동." }),
+      el("div", { class: "small mt6 tap-hint", style: { color: "var(--royal)", fontWeight: "700" }, text: "눌러서 안전뉴스 보기 ▸" }),
+    ]));
+
     // ---- 오늘의 안전 메시지 (탭하면 안전체크 탭으로 이동 · 미제출 회차가 1건이면 바로 작성창) ----
     bodyEl.appendChild(el("div", {
       class: "card card-yellow card-clickable",
@@ -335,36 +355,58 @@ export async function renderVehicle(root, { session, onLogout }) {
   }
 
   function inspectionCardForVehicle(insp) {
+    const schema = inspectionType(insp.type);
     const issues = inspectionIssues(insp);
-    const c = card(
-      el("div", { class: "row row-between" }, [
-        el("div", {}, [
-          el("strong", { text: insp.date }),
-          el("div", { class: "small muted", text: `제출 ${formatStamp(insp.createdAtMs)}` }),
-        ]),
-        inspectionBadge(insp),
+    const key = insp.id;
+    const expanded = !!(state.expandedInsp && state.expandedInsp.has(key));
+    const photos = insp.photos || [];
+    const summaryBits = [];
+    if (insp.type === "blackbox") summaryBits.push(`버전 일자 ${insp.versionDate || "-"}`, `종류 ${insp.blackboxType || "-"}`);
+    if (insp.type === "extinguisher" && insp.items && insp.items.spares) summaryBits.push(`예비 소화기 ${insp.items.spares}대`);
+    summaryBits.push(`사진 ${photos.length}장`);
+
+    const c = card();
+    const head = el("div", {
+      class: "row row-between", role: "button", tabindex: "0", style: { cursor: "pointer" },
+      "aria-expanded": expanded ? "true" : "false",
+      on: {
+        click: () => {
+          if (!state.expandedInsp) state.expandedInsp = new Set();
+          if (state.expandedInsp.has(key)) state.expandedInsp.delete(key); else state.expandedInsp.add(key);
+          render();
+        },
+        keydown: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (!state.expandedInsp) state.expandedInsp = new Set();
+            if (state.expandedInsp.has(key)) state.expandedInsp.delete(key); else state.expandedInsp.add(key);
+            render();
+          }
+        },
+      },
+    }, [
+      el("div", { class: "grow" }, [
+        el("strong", { text: insp.date }),
+        el("div", { class: "small muted", text: `제출 ${formatStamp(insp.createdAtMs)} · ${summaryBits.join(" · ")}` }),
       ]),
-    );
-    if (insp.type === "blackbox") {
-      c.appendChild(el("div", { class: "row row-wrap mt6" }, [
-        Pill.blue(`종류 ${insp.blackboxType || "-"}`), Pill.gray(`버전 일자 ${insp.versionDate || "-"}`),
-      ]));
+      el("div", { class: "row" }, [inspectionBadge(insp), el("span", { class: "small", style: { fontWeight: "800", color: "var(--royal)" }, text: expanded ? "▲" : "▼" })]),
+    ]);
+    c.appendChild(head);
+    // 접힘 상태: 불량 항목만 한 줄 요약해 바로 보이게 (양호면 "모든 항목 양호")
+    if (!expanded) {
+      c.appendChild(el("div", { class: "small mt6", style: { color: issues.length ? "var(--red)" : "var(--green)", fontWeight: "700" }, text: issues.length
+        ? `불량 ${issues.length}건 · ${issues.map((x) => `${x.label} → ${x.value}`).join(" / ")}`
+        : `${schema.items.length}개 항목 모두 양호 · 눌러서 전체 항목·사진·수정 보기` }));
+      return c;
     }
-    if (insp.type === "extinguisher" && insp.items && insp.items.spares) {
-      c.appendChild(el("div", { class: "row row-wrap mt6" }, [Pill.blue(`예비 차량용 소화기 ${insp.items.spares}대`)]));
-    }
-    if (issues.length) {
-      c.appendChild(el("div", { class: "mt6" }, issues.map((x) => el("div", { class: "small", style: { color: "var(--red)", fontWeight: "700" }, text: `불량 · ${x.label} → ${x.value}` }))));
-    }
-    const lines = inspectionItemLines(insp);
+    // 펼침 상태: 전체 항목별 결과 + 기타 메모 + 사진 썸네일 + [내용 수정]
     const box = el("div", { class: "msg-box mt6" });
-    lines.forEach((l) => box.appendChild(el("div", { class: "item-line" }, [
+    inspectionItemLines(insp).forEach((l) => box.appendChild(el("div", { class: "item-line" }, [
       el("span", { class: "k2", text: l.label }),
       el("span", { class: `v2${INSPECTION_BAD_VALUES.includes(l.value) ? " bad" : ""}`, text: l.value || "-" }),
     ])));
     c.appendChild(box);
     if (insp.notes) c.appendChild(el("div", { class: "small mt6", text: "기타: " + insp.notes }));
-    const photos = insp.photos || [];
     if (photos.length) {
       c.appendChild(el("div", { class: "row row-wrap mt6" }, photos.map((b64, idx) => el("img", {
         class: "photo-thumb-lg", src: photoSrc(b64), alt: `점검 사진 ${idx + 1}`,
@@ -372,6 +414,7 @@ export async function renderVehicle(root, { session, onLogout }) {
       }))));
       c.appendChild(el("div", { class: "small muted mt6", text: `사진 ${photos.length}장 · 사진을 누르면 확대·다운로드(저장)·공유` }));
     }
+    c.appendChild(el("div", { class: "mt10" }, [button("내용 수정", () => openInspectionForm(insp.type, insp), "primary", { class: "btn btn-primary btn-block" })]));
     return c;
   }
 
