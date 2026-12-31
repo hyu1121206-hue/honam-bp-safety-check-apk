@@ -44,11 +44,93 @@ function setupIosBanner() {
   ]));
 }
 
-/* ---------------- 서비스 워커 ---------------- */
+/* ---------------- 서비스 워커 + 새 버전 자동 업데이트 팝업 ---------------- */
+let swRegistration = null;
+let swUpdateModal = null;
+let swUpdatePrompted = false;   // 이번 화면에서 업데이트 팝업을 이미 띄웠는지
+let applyingUpdate = false;      // 사용자가 [업데이트 적용]을 눌렀을 때만 새로고침
+let reloading = false;           // controllerchange → 새로고침 1회만(무한 리로드 방지)
+let lastUpdateCheckAt = 0;
+
+function reloadForUpdate() {
+  if (reloading) return;
+  reloading = true;
+  window.location.reload();
+}
+
+function showUpdatePrompt(waitingWorker) {
+  if (swUpdatePrompted || swUpdateModal) return;
+  swUpdatePrompted = true;
+  swUpdateModal = showModal({
+    title: "🔄 새 버전이 업데이트되었습니다",
+    body: "아래 [업데이트 적용] 버튼을 누르면 다시 로그인하지 않고 최신 화면으로 바뀝니다.",
+    dismissable: false,
+    onClose: () => { swUpdateModal = null; },
+    actions: [
+      {
+        label: "업데이트 적용",
+        kind: "primary",
+        onClick: () => {
+          if (applyingUpdate) return true;
+          applyingUpdate = true;
+          const dialog = swUpdateModal && swUpdateModal.dialog;
+          if (dialog) dialog.querySelectorAll("button").forEach((b) => { if (b.textContent === "업데이트 적용") b.textContent = "적용 중…"; });
+          const worker = (swRegistration && swRegistration.waiting) || waitingWorker;
+          if (worker) {
+            try { worker.postMessage({ type: "SKIP_WAITING" }); } catch {}
+            // 서비스워커가 바로 활성화되지 않을 때를 대비한 안전장치(한 번만 새로고침)
+            setTimeout(() => { if (!reloading) reloadForUpdate(); }, 4000);
+          } else {
+            reloadForUpdate();
+          }
+          return true; // 새 버전으로 새로고침될 때까지 팝업 유지
+        },
+      },
+      { label: "나중에", kind: "outline" },
+    ],
+  });
+}
+
+function trackInstallingWorker(installing) {
+  if (!installing) return;
+  installing.addEventListener("statechange", () => {
+    // 첫 설치(기존 컨트롤러 없음)는 팝업 없음 · 새 버전이 설치 완료되어 대기 상태가 되면 팝업
+    if (installing.state === "installed" && navigator.serviceWorker.controller) {
+      showUpdatePrompt(installing);
+    }
+  });
+}
+
+function checkSWUpdate() {
+  const reg = swRegistration;
+  if (!reg || !navigator.onLine) return;
+  const now = Date.now();
+  if (now - lastUpdateCheckAt < 10000) return; // 탭 전환이 연속될 때 과도한 체크 방지
+  lastUpdateCheckAt = now;
+  reg.update().then(() => {
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdatePrompt(reg.waiting);
+  }).catch(() => {});
+}
+
 function registerSW() {
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch((e) => console.warn("SW 등록 실패", e));
-  }
+  if (!("serviceWorker" in navigator)) return;
+  // 새 서비스워커가 페이지를 넘겨받으면(controllerchange) → 사용자가 [업데이트 적용]을 누른 경우에만 1회 새로고침
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!applyingUpdate || reloading) return;
+    reloadForUpdate();
+  });
+  navigator.serviceWorker.register("./sw.js").then((reg) => {
+    swRegistration = reg;
+    // 이미 대기 중인 새 버전이 있으면 바로 팝업
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdatePrompt(reg.waiting);
+    if (reg.installing) trackInstallingWorker(reg.installing);
+    reg.addEventListener("updatefound", () => trackInstallingWorker(reg.installing));
+    checkSWUpdate(); // 페이지 진입 시 1회
+  }).catch((e) => console.warn("SW 등록 실패", e));
+  // 앱을 다시 열 때(백그라운드 → 화면 복귀) 새 버전 확인 1회
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkSWUpdate();
+  });
 }
 
 /* ---------------- 라우팅 ---------------- */

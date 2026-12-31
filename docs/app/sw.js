@@ -3,8 +3,10 @@
    v1.0.7: 웹 푸시(Web Push) push / notificationclick 핸들러 추가.
    v108-1: 차량 로그인 직후 '안전 알림 켜기' 유도 팝업(webpush.js·vehicle.js) 반영.
    v108-2: v1.0.8 — 소팀장 알림 시간표 개편(스케줄 시작·요청 리스트·주간/야간·일자 선택, manager.js·core.js).
-   v109-1: v1.0.9 — 오늘의 안전 메시지 카드 클릭 → 체크리스트 이동, 소속 팀명 기반 소팀장 호칭, 알림 끄기 버튼 제거(필수 안전 알림 고정). */
-const CACHE = 'honam-safety-on-pwa-v109-1';
+   v109-1: v1.0.9 — 오늘의 안전 메시지 카드 클릭 → 체크리스트 이동, 소속 팀명 기반 소팀장 호칭, 알림 끄기 버튼 제거(필수 안전 알림 고정).
+   v109-2: 새 버전 자동 업데이트 팝업 — 새 서비스워커는 [업데이트 적용] 메시지(SKIP_WAITING)를 받을 때까지 대기하고,
+           첫 설치(기존 서비스워커 없음)일 때만 바로 활성화합니다. */
+const CACHE = 'honam-safety-on-pwa-v109-2';
 const SHELL = [
   './',
   './index.html',
@@ -31,8 +33,20 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) => cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
       .catch(() => {})
-      .then(() => self.skipWaiting())
+      .then(() => {
+        // 첫 설치(기존 서비스워커 없음)는 바로 활성화.
+        // 새 버전 교체는 사용자가 팝업에서 [업데이트 적용]을 눌러 SKIP_WAITING 메시지를 보낼 때까지 대기합니다.
+        if (!self.registration.active) return self.skipWaiting();
+      })
   );
+});
+
+// 새 버전 업데이트 팝업의 [업데이트 적용] → 대기 중인 새 서비스워커를 활성화
+self.addEventListener('message', (event) => {
+  const data = event && event.data;
+  if (data && data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
