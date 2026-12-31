@@ -37,7 +37,9 @@ import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
+import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.service.NotificationHelper
+import com.namwon.safetycheck.service.PushReceiptWriter
 import com.namwon.safetycheck.ui.AppUpdateDialog
 import com.namwon.safetycheck.ui.BranchManagerScreen
 import com.namwon.safetycheck.ui.HqDashboardScreen
@@ -130,11 +132,30 @@ class MainActivity : ComponentActivity() {
                     val s = session
                     if (s != null) {
                         repo.syncFcmToken(s)
+                        // FCM 수신 서비스(SafetyMessagingService)가 수신 기록을 쓸 수 있도록 차량 세션을 캐시
+                        if (s.role == Role.VEHICLE) {
+                            PushReceiptWriter.cacheVehicleSession(applicationContext, s.branchId, s.vehicleId, s.name)
+                        } else {
+                            PushReceiptWriter.clearVehicleSession(applicationContext)
+                        }
                         if (checkAlertState.value != null && s.role == Role.VEHICLE) pendingOpenToday = true
+                    } else {
+                        PushReceiptWriter.clearVehicleSession(applicationContext)
                     }
                 }
                 LaunchedEffect(checkAlert) {
                     if (checkAlert != null && session?.role == Role.VEHICLE) pendingOpenToday = true
+                }
+                // 알림을 눌러 앱이 열렸을 때(push_receipts 없거나 열람 시각 비어 있으면) 알림 열람 기록
+                LaunchedEffect(checkAlert, session) {
+                    val s = session
+                    val alert = checkAlert
+                    if (s != null && s.role == Role.VEHICLE && alert != null) {
+                        val d = alert.date?.takeIf { TimeUtils.isValidDate(it) } ?: TimeUtils.today()
+                        runCatching {
+                            repo.recordPushReceipt(s, d, alert.time, source = "notification_tap", opened = true)
+                        }
+                    }
                 }
 
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {

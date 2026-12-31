@@ -172,6 +172,11 @@ fun VehicleChecklistScreen(
             history = load.history
             if (load.submission != null) editing = false
             message = null
+            if (load.schedule?.isSent == true) {
+                // 알림이 이미 발송된 날: 수신 기록이 비어 있으면 이 화면을 연 시각을 수신 기록으로 남김
+                // (백그라운드 알림은 onMessageReceived 가 불리지 않으므로 source=app_open 으로 솔직하게 기록)
+                runCatching { repo.recordPushReceipt(session, today, load.schedule.time, source = "app_open", opened = false) }
+            }
         }.onFailure { message = it.message ?: "불러오지 못했습니다." }
         loading = false
     }

@@ -32,6 +32,16 @@ class SafetyMessagingService : FirebaseMessagingService() {
         val title = message.notification?.title ?: defaultTitle(time)
         val body = message.notification?.body ?: defaultBody()
         NotificationHelper.showDailyCheckNotification(this, date, time, title, body)
+        // 포그라운드에서 실제로 FCM 을 받은 순간을 push_receipts 에 기록 (실패해도 알림에는 영향 없음)
+        if (data["type"] == "daily_check" || data["type"] == null) {
+            PushReceiptWriter.recordAsync(
+                context = this,
+                date = date,
+                scheduledTime = time,
+                branchIdFromPush = data["branchId"],
+                source = "fcm",
+            )
+        }
     }
 
     private fun defaultTitle(time: String?): String =

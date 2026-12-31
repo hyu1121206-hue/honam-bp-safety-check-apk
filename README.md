@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.3 (versionCode 4)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.4 (versionCode 5)**
 
 > 🔐 보안 구조·자동 차단·마스터 잠금 모드·감사 로그·인앱 업데이트는 **[SECURITY.md](SECURITY.md)** 를 참고하세요.
 
@@ -297,6 +297,12 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.0.4 (versionCode 5)** — 2026-12-31
+  - ✨ **체크리스트 탭 → 일괄 발송(예약)**: 발송 날짜(오늘/내일/모레, 전날·다음날)와 시각(TimePicker + 빠른 선택 `04:00`~`06:00`), 사용 중인 체크리스트 항목을 체크박스로 일괄 선택(전체 선택/해제, 기본 전체), 추가 공지(선택)를 정해 **선택한 소팀(기본 활성 소팀 전체)에 한 번에 예약 발송**
+  - 대상은 개별 차량 선택 없이 **선택 소팀이 관리하는 활성 호출부(차량) 전체에 동일하게 발송**(화면·확인 다이얼로그에 소팀별 호출부 수 N대·총 M대 표시). 저장 형식은 기존 `daily_schedules`(`status=scheduled`, `safetyMessages` 최대 5개)와 100% 호환 — 5개 초과 선택 시 앞 4개 + 나머지 1개 통합 문구로 저장
+  - ✨ **일자별 차량 푸시 수신 현황**(마스터·본부 `현황` 탭): 날짜별 지사·호출부별로 `예정 시각 · 실제 수신/열람 시각 · 제출 여부`와 상태 배지(`제출 완료` / `수신됨(미제출)` / `발송됨(수신 대기)` / `미발송`), 상단 요약(`대상 N대 · 수신 X대 · 제출 Y대 · 미수신 Z대`)
+  - ✨ **푸시 수신 기록 `push_receipts/{date}_{branchId}_{vehicleId}`**: 차량 앱이 FCM을 실제 수신(`onMessageReceived`, source=`fcm`) · 알림을 눌러 열었을 때(`notification_tap`, 열람 시각 `openedAtMs`) · 체크리스트 화면을 열었을 때(`app_open`) 기록. 백그라운드 시스템 알림은 `onMessageReceived`가 불리지 않으므로 수신 기록이 없으면 솔직하게 `발송됨(수신 대기)`로 표시
+  - 🛡 **차량(호출부) 역할 격리 강화**: 차량 로그인은 본인 체크리스트·알림·제출 화면만 보이며(관리자 메뉴 없음), `firestore.rules`에서 차량 역할의 `branches`(자기 지사 1건만) · `vehicles`(본인 문서만) · `hq_admins` · `safety_templates` · `meta/hq_counter` 조회를 차단. `push_receipts` 규칙 추가(차량은 본인 문서만 생성·보강, 조회는 마스터·본부·같은 지사 소팀장)
 - **v1.0.3 (versionCode 4)** — 2026-12-31
   - 🐛 소팀장 권한을 넣은 뒤 뜨는 초대 링크 문구에 APK 다운로드 링크가 `"(APK 다운로드 링크는 마스터에게 문의하세요)"` 안내로 바뀌어 들어가던 문제 수정
   - `getApkDownloadUrl()` 이 `system_config/app_distribution` → 없으면 `system_config/app_release` → 그래도 없거나 읽지 못하면 공개 저장소 직다운 링크(`DEFAULT_APK_DOWNLOAD_URL`) 순으로 찾도록 변경

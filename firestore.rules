@@ -148,6 +148,12 @@ service cloud.firestore {
         && vehicleDoc(vehicleOf()).get('phone', '') == phoneOf();
     }
 
+    // 차량 역할로 바인딩된 계정 여부 — 관리자용 컬렉션·다른 차량 데이터 접근 차단에 사용
+    // (아직 바인딩 전인 기기의 가입/로그인 매칭은 roleOf() == '' 이므로 막지 않음)
+    function isBoundVehicle() {
+      return roleOf() == 'vehicle';
+    }
+
     // 지사 데이터 관리 권한 (마스터 / 본부 / 해당 지사 지사팀장)
     function canManageBranch(b) {
       return isActiveMaster() || isActiveHq() || (isActiveManager() && branchOf() == b);
@@ -272,7 +278,8 @@ service cloud.firestore {
     // approvalStatus: "PENDING" | "APPROVED" | "REJECTED"
     match /hq_admins/{phone} {
       // 이름+핸드폰번호 로그인 조회와 본부 관리자 목록에 필요 (차단·점검 중이 아닌 로그인 사용자만)
-      allow get, list: if dataAccessAllowed();
+      // 차량 역할로 바인딩된 계정은 본부 관리자 문서를 읽을 수 없음 (PIN 해시·연락처 보호)
+      allow get, list: if dataAccessAllowed() && !isBoundVehicle();
 
       // 생성: 첫 본부 관리자 부트스트랩(카운터 없음 → approvalStatus=APPROVED) 또는 마스터만
       allow create: if dataAccessAllowed()
@@ -318,7 +325,7 @@ service cloud.firestore {
 
     // 본부 3명 상한 카운터 문서
     match /meta/{docId} {
-      allow read: if dataAccessAllowed() && docId == 'hq_counter';
+      allow read: if dataAccessAllowed() && docId == 'hq_counter' && !isBoundVehicle();
 
       allow create: if docId == 'hq_counter'
         && dataAccessAllowed()
@@ -344,7 +351,9 @@ service cloud.firestore {
     //   마스터가 승인 → APPROVED → 그때부터 isActiveManager() 가 true
     match /branches/{branchId} {
       // 로그인 매칭(명칭·번호)과 소속 정보 표시에 필요 (차단·점검 중이 아닌 로그인 사용자만)
-      allow get, list: if dataAccessAllowed();
+      // 차량 역할로 바인딩된 계정은 자기 지사 문서 1건만 조회 가능 (다른 지사 목록·소팀장 정보 차단)
+      allow get: if dataAccessAllowed() && (!isBoundVehicle() || (isActiveVehicle() && branchId == branchOf()));
+      allow list: if dataAccessAllowed() && !isBoundVehicle();
 
       allow create: if (isActiveMaster() || (isActiveHq() && !isBlocked() && !maintenanceLocked()))
         && request.resource.data.name is string && request.resource.data.name.size() > 0;
@@ -378,7 +387,9 @@ service cloud.firestore {
     // ---------------- 차량 (사전 등록 화이트리스트) ----------------
     match /vehicles/{vehicleId} {
       // 차량 가입 매칭(phone 조회)과 지사별 목록에 필요 (차단·점검 중이 아닌 로그인 사용자만)
-      allow get, list: if dataAccessAllowed();
+      // 차량 역할로 바인딩된 계정은 본인 차량 문서만 조회 가능 (다른 차량·다른 지사 차량 목록 차단)
+      allow get: if dataAccessAllowed() && (!isBoundVehicle() || (isActiveVehicle() && vehicleId == vehicleOf()));
+      allow list: if dataAccessAllowed() && !isBoundVehicle();
 
       allow create: if canManageBranch(request.resource.data.branchId)
         && request.resource.data.keys().hasAll(['branchId', 'callsign', 'phone', 'active'])
@@ -506,7 +517,8 @@ service cloud.firestore {
 
     // ---------------- 안전 문구 템플릿 (내장 5종 + 사용자 저장 safety_templates) ----------------
     match /safety_templates/{templateId} {
-      allow get, list: if dataAccessAllowed();
+      // 차량 역할은 안전 문구 템플릿을 읽을 필요가 없음 (관리자용 설정)
+      allow get, list: if dataAccessAllowed() && !isBoundVehicle();
       allow create, update, delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq() || isActiveManager());
     }
 
@@ -514,6 +526,40 @@ service cloud.firestore {
     match /push_logs/{logId} {
       allow get, list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
       allow write: if false;
+    }
+
+    // ---------------- 푸시 수신 기록 (push_receipts/{date}_{branchId}_{vehicleId}) ----------------
+    // 차량 앱이 FCM 수신(onMessageReceived) · 알림 열람 · 체크리스트 화면 진입 시점에 기록합니다.
+    // 조회: 마스터 · 본부 · 같은 지사 소팀장 / 차량은 본인 문서만 조회·생성·보강 가능
+    match /push_receipts/{docId} {
+      allow get: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('vehicleId', '') == vehicleOf()));
+
+      allow list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') != ''
+            && resource.data.get('branchId', '') == branchOf()));
+
+      allow create: if dataAccessAllowed() && isActiveVehicle()
+        && request.resource.data.keys().hasAll(['date', 'branchId', 'vehicleId', 'callsign', 'scheduledTime', 'receivedAtMs', 'source'])
+        && docId == request.resource.data.get('date', '') + '_' + request.resource.data.get('branchId', '') + '_' + request.resource.data.get('vehicleId', '')
+        && request.resource.data.get('branchId', '') == branchOf()
+        && request.resource.data.get('vehicleId', '') == vehicleOf()
+        && request.resource.data.date is string && request.resource.data.date.size() == 10
+        && request.resource.data.callsign is string && request.resource.data.callsign.size() <= 40
+        && request.resource.data.scheduledTime is string && request.resource.data.scheduledTime.size() <= 5
+        && request.resource.data.receivedAtMs is number
+        && request.resource.data.source is string
+        && request.resource.data.source in ['fcm', 'notification_tap', 'app_open', 'local_alarm'];
+
+      allow update: if dataAccessAllowed() && isActiveVehicle()
+        && resource.data.get('branchId', '') == branchOf()
+        && resource.data.get('vehicleId', '') == vehicleOf()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['receivedAtMs', 'receivedAt', 'openedAtMs', 'source', 'callsign', 'scheduledTime', 'updatedAt']);
+
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 
     // ---------------- 보안: 자동 차단 기록 (security_blocks/{uid}) ----------------

@@ -685,3 +685,58 @@ data class SecurityPolicy(
     }
 }
 
+
+/**
+ * 푸시 수신 기록 (Firestore push_receipts/{date}_{branchId}_{vehicleId}).
+ * - 차량 앱이 FCM 알림을 실제로 받았을 때(source="fcm"), 알림을 눌러 열었을 때(source="notification_tap"),
+ *   또는 체크리스트 화면을 열었을 때(source="app_open") 기록합니다.
+ * - 백그라운드에서는 Android 가 알림을 시스템 트레이에 직접 띄워 onMessageReceived 가 불리지 않으므로,
+ *   수신 기록이 없으면 관리자 화면에서 "발송됨(수신 대기)"로 솔직하게 표시합니다.
+ */
+data class PushReceipt(
+    val id: String,
+    val date: String,
+    val branchId: String,
+    val vehicleId: String,
+    val callsign: String,
+    val scheduledTime: String,
+    val receivedAtMs: Long,
+    val openedAtMs: Long?,
+    /** fcm | notification_tap | app_open | local_alarm */
+    val source: String,
+) {
+    val sourceLabel: String
+        get() = when (source) {
+            "fcm" -> "푸시 수신"
+            "notification_tap" -> "알림 열람"
+            "app_open" -> "앱 열기(확인)"
+            "local_alarm" -> "예약 알림"
+            else -> source
+        }
+
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): PushReceipt? {
+            if (!doc.exists()) return null
+            val date = doc.getString("date") ?: return null
+            val branchId = doc.getString("branchId") ?: return null
+            val vehicleId = doc.getString("vehicleId") ?: return null
+            return PushReceipt(
+                id = doc.id,
+                date = date,
+                branchId = branchId,
+                vehicleId = vehicleId,
+                callsign = doc.getString("callsign") ?: "",
+                scheduledTime = doc.getString("scheduledTime") ?: "",
+                receivedAtMs = doc.getLong("receivedAtMs") ?: 0L,
+                openedAtMs = doc.getLong("openedAtMs"),
+                source = doc.getString("source") ?: "",
+            )
+        }
+    }
+}
+
+/** 여러 지사 일괄 발송 예약 결과 (성공 지사 ID 목록 + 실패(지사 ID, 사유) 목록) */
+data class BatchScheduleOutcome(
+    val succeededBranchIds: List<String> = emptyList(),
+    val failures: List<Pair<String, String>> = emptyList(),
+)

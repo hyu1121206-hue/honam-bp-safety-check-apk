@@ -54,6 +54,9 @@ class SafetyRepository(private val appContext: Context? = null) {
          */
         const val DEFAULT_APK_DOWNLOAD_URL =
             "https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk"
+
+        /** 푸시 수신 기록 문서 ID = {date}_{branchId}_{vehicleId} (FCM 서비스에서도 사용) */
+        fun receiptDocId(date: String, branchId: String, vehicleId: String): String = "${date}_${branchId}_${vehicleId}"
     }
 
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
@@ -64,6 +67,7 @@ class SafetyRepository(private val appContext: Context? = null) {
     private fun bindingRef(uid: String) = col("bindings").document(uid)
     private fun scheduleId(branchId: String, date: String) = "${branchId}_$date"
     private fun submissionId(branchId: String, date: String, vehicleId: String) = "${branchId}_${date}_$vehicleId"
+    private fun receiptId(date: String, branchId: String, vehicleId: String) = "${date}_${branchId}_${vehicleId}"
 
     // 마지막 로그인 시도에서 추정된 대상 역할·지사 (자동 차단 기록용, 개인정보 없음)
     private var lastAttemptRole: String = "unknown"
@@ -967,6 +971,76 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     /**
+     * 선택한 여러 지사에 같은 날짜·시각 예약을 한 번에 저장(일괄 발송 예약).
+     * - 대상은 각 지사가 관리하는 활성 호출부(차량) 전체이며, 같은 safetyMessages 가 동일하게 발송됩니다.
+     * - 지사별로 저장을 시도해 성공/실패를 각각 모읍니다(한 지사가 실패해도 나머지는 저장).
+     * - 이미 발송 완료(status == "sent")된 날짜는 규칙상 덮어쓸 수 없으므로 실패 사유와 함께 건너뜁니다.
+     * - 문서 형식은 기존 saveSchedule 과 100% 동일(dispatch_pushes.py · firestore.rules 호환).
+     */
+    suspend fun saveScheduleBatch(
+        branchIds: List<String>,
+        date: String,
+        time: String,
+        safetyMessages: List<String>,
+        repeatIntervalMinutes: Int = 5,
+        maxRepeatCount: Int = 6,
+    ): Result<BatchScheduleOutcome> = runCatching {
+        val targets = branchIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targets.isEmpty()) error("발송 대상 소팀을 1개 이상 선택하세요.")
+        if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
+        if (!TimeUtils.isValidTime(time)) error("시각 형식이 올바르지 않습니다. (예: 04:30)")
+        if (date == TimeUtils.today() && (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()) {
+            error("오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하거나 내일 날짜를 선택하세요.")
+        }
+        if (repeatIntervalMinutes < 5) error("재알림 간격은 최소 5분입니다. (GitHub Actions 무료 Cron 최소 주기)")
+        if (maxRepeatCount < 0 || maxRepeatCount > 12) error("최대 재알림 횟수는 0~12회 사이로 정하세요.")
+        val messages = normalizeSafetyMessages(safetyMessages)
+        if (messages.isEmpty()) error("발송할 안전 문구가 없습니다.")
+
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<Pair<String, String>>()
+        for (branchId in targets) {
+            try {
+                val existing = runCatching { getSchedule(branchId, date) }.getOrNull()
+                if (existing?.status == "sent") {
+                    failed += branchId to "이미 발송 완료된 날짜입니다."
+                    continue
+                }
+                col("daily_schedules").document(scheduleId(branchId, date)).set(
+                    hashMapOf(
+                        "branchId" to branchId,
+                        "date" to date,
+                        "time" to time,
+                        "mode" to "manual",
+                        "rangeStart" to null,
+                        "rangeEnd" to null,
+                        "safetyMessages" to messages,
+                        "repeatIntervalMinutes" to repeatIntervalMinutes,
+                        "maxRepeatCount" to maxRepeatCount,
+                        "repeatCount" to 0,
+                        "status" to "scheduled",
+                        "sentAt" to null,
+                        "sentCount" to null,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+                succeeded += branchId
+            } catch (e: Exception) {
+                val raw = e.message ?: "저장 실패"
+                val reason = when {
+                    raw.contains("PERMISSION_DENIED", ignoreCase = true) -> "권한이 없어 저장할 수 없습니다."
+                    raw.contains("UNAVAILABLE", ignoreCase = true) || raw.contains("network", ignoreCase = true) ->
+                        "네트워크 오류로 저장하지 못했습니다."
+                    else -> raw
+                }
+                failed += branchId to reason
+            }
+        }
+        BatchScheduleOutcome(succeededBranchIds = succeeded, failures = failed)
+    }
+
+    /**
      * fromDate 부터 days 일 동안 [startTime~endTime] 범위 안에서 매일 다른 랜덤 시각을 만들어 저장.
      * - 전날과 같은 시각이 나오지 않게 다시 뽑음
      * - 이미 발송 완료(status=sent)된 날짜는 건너뜀
@@ -1228,6 +1302,62 @@ class SafetyRepository(private val appContext: Context? = null) {
     suspend fun listPushLogs(limit: Int = 30): List<PushLog> =
         col("push_logs").orderBy("sentAtMs", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
             .documents.mapNotNull { PushLog.fromDoc(it) }
+
+    // ======================= 푸시 수신 기록 (push_receipts/{date}_{branchId}_{vehicleId}) =======================
+
+    /** 해당 날짜의 모든 차량 수신 기록 (마스터·본부·같은 지사 팀장만 규칙상 조회 가능) */
+    suspend fun listPushReceiptsOnDate(date: String): List<PushReceipt> =
+        col("push_receipts").whereEqualTo("date", date).get().await()
+            .documents.mapNotNull { PushReceipt.fromDoc(it) }
+
+    suspend fun getPushReceipt(date: String, branchId: String, vehicleId: String): PushReceipt? =
+        PushReceipt.fromDoc(col("push_receipts").document(receiptId(date, branchId, vehicleId)).get().await())
+
+    /**
+     * 차량 앱에서 알림 수신/알림 열람/체크리스트 화면 진입을 push_receipts 에 기록.
+     * - 처음 기록할 때만 receivedAtMs 를 저장하고, 이미 있으면 openedAtMs(열람 시각)만 보강합니다.
+     * - opened=true 는 알림을 눌러 화면에 진입했을 때의 열람 시각입니다.
+     * - 규칙상 활성 차량 본인만 자신의 문서(date_branchId_vehicleId)를 만들 수 있습니다.
+     */
+    suspend fun recordPushReceipt(
+        session: Session,
+        date: String,
+        scheduledTime: String?,
+        source: String,
+        opened: Boolean = false,
+    ): Result<Unit> = runCatching {
+        if (session.role != Role.VEHICLE) return@runCatching
+        val branchId = session.branchId ?: error("지사 정보가 없습니다.")
+        val vehicleId = session.vehicleId ?: error("차량 정보가 없습니다.")
+        if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
+        val ref = col("push_receipts").document(receiptId(date, branchId, vehicleId))
+        val snap = ref.get().await()
+        val now = System.currentTimeMillis()
+        if (!snap.exists()) {
+            val data = hashMapOf<String, Any?>(
+                "date" to date,
+                "branchId" to branchId,
+                "vehicleId" to vehicleId,
+                "callsign" to session.name,
+                "scheduledTime" to (scheduledTime ?: ""),
+                "receivedAtMs" to now,
+                "receivedAt" to FieldValue.serverTimestamp(),
+                "source" to source,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (opened) data["openedAtMs"] = now
+            ref.set(data).await()
+        } else {
+            val updates = hashMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+            if (snap.getLong("receivedAtMs") == null) {
+                updates["receivedAtMs"] = now
+                updates["receivedAt"] = FieldValue.serverTimestamp()
+                updates["source"] = source
+            }
+            if (opened && snap.getLong("openedAtMs") == null) updates["openedAtMs"] = now
+            if (updates.size > 1) ref.update(updates).await()
+        }
+    }
 
     // ======================= 앱 업데이트 / 배포 정보 (system_config/app_release) =======================
 

@@ -151,7 +151,7 @@ fun BranchManagerScreen(
                 0 -> BranchTodayTab(repo, branchId, b)
                 1 -> BranchScheduleTab(repo, branchId)
                 2 -> BranchVehiclesTab(repo, branchId)
-                3 -> ChecklistTemplateEditor(repo)
+                3 -> ChecklistTemplateEditor(repo, onlyBranchId = branchId)
                 else -> SecurityBlocksTab(repo, session)
             }
         }

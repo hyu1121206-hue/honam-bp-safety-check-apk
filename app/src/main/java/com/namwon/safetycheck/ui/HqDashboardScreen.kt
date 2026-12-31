@@ -47,9 +47,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.namwon.safetycheck.data.Branch
 import com.namwon.safetycheck.data.CheckSubmission
+import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.HqAdmin
 import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
@@ -105,8 +107,16 @@ fun HqDashboardScreen(
 }
 
 // =====================================================================
-// 탭 1: 전체 지사 현황 (오늘 / 일별 결과)
+// 탭 1: 전체 지사 현황 (오늘 / 일별 결과 + 일자별 차량 푸시 수신 현황)
 // =====================================================================
+private data class OverviewLoad(
+    val branches: List<Branch>,
+    val vehiclesByBranch: Map<String, List<Vehicle>>,
+    val submissions: List<CheckSubmission>,
+    val schedules: Map<String, DailySchedule?>,
+    val receipts: List<PushReceipt>,
+)
+
 @Composable
 fun HqOverviewTab(repo: SafetyRepository) {
     val context = LocalContext.current
@@ -114,6 +124,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
     var vehiclesByBranch by remember { mutableStateOf<Map<String, List<Vehicle>>>(emptyMap()) }
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
+    var schedules by remember { mutableStateOf<Map<String, DailySchedule?>>(emptyMap()) }
+    var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -126,11 +138,17 @@ fun HqOverviewTab(repo: SafetyRepository) {
             val bs = repo.listBranches()
             val vMap = bs.associate { b -> b.id to repo.listVehicles(b.id) }
             val subs = repo.listSubmissionsOnDate(date)
-            Triple(bs, vMap, subs)
-        }.onSuccess { (bs, vMap, subs) ->
-            branches = bs
-            vehiclesByBranch = vMap
-            submissions = subs
+            val schedMap = bs.filter { it.active }.associate { b ->
+                b.id to runCatching { repo.getSchedule(b.id, date) }.getOrNull()
+            }
+            val recs = runCatching { repo.listPushReceiptsOnDate(date) }.getOrDefault(emptyList())
+            OverviewLoad(bs, vMap, subs, schedMap, recs)
+        }.onSuccess { load ->
+            branches = load.branches
+            vehiclesByBranch = load.vehiclesByBranch
+            submissions = load.submissions
+            schedules = load.schedules
+            receipts = load.receipts
         }.onFailure { message = it.message ?: "데이터를 불러오지 못했습니다." }
         loading = false
     }
@@ -139,8 +157,12 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val activeVehicles = vehiclesByBranch.values.flatten().filter { it.active }
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
     val submittedIds = submissions.map { it.vehicleId }.filter { it in activeVehicleIds }.toSet()
+    val receiptByVehicle = receipts.associateBy { it.vehicleId }
     val total = activeVehicles.size
     val done = submittedIds.size
+    val receivedCount = activeVehicles.count { it.id in receiptByVehicle }
+    val sentVehicleIds = activeVehicles.filter { v -> schedules[v.branchId]?.isSent == true }.map { it.id }.toSet()
+    val notReceivedCount = sentVehicleIds.count { it !in receiptByVehicle && it !in submittedIds }
     val rate = if (total == 0) 0f else done.toFloat() / total
 
     Column(
@@ -183,6 +205,18 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "대상 ${total}대 · 수신 ${receivedCount}대 · 제출 ${done}대 · 미수신 ${notReceivedCount}대",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                "수신 = 푸시 수신·알림 열람·체크리스트 화면 열기 기록 있음 / 미수신 = 발송 완료 후 수신 기록 없음(발송 전 소팀 제외) · 날짜를 바꿔가며 그날 차량 수신 현황을 확인하세요",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = {
@@ -220,6 +254,23 @@ fun HqOverviewTab(repo: SafetyRepository) {
                     )
                 }
                 Spacer(Modifier.height(6.dp))
+                val branchSchedule = schedules[branch.id]
+                Text(
+                    when {
+                        branchSchedule == null -> "알림 일정 없음 (미발송)"
+                        branchSchedule.isSent -> "알림 ${branchSchedule.time} 발송 완료" + (branchSchedule.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: "")
+                        branchSchedule.isMissed -> "알림 ${branchSchedule.time} 놓침"
+                        else -> "알림 ${branchSchedule.time} 예정 (아직 발송 전)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        branchSchedule?.isSent == true -> PillGreenFg
+                        branchSchedule?.isMissed == true -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
                 LinearProgressIndicator(
                     progress = { if (vehicles.isEmpty()) 0f else bDone.toFloat() / vehicles.size },
                     modifier = Modifier.fillMaxWidth(),
@@ -230,6 +281,33 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 }
                 vehicles.sortedBy { it.callsign }.forEach { v ->
                     val sub = subMap[v.id]
+                    val receipt = receiptByVehicle[v.id]
+                    val sent = branchSchedule?.isSent == true
+                    val badgeText: String
+                    val badgeBg: androidx.compose.ui.graphics.Color
+                    val badgeFg: androidx.compose.ui.graphics.Color
+                    when {
+                        sub != null -> { badgeText = "제출 완료"; badgeBg = PillGreenBg; badgeFg = PillGreenFg }
+                        receipt != null -> { badgeText = "수신됨(미제출)"; badgeBg = PillBlueBg; badgeFg = PillBlueFg }
+                        sent -> { badgeText = "발송됨(수신 대기)"; badgeBg = PillAmberBg; badgeFg = PillAmberFg }
+                        else -> { badgeText = "미발송"; badgeBg = PillGrayBg; badgeFg = PillGrayFg }
+                    }
+                    val schedText = when {
+                        branchSchedule == null -> "알림 일정 없음"
+                        branchSchedule.isMissed -> "예정 ${branchSchedule.time} · 발송 놓침"
+                        sent -> "예정 ${branchSchedule.time} · 발송 " + (branchSchedule.sentAt?.let { TimeUtils.formatClock(it) } ?: "완료")
+                        else -> "예정 ${branchSchedule.time} · 발송 전"
+                    }
+                    val recvText = when {
+                        receipt != null && receipt.receivedAtMs > 0L -> {
+                            val how = if (receipt.source == "app_open") "확인(앱 열기)" else "수신"
+                            val opened = receipt.openedAtMs?.takeIf { it > 0L && it != receipt.receivedAtMs }
+                            "$how ${TimeUtils.formatClock(receipt.receivedAtMs)}" +
+                                (opened?.let { " · 열람 ${TimeUtils.formatClock(it)}" } ?: "")
+                        }
+                        sent -> "수신 기록 없음(대기)"
+                        else -> "수신 전"
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -238,6 +316,11 @@ fun HqOverviewTab(repo: SafetyRepository) {
                             Text(
                                 v.displayCallSign + (if (!v.driverName.isNullOrBlank()) " · ${v.driverName}" else ""),
                                 fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "$schedText · $recvText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (receipt != null) PillBlueFg else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             if (sub != null) {
                                 Text(
@@ -268,8 +351,7 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                 )
                             }
                         }
-                        if (sub != null) StatusPill("완료", PillGreenBg, PillGreenFg)
-                        else StatusPill("미제출", PillRedBg, PillRedFg)
+                        StatusPill(badgeText, badgeBg, badgeFg)
                         Spacer(Modifier.width(4.dp))
                         IconButton(onClick = { dialPhone(context, v.phone) }) {
                             Icon(Icons.Default.Phone, contentDescription = "전화", tint = MaterialTheme.colorScheme.primary)
