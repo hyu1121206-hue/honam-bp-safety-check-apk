@@ -1161,7 +1161,10 @@ export function observeVehicle(vehicleId, cb) {
   return onSnapshot(doc(db, "vehicles", vehicleId), (snap) => {
     if (!snap.exists()) { cb(null); return; }
     cb(parseVehicle(snap.id, snap.data()));
-  }, () => {});
+  }, () => {
+    // v1.2.4: 차량 문서가 삭제되면 규칙상 get 이 PERMISSION_DENIED 로 끊겨 스냅샷 대신 오류로 옵니다 → 삭제로 간주
+    cb(null);
+  });
 }
 
 /**
