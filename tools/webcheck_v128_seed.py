@@ -33,6 +33,7 @@ B2 = "zz_web_branch2"
 V1 = "zz_web_vehicle"
 V2 = "zz_web_vehicle2"
 V3 = "zz_web_vehicle3"
+HQ_PHONE = "01000000012"  # 임시 본부 관리자(검증본부) — 관리자 로그인으로 현황 탭 확인용
 PHONES = {V1: "01000000008", V2: "01000000009", V3: "01000000011"}
 KST = ZoneInfo("Asia/Seoul")
 NOW = datetime.now(KST)
@@ -102,6 +103,12 @@ def run_query(token, collection, field, value):
 
 
 def cleanup(token):
+    # 임시 본부 관리자 + 그 바인딩 삭제
+    st, _ = call("DELETE", f"{BASE}/hq_admins/{HQ_PHONE}", token)
+    print("delete hq_admins/HQ:", st)
+    for uid in run_query(token, "bindings", "phone", HQ_PHONE):
+        st, _ = call("DELETE", f"{BASE}/bindings/{uid}", token)
+        print(f"delete bindings/{uid}:", st)
     for bid, vid in ((B1, V1), (B2, V3)):
         for coll, field in (("submissions", "branchId"), ("daily_schedules", "branchId"),
                             ("push_receipts", "branchId"), ("news_views", "branchId"),
@@ -134,6 +141,11 @@ def cleanup(token):
 
 
 def seed(token):
+    # ---------- 임시 본부 관리자 (승인됨 · PIN 없음) ----------
+    put(token, "hq_admins", HQ_PHONE, {
+        "name": s("검증본부"), "phone": s(HQ_PHONE), "active": b(True),
+        "approvalStatus": s("APPROVED"), "approvedAt": ts(), "createdAt": ts(),
+    })
     # ---------- 지사 2곳 ----------
     put(token, "branches", B1, {
         "name": s("남원BP소팀"), "managerTitle": s("검증소팀장"), "managerName": s("검증소팀장"),
