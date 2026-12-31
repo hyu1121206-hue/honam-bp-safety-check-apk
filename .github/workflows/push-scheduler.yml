@@ -1,0 +1,65 @@
+name: 호남안전ON 매일 푸시 스케줄러
+
+on:
+  schedule:
+    # 5분마다 실행 (GitHub 무료 Cron). 실제 발송은 스케줄 문서의 시각이 도래했을 때만 일어납니다.
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'true 면 실제 발송 없이 대상만 확인'
+        required: false
+        default: 'false'
+      grace_minutes:
+        description: '예정 시각 이후 발송 허용 시간(분)'
+        required: false
+        default: '180'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: honam-bp-safety-push
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 소스 가져오기
+        uses: actions/checkout@v4
+
+      - name: Python 3.12 설정
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 스케줄러 의존성 설치
+        run: pip install -r scheduler/requirements.txt
+
+      - name: 오늘 예정 푸시 발송 (FCM + 웹 푸시) · 오늘의 안전 뉴스 자동 갱신
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          GRACE_MINUTES: ${{ inputs.grace_minutes || '180' }}
+        run: |
+          ARGS="--grace-minutes $GRACE_MINUTES"
+          if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          python scheduler/dispatch_pushes.py $ARGS
+
+      - name: 저장소 활동 유지 (60일 비활성 자동 중지 방지)
+        run: |
+          LAST=$(cat .github/keepalive.txt 2>/dev/null || echo "1970-01-01T00:00:00Z")
+          LAST_TS=$(date -u -d "$LAST" +%s 2>/dev/null || echo 0)
+          NOW_TS=$(date -u +%s)
+          if [ $((NOW_TS - LAST_TS)) -gt $((25 * 24 * 3600)) ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive.txt
+            git commit -m "chore: 스케줄러 활동 유지 (25일 경과)" || exit 0
+            git push
+          fi
