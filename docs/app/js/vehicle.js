@@ -417,14 +417,20 @@ export async function renderVehicle(root, { session, onLogout }) {
 
       // ---- ① 안전 문구 체크 ----
       const msgCard = card(el("div", { class: "title", text: "① 안전 문구 확인 체크 (모두 체크해야 제출)" }));
+      const msgCountEl = el("div", { class: "small", style: { fontWeight: "700" } });
+      const refreshMsgCount = () => {
+        const c = msgs.filter((_, i) => f.checkedMsg.has(i)).length;
+        msgCountEl.textContent = `체크 ${c}/${msgs.length}`;
+        msgCountEl.style.color = c === msgs.length ? "var(--green)" : "var(--muted)";
+      };
       msgs.forEach((m, i) => {
         msgCard.appendChild(el("label", { class: "check-row" }, [
-          el("input", { type: "checkbox", checked: f.checkedMsg.has(i), on: { change: (e) => { if (e.target.checked) f.checkedMsg.add(i); else f.checkedMsg.delete(i); draw(); } } }),
+          el("input", { type: "checkbox", checked: f.checkedMsg.has(i), on: { change: (e) => { if (e.target.checked) f.checkedMsg.add(i); else f.checkedMsg.delete(i); refreshMsgCount(); updateSubmitState(); } } }),
           el("span", { class: "grow", text: m }),
         ]));
       });
-      const msgCount = msgs.filter((_, i) => f.checkedMsg.has(i)).length;
-      msgCard.appendChild(el("div", { class: "small", style: { color: msgCount === msgs.length ? "var(--green)" : "var(--muted)", fontWeight: "700" }, text: `체크 ${msgCount}/${msgs.length}` }));
+      refreshMsgCount();
+      msgCard.appendChild(msgCountEl);
       body.appendChild(msgCard);
 
       // ---- ② 체크리스트 ----
@@ -441,12 +447,24 @@ export async function renderVehicle(root, { session, onLogout }) {
       // ---- ③ 날씨·환경 + 현장 사진(특이사항 있을 때만) ----
       const wCard = card(el("div", { class: "title", text: "③ 오늘의 날씨·환경 (필수)" }));
       const chipWrap = el("div", { class: "wrap-gap" });
+      const chipEls = [];
+      const photoHintEl = el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, hidden: true });
+      const refreshWeatherUi = () => {
+        chipEls.forEach(([w, btn]) => { btn.className = `chip${f.weather === w ? " selected" : ""}`; });
+        const hint = PHOTO_REQUIRED_WEATHERS.includes(f.weather) || !!(f.memo || "").trim();
+        photoHintEl.hidden = !hint;
+        photoHintEl.textContent = !hint ? "" : (PHOTO_REQUIRED_WEATHERS.includes(f.weather)
+          ? `'${f.weather}' 선택 · 특이사항이 있으면 현장 사진을 함께 첨부해 주세요 (선택)`
+          : "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)");
+      };
       for (const w of WEATHER_OPTIONS) {
-        chipWrap.appendChild(el("button", { type: "button", class: `chip${f.weather === w ? " selected" : ""}`, text: w, on: { click: () => { f.weather = f.weather === w ? "" : w; draw(); } } }));
+        const btn = el("button", { type: "button", class: `chip${f.weather === w ? " selected" : ""}`, text: w, on: { click: () => { f.weather = f.weather === w ? "" : w; refreshWeatherUi(); updateSubmitState(); } } });
+        chipEls.push([w, btn]);
+        chipWrap.appendChild(btn);
       }
       wCard.appendChild(chipWrap);
-      const photoHint = PHOTO_REQUIRED_WEATHERS.includes(f.weather) || !!(f.memo || "").trim();
-      if (photoHint) wCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, text: PHOTO_REQUIRED_WEATHERS.includes(f.weather) ? `'${f.weather}' 선택 · 특이사항이 있으면 현장 사진을 함께 첨부해 주세요 (선택)` : "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)" }));
+      refreshWeatherUi();
+      wCard.appendChild(photoHintEl);
       wCard.appendChild(el("div", { class: "field-label mt10", text: "특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)" }));
       wCard.appendChild(el("div", { class: "small muted", text: "평소에는 사진 없이 제출됩니다. 사고·도로 이상·폭설·결빙 등 특이사항이 있을 때만 찍어 주세요." }));
       if (f.photoBase64) wCard.appendChild(el("div", { class: "mt6" }, [el("img", { class: "photo-preview", src: photoSrc(f.photoBase64), alt: "현장 사진", on: { click: () => zoomPhoto(f.photoBase64) } })]));
@@ -472,7 +490,7 @@ export async function renderVehicle(root, { session, onLogout }) {
       body.appendChild(wCard);
 
       // ---- ④ 메모 + ⑤ 확인완료 ----
-      const memoInput = el("textarea", { class: "input textarea", placeholder: "예: 폭설로 ○○구간 우회, 타이어 공기압 보충 필요", on: { input: (e) => { f.memo = e.target.value; } } });
+      const memoInput = el("textarea", { class: "input textarea", placeholder: "예: 폭설로 ○○구간 우회, 타이어 공기압 보충 필요", on: { input: (e) => { f.memo = e.target.value; refreshWeatherUi(); } } });
       memoInput.value = f.memo;
       body.appendChild(card(
         el("div", { class: "title", text: "④ 특이사항 / 건의 메모 (선택)" }),
