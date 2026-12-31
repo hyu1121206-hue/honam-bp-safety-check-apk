@@ -140,12 +140,16 @@ fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.
 
 @Composable
 fun StatusPill(text: String, container: Color, contentColor: Color) {
+    // v1.2.11: 좁은 폭에서도 배지 글자가 세로로 한 글자씩 찌그러지지 않도록 항상 가로 한 줄로 고정합니다.
+    // (여러 배지는 FlowRow 로 감싸 폭이 부족하면 배지 단위로 다음 줄에 이어서 배치합니다.)
     Surface(color = container, contentColor = contentColor, shape = RoundedCornerShape(50)) {
         Text(
             text,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

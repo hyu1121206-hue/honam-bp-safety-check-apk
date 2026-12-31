@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -276,7 +278,9 @@ fun VehicleRoundBadges(
     }
 }
 
-/** 회차 제출 상세 팝업 — BP근무자 · 문구 체크 N/M · 체크리스트 · 날씨·사진·메모 (웹 rounds.js 와 동일) */
+/** 회차 제출 상세 팝업 — BP근무자 · 문구 체크 N/M · 체크리스트 · 날씨·사진·메모 (웹 rounds.js 와 동일)
+ *  v1.2.11: 배지 줄을 FlowRow 로 감싸 폭이 부족하면 배지 단위로 줄바꿈(글자 세로 찌그러짐 방지) */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RoundSubmissionDetailDialog(
     round: SafetyRound,
@@ -326,7 +330,10 @@ private fun RoundSubmissionDetailDialog(
                         }
                     }
                 } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         StatusPill("✅ 제출 완료", PillGreenBg, PillGreenFg)
                         StatusPill("제출 ${TimeUtils.formatStampSec(sub.submittedAt)}", PillBlueBg, PillBlueFg)
                         StatusPill("BP근무자 ${sub.workerName.ifBlank { "-" }}", PillGrayBg, PillGrayFg)
@@ -352,7 +359,10 @@ private fun RoundSubmissionDetailDialog(
                     sub.checkedItems.forEach { t -> Text("✓ $t", style = MaterialTheme.typography.bodySmall) }
                     Spacer(Modifier.height(8.dp))
                     Text("③ 날씨·환경 / 사진 / 메모", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         if (sub.weather.isNotBlank()) StatusPill(sub.weather, PillBlueBg, PillBlueFg)
                         Text("확인완료 '${sub.confirmText}'", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

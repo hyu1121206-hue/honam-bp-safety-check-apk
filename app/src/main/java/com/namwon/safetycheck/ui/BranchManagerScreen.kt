@@ -1,10 +1,17 @@
 package com.namwon.safetycheck.ui
 
+import android.app.Activity
+import android.content.Intent
+import android.provider.ContactsContract
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -308,7 +315,7 @@ private fun ReapprovalDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(branch.displayTeamName, fontWeight = FontWeight.Bold)
+                    Text(branch.displayTeamName, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     when {
                         branch.isRejected -> StatusPill("거절됨", PillRedBg, PillRedFg)
@@ -1625,6 +1632,7 @@ fun SafetyMessageEditor(
 // =====================================================================
 // 탭 3: 차량 관리 (사전 등록 + 가입 링크 보내기 + 가입 완료 상태)
 // =====================================================================
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
@@ -1697,7 +1705,11 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                     )
                     Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // v1.2.11: 배지가 많아 좁아지면 배지 단위로 다음 줄에 이어서 배치(세로 글자 찌그러짐 방지)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         VehicleJoinPill(v)
                         VehicleLoginPill(v.isLoggedIn)
                         if (v.pinHash != null) StatusPill("PIN 있음", PillGrayBg, PillGrayFg) else StatusPill("PIN 없음", PillGrayBg, PillGrayFg)
@@ -1816,6 +1828,7 @@ private fun VehicleEditDialog(
     onSaved: (Vehicle) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var callsign by remember { mutableStateOf(vehicle?.callsign ?: "") }
     var area by remember { mutableStateOf(vehicle?.area ?: "") }
     var driverName by remember { mutableStateOf(vehicle?.driverName ?: "") }
@@ -1826,29 +1839,66 @@ private fun VehicleEditDialog(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    // v1.2.11: [📇 주소록에서 불러오기] — ACTION_PICK 은 시스템 연락처 선택 화면이 고른 연락처의 읽기 권한을
+    //   넘겨주므로 READ_CONTACTS 권한 요청이 필요 없습니다. 고른 번호의 +82→0·하이픈 정리 후 이름·번호를 채웁니다.
+    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        var pickedName: String? = null
+        var pickedNumber: String? = null
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) pickedName = c.getString(nameIdx)
+                    if (numIdx >= 0 && !c.isNull(numIdx)) pickedNumber = c.getString(numIdx)
+                }
+            }
+        } catch (_: Exception) {
+            // 읽기 실패 시 아래에서 안내만 하고 직접 입력을 유도합니다.
+        }
+        val normalized = pickedNumber?.let { PhoneUtils.normalize(it) } ?: ""
+        if (normalized.isBlank()) {
+            Toast.makeText(context, "연락처에서 전화번호를 읽지 못했습니다. 번호를 직접 입력해 주세요.", Toast.LENGTH_SHORT).show()
+        } else {
+            phone = PhoneUtils.pretty(normalized)
+            val name = pickedName?.trim().orEmpty()
+            if (name.isNotEmpty()) driverName = name.take(30)
+            Toast.makeText(context, "주소록에서 불러왔습니다.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (vehicle == null) "차량 등록 (사전 등록)" else "차량 수정") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                // 호출부호 + 담당지역 나란히
+                // 호출부호 + 담당지역 나란히 — v1.2.11: 좁은 다이얼로그에서도 호출부호 라벨이 한 줄에 들어가게 비율·라벨 정리
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = callsign,
                         onValueChange = { callsign = it },
-                        label = { Text("호출부호 (필수)") },
+                        label = { Text("호출부호 *", maxLines = 1, softWrap = false) },
                         placeholder = { Text("예: 592호") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1.1f),
                     )
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
                         value = area,
                         onValueChange = { area = it },
-                        label = { Text("담당지역") },
+                        label = { Text("담당지역", maxLines = 1, softWrap = false) },
                         placeholder = { Text("예: 무주") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(0.9f),
                     )
                 }
                 Text(
@@ -1866,6 +1916,18 @@ private fun VehicleEditDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(6.dp))
+                // v1.2.11: 주소록에서 전화번호 불러오기
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            contactPicker.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "주소록 앱을 열 수 없습니다. 번호를 직접 입력해 주세요.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("📇 주소록에서 불러오기") }
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = phone,

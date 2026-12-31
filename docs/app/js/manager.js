@@ -74,7 +74,7 @@ export async function renderManager(root, { session, onLogout }) {
   function showReapprovalModal(b) {
     const waiting = b.isApprovalWaiting;
     const body = el("div", {}, [
-      el("div", { class: "row mb6" }, [el("strong", { text: b.displayTeamName }), waiting ? Pill.amber("승인 대기(신청함)") : (b.isRejected ? Pill.red("거절됨") : Pill.amber("승인 대기(신청 전)"))]),
+      el("div", { class: "row row-wrap mb6" }, [el("strong", { text: b.displayTeamName }), waiting ? Pill.amber("승인 대기(신청함)") : (b.isRejected ? Pill.red("거절됨") : Pill.amber("승인 대기(신청 전)"))]),
       el("p", { class: "pre", text: b.isRejected
         ? "지사·소팀장 정보가 변경되었거나 마스터 승인이 해제되었습니다.\n아래 [재승인 요청하기] 버튼을 눌러 마스터 승인을 받아 주세요."
         : waiting
@@ -716,6 +716,36 @@ export async function renderManager(root, { session, onLogout }) {
     const areaIn = textInput({ placeholder: "예: 무주", maxlength: "20" }); areaIn.value = area; areaIn.addEventListener("input", () => { area = areaIn.value; });
     const dnIn = textInput({ placeholder: "예: 홍길동", maxlength: "30" }); dnIn.value = driverName; dnIn.addEventListener("input", () => { driverName = dnIn.value; });
     const phIn = el("input", { type: "tel", class: "input", placeholder: "010-1234-5678", inputmode: "tel" }); phIn.value = phone; phIn.addEventListener("input", () => { phone = phIn.value; });
+    // v1.2.11: [📇 주소록에서 불러오기] — Contacts Picker API(navigator.contacts.select) 지원 브라우저(Android Chrome 등)에서
+    //   연락처를 고르면 이름·전화번호(+82→0 정리, 010-XXXX-XXXX)를 자동 입력합니다. 미지원 환경은 안내 토스트만 표시합니다.
+    const contactBtn = el("button", {
+      type: "button", class: "btn btn-outline btn-sm", text: "📇 주소록에서 불러오기",
+      on: { click: async () => {
+        if (!(navigator.contacts && typeof navigator.contacts.select === "function")) {
+          toast("이 브라우저는 주소록 불러오기를 지원하지 않습니다. 번호를 직접 입력해 주세요.", "error");
+          return;
+        }
+        try {
+          const list = await navigator.contacts.select(["name", "tel"], { multiple: false });
+          const c = list && list[0];
+          if (!c) return;
+          const rawName = Array.isArray(c.name) ? (c.name.find((n) => n && n.trim()) || "") : (c.name || "");
+          const rawTel = Array.isArray(c.tel) ? (c.tel.find((t) => t && t.trim()) || "") : (c.tel || "");
+          const digits = normalizePhone(rawTel);
+          if (!digits) {
+            toast("연락처에서 전화번호를 읽지 못했습니다. 번호를 직접 입력해 주세요.", "error");
+            return;
+          }
+          phone = prettyPhone(digits);
+          phIn.value = phone;
+          if (rawName.trim()) { driverName = rawName.trim().slice(0, 30); dnIn.value = driverName; }
+          toast("주소록에서 불러왔습니다.", "ok");
+        } catch (e) {
+          if (e && e.name === "AbortError") return; // 사용자가 선택 창을 닫은 경우
+          toast("주소록을 불러오지 못했습니다. 번호를 직접 입력해 주세요.", "error");
+        }
+      } },
+    });
     const pinIn = el("input", { type: "password", class: "input", inputmode: "numeric", maxlength: "4", placeholder: vehicle ? "변경할 때만 입력" : "선택 (없으면 비워두세요)" });
     pinIn.addEventListener("input", () => { pinIn.value = pinIn.value.replace(/\D/g, "").slice(0, 4); pin = pinIn.value; });
     let clearChk = null;
@@ -729,6 +759,7 @@ export async function renderManager(root, { session, onLogout }) {
     const body = el("div", {}, [
       el("div", { class: "row" }, [el("div", { class: "grow" }, [field("호출부호 (필수)", csIn)]), el("div", { class: "grow" }, [field("담당지역", areaIn)])]),
       field("대상자 이름 (선택)", dnIn),
+      el("div", { class: "row row-wrap mt6", style: { marginBottom: "4px" } }, [contactBtn]),
       field("대상자 핸드폰번호 (필수 · 가입 인증 기준)", phIn),
       field(vehicle ? "새 PIN 4자리 (변경 시에만)" : "PIN 4자리 (선택)", pinIn),
       vehicle ? el("label", { class: "check-row" }, [clearChk, el("span", { text: "PIN 사용 안 함" })]) : null,

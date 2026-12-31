@@ -283,8 +283,13 @@ fun MasterDashboardScreen(
                                                         PillBlueFg,
                                                     )
                                                     Spacer(Modifier.width(6.dp))
-                                                    Text(req.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                                                    Spacer(Modifier.weight(1f))
+                                                    // v1.2.11: 이름이 길어도 양쪽 배지가 좁아지지 않게 이름 영역이 남는 폭을 차지
+                                                    Text(
+                                                        req.name,
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
                                                     if (req.phoneMatched) StatusPill("번호 일치", PillGreenBg, PillGreenFg)
                                                     else StatusPill("번호 불일치", PillRedBg, PillRedFg)
                                                 }

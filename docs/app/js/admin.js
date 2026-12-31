@@ -568,7 +568,7 @@ async function renderHqAdminsTab(host, { token, session, isMaster }) {
       const statusPill = admin.isApproved ? Pill.green("승인됨") : admin.isRejected ? Pill.red("거절됨") : admin.isApprovalWaiting ? Pill.amber("승인 대기(신청함)") : Pill.amber("승인 대기(신청 전)");
       const c = card(el("div", { class: "row row-between" }, [
         el("div", { class: "grow" }, [
-          el("div", { class: "row" }, [el("strong", { class: "title", style: { margin: 0 }, text: admin.name }), session.role === "hq" && admin.phone === session.phone ? Pill.blue("나") : null]),
+          el("div", { class: "row row-wrap" }, [el("strong", { class: "title", style: { margin: 0 }, text: admin.name }), session.role === "hq" && admin.phone === session.phone ? Pill.blue("나") : null]),
           el("div", { class: "small muted", text: `${prettyPhone(admin.phone)} · PIN ${admin.pinHash ? "설정됨" : "없음"}` }),
         ]),
         statusPill,

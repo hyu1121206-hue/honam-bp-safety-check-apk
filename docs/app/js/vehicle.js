@@ -235,7 +235,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       bodyEl.appendChild(card(
         el("div", { class: "row row-between" }, [
           el("span", { class: "small muted", text: "오늘 알림" }),
-          el("div", { class: "row" }, [Pill.gray("발송 알림 없음"), el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+          el("div", { class: "row row-wrap" }, [Pill.gray("발송 알림 없음"), el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
         ]),
         el("div", { class: "title", style: { margin: "8px 0 0" }, text: "🔕 오늘 발송된 안전 알림이 없습니다." }),
         el("div", { class: "small muted mt6", text: `${rl}${ri} 오늘 안전 알림을 등록하지 않았습니다. 소팀장이 알림을 등록하면 이 화면과 [안전체크] 탭에 표시됩니다.` }),
@@ -252,7 +252,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       bodyEl.appendChild(card(
         el("div", { class: "row row-between" }, [
           el("span", { class: "small muted", text: "오늘 알림 시각" + (todayRounds.length > 1 ? ` · 오늘 ${todayRounds.length}회차` : "") }),
-          el("div", { class: "row" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+          el("div", { class: "row row-wrap" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
         ]),
         el("div", { class: "big-time", text: (cur && cur.time) || "미설정" }),
         (!sc && !(cur && cur.submission)) ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${rl}${ri} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
@@ -807,7 +807,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       h.checkedItems.forEach((t) => body.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "✓ " + t })));
     }
     body.appendChild(el("div", { class: "small mt6", text: `✓ '${CONFIRM_TEXT}' 입력 완료 (${h.confirmText})` }));
-    if (h.weather) body.appendChild(el("div", { class: "row mt6" }, [el("span", { class: "small muted", text: "날씨·환경" }), Pill.blue(h.weather)]));
+    if (h.weather) body.appendChild(el("div", { class: "row row-wrap mt6" }, [el("span", { class: "small muted", text: "날씨·환경" }), Pill.blue(h.weather)]));
     if (h.memo) body.appendChild(el("div", { class: "small mt6", text: "특이사항: " + h.memo }));
     if (h.hasPhoto) {
       body.appendChild(el("div", { class: "field-label mt6", text: "현장 사진 (눌러서 확대)" }));
@@ -977,7 +977,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         items.push(el("div", { class: "field-label mt10", text: "체크리스트" }));
         for (const t of sub.checkedItems) items.push(el("div", { class: "small", text: "✓ " + t }));
       }
-      if (sub.weather) items.push(el("div", { class: "row mt6" }, [el("span", { class: "small muted", text: "날씨·환경" }), Pill.blue(sub.weather)]));
+      if (sub.weather) items.push(el("div", { class: "row row-wrap mt6" }, [el("span", { class: "small muted", text: "날씨·환경" }), Pill.blue(sub.weather)]));
       if (sub.hasPhoto) items.push(el("div", { class: "mt6" }, [
         el("div", { class: "field-label", text: "현장 사진 (눌러서 확대)" }),
         el("img", { class: "photo-preview", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => zoomPhoto(sub.photoBase64) } }),

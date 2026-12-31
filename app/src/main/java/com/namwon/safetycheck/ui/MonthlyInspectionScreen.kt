@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -148,6 +150,7 @@ fun InspectionPhotoDialog(insp: MonthlyInspection, index: Int, onDismiss: () -> 
 }
 
 /** 점검 상세 다이얼로그 — 전체 항목별 결과 · 기타 메모 · 사진 확대/다운로드/공유 (+ 내용 수정) */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspectionDetailDialog(
     branchName: String,
@@ -210,7 +213,11 @@ fun InspectionDetailDialog(
                             }
                             if (insp.type == "blackbox") {
                                 Spacer(Modifier.height(4.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                // v1.2.11: 배지 2개가 한 줄에 안 들어가면 배지 단위로 줄바꿈(세로 글자 찌그러짐 방지)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     StatusPill("블랙박스 종류 ${insp.blackboxType.ifBlank { "-" }}", PillBlueBg, PillBlueFg)
                                     StatusPill("버전 일자 ${insp.versionDate.ifBlank { "-" }}", PillGrayBg, PillGrayFg)
                                 }
@@ -676,6 +683,7 @@ private fun InspectionBanner(text: String, bg: Color, fg: Color) {
 }
 
 /* ======================= 관리자: 점검 탭 (소팀장 · 본부 · 마스터 공용) ======================= */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: String? = null) {
     val context = LocalContext.current
@@ -828,7 +836,11 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
                     }
                     if (insp.type == "blackbox") {
                         Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // v1.2.11: 배지 2개가 한 줄에 안 들어가면 배지 단위로 줄바꿈(세로 글자 찌그러짐 방지)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             StatusPill("종류 ${insp.blackboxType.ifBlank { "-" }}", PillBlueBg, PillBlueFg)
                             StatusPill("버전 일자 ${insp.versionDate.ifBlank { "-" }}", PillGrayBg, PillGrayFg)
                         }
