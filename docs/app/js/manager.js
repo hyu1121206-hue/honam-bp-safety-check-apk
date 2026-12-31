@@ -1,5 +1,5 @@
 // 지사팀장(소팀장) 화면 — 오늘 현황 / 알림 시간표 / 차량 관리 / 체크리스트 / 보안 잠금
-import { MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES } from "./config.js";
+import { MAX_SAFETY_MESSAGES, MAX_SAFETY_MESSAGE_LENGTH, DEFAULT_SAFETY_MESSAGES, seasonalSafetyTemplate } from "./config.js";
 import {
   el, clear, card, banner, button, Pill, toast, showModal, confirmDialog, field, textInput,
   dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
@@ -339,11 +339,14 @@ export async function renderManager(root, { session, onLogout }) {
     return () => { try { unsubVehicles(); } catch {} };
   }
 
-  /* ================= 탭 2: 알림 시간표 (v1.0.8 — 스케줄 시작 + 요청 리스트) ================= */
+  /* ================= 탭 2: 알림 시간표 (v1.0.8 — 스케줄 시작 + 요청 리스트 · v1.2.3 계절×주야 자동 문구) ================= */
   async function renderScheduleTab(host, token) {
+    const initTpl = seasonalSafetyTemplate(today(), "");
     const state = {
       schedules: [], loading: true, message: null, info: null,
-      selectedDate: today(), time: "", msgs: [...DEFAULT_SAFETY_MESSAGES], saving: false,
+      selectedDate: today(), time: "", msgs: [...initTpl.messages], saving: false,
+      // v1.2.3: 계절×주야 자동 템플릿 — 사용자가 문구를 직접 수정하기 전에는 날짜/시각 변경 시 자동으로 다시 채운다
+      autoFilled: true, templateKey: initTpl.key, templateNote: null,
       showRandom: false, rangeStart: "04:00", rangeEnd: "06:00", generating: false,
     };
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
@@ -391,6 +394,14 @@ export async function renderManager(root, { session, onLogout }) {
       clear(rootEl);
       const tNow = today();
       if (state.selectedDate < tNow) state.selectedDate = tNow;
+      // v1.2.3: 날짜·발송 시각이 바뀌면 계절×주야 템플릿 재적용 (수정 전에만 자동 · 수정 후에는 🔄 버튼)
+      const tpl = seasonalSafetyTemplate(state.selectedDate, state.time);
+      if (state.autoFilled && tpl.key !== state.templateKey) {
+        state.msgs = [...tpl.messages];
+        state.templateKey = tpl.key;
+        state.templateNote = `계절·주야가 바뀌어 안전 문구를 '${tpl.title}' 템플릿으로 자동으로 채웠습니다.`;
+      }
+      const tplOutdated = !state.autoFilled && tpl.key !== state.templateKey;
       rootEl.appendChild(el("div", { class: "title", text: "알림 시간표 · 스케줄 시작" }));
       rootEl.appendChild(el("div", { class: "small muted mb6", text: `날짜와 시각(주간·야간 모두 가능), 안전 문구(최대 ${MAX_SAFETY_MESSAGES}개)를 정하고 [스케줄 시작]을 누르면 그 날짜·시각에 안전점검 알림이 발송됩니다.` }));
       if (state.message) rootEl.appendChild(banner(state.message, "error"));
@@ -432,10 +443,34 @@ export async function renderManager(root, { session, onLogout }) {
       if (timePassedToday) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하세요." }));
       if (dupTime) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `이미 같은 날짜·시각(${state.selectedDate} ${state.time})에 예약이 있습니다. 아래 요청 리스트에서 취소 후 다시 등록하세요.` }));
 
-      // ---- 3) 안전 문구 (최대 5개) + 템플릿 ----
-      form.appendChild(el("div", { class: "mt10" }, [buildSafetyMessageEditor({
+      // ---- 3) 안전 문구 (최대 5개) + 계절×주야 자동 템플릿 + 템플릿 ----
+      form.appendChild(el("div", { class: "mt10" }, [
+        el("div", { class: "row row-between" }, [
+          el("div", { class: "grow" }, [
+            el("div", { class: "field-label", style: { margin: 0 }, text: `계절·주야 자동 템플릿: ${tpl.title}` }),
+            el("div", { class: "field-hint", text: "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 5칸을 채웁니다. 실시간 기온·날씨는 넣지 않습니다." }),
+          ]),
+        ]),
+        el("div", { class: "mt6" }, [button("🔄 계절·주야 자동 문구 채우기", () => {
+          state.msgs = [...tpl.messages];
+          state.autoFilled = true;
+          state.templateKey = tpl.key;
+          state.templateNote = `'${tpl.title}' 템플릿으로 안전 문구 5칸을 채웠습니다.`;
+          state.message = null;
+          render();
+          toast(`'${tpl.title}' 템플릿을 채웠습니다.`, "ok");
+        }, "tonal", { class: "btn btn-tonal btn-block" })]),
+        state.templateNote ? el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: state.templateNote }) : null,
+        tplOutdated ? el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `날짜·시각에 맞는 '${tpl.title}' 템플릿이 있습니다. 이미 수정한 문구가 있어 자동으로 바꾸지 않았습니다 — [🔄 계절·주야 자동 문구 채우기]를 누르면 새 템플릿으로 채워집니다.` }) : null,
+      ]));
+      form.appendChild(el("div", { class: "mt6" }, [buildSafetyMessageEditor({
         messages: state.msgs, label: `3. 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)`,
-        onChange: (next, quiet) => { state.msgs = next; if (!quiet) render(); },
+        onChange: (next, quiet) => {
+          state.msgs = next;
+          state.autoFilled = false;
+          state.templateNote = null;
+          if (!quiet) render();
+        },
       })]));
       const messagesBlank = !state.msgs.some((m) => m.trim());
       if (messagesBlank) form.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "안전 문구를 최소 1개 입력하세요." }));
@@ -453,6 +488,8 @@ export async function renderManager(root, { session, onLogout }) {
         state.message = null;
         state.info = `${dayLabel(state.selectedDate)} ${state.time} (${core.isDaytime(state.time) ? "주간" : "야간"}) 스케줄을 등록했습니다.`;
         state.time = "";
+        state.autoFilled = true; // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화
+        state.templateNote = null;
         await reload();
         render();
         toast("스케줄을 등록했습니다.", "ok");

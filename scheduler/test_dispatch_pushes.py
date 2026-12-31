@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""dispatch_pushes.py 단위 테스트 (v1.2.3 — 1차·재알림 동시 발송 방지).
+
+실행:
+    python3 scheduler/test_dispatch_pushes.py
+    (또는) python3 -m unittest discover -s scheduler -p "test_*.py"
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import dispatch_pushes as dp  # noqa: E402
+
+
+# ------------------------- 가짜 Firestore -------------------------
+class _FakeRef:
+    def __init__(self, store, coll, doc_id, notifier):
+        self._store = store
+        self._coll = coll
+        self._id = doc_id
+        self._notifier = notifier
+
+    def update(self, patch):
+        self._store.setdefault(self._coll, {}).setdefault(self._id, {}).update(patch)
+        self._notifier()
+
+    def set(self, data):
+        self._store.setdefault(self._coll, {})[self._id] = dict(data)
+        self._notifier()
+
+    def get(self):
+        data = self._store.get(self._coll, {}).get(self._id)
+        return _FakeDocSnap(self._id, data, self._ref())
+
+    def _ref(self):
+        return _FakeRef(self._store, self._coll, self._id, self._notifier)
+
+
+class _FakeDocSnap:
+    def __init__(self, doc_id, data, ref):
+        self.id = doc_id
+        self._data = data
+        self.reference = ref
+
+    @property
+    def exists(self):
+        return self._data is not None
+
+    def to_dict(self):
+        return dict(self._data or {})
+
+
+class _FakeQuery:
+    def __init__(self, store, coll, filters, notifier):
+        self._store = store
+        self._coll = coll
+        self._filters = filters
+        self._notifier = notifier
+
+    def where(self, field, op, value):
+        assert op == "==", f"unsupported op {op}"
+        return _FakeQuery(self._store, self._coll, self._filters + [(field, value)], self._notifier)
+
+    def stream(self):
+        out = []
+        for doc_id, data in list(self._store.get(self._coll, {}).items()):
+            if all(data.get(f) == v for f, v in self._filters):
+                out.append(_FakeDocSnap(doc_id, data, _FakeRef(self._store, self._coll, doc_id, self._notifier)))
+        return iter(out)
+
+    def document(self, doc_id):
+        return _FakeRef(self._store, self._coll, doc_id, self._notifier)
+
+
+class _FakeCollection(_FakeQuery):
+    def __init__(self, store, coll, notifier):
+        super().__init__(store, coll, [], notifier)
+
+    def document(self, doc_id):
+        return _FakeRef(self._store, self._coll, doc_id, self._notifier)
+
+
+class FakeDB:
+    def __init__(self):
+        self.store = {}
+
+    def collection(self, name):
+        return _FakeCollection(self.store, name, lambda: None)
+
+    # 편의
+    def put(self, coll, doc_id, data):
+        self.store.setdefault(coll, {})[doc_id] = dict(data)
+
+    def get(self, coll, doc_id):
+        return self.store.get(coll, {}).get(doc_id)
+
+    def coll(self, coll):
+        return self.store.get(coll, {})
+
+
+class FakeFirestoreModule:
+    SERVER_TIMESTAMP = "__SERVER_TIMESTAMP__"
+
+
+class FakeMessagingModule:
+    pass
+
+
+class _BaseTest(unittest.TestCase):
+    def setUp(self):
+        self.db = FakeDB()
+        self.sent = []          # send_to_tokens 호출 기록: (tokens, title, body, data)
+        self.logs = []          # push_logs 기록
+        self.now_ms = None
+
+        # 2026-12-31 18:00 · 남원 지사 예약 1건
+        self.db.put("daily_schedules", "zz_branch_2026-12-31", {
+            "branchId": "zz_branch",
+            "date": "2026-12-31",
+            "time": "18:00",
+            "status": "scheduled",
+            "safetyMessages": ["교차로 운전수칙 준수", "도로교통법규 철저 준수"],
+            "repeatIntervalMinutes": 5,
+            "maxRepeatCount": 6,
+            "repeatCount": 0,
+        })
+        self.db.put("vehicles", "v1", {"branchId": "zz_branch", "active": True, "fcmToken": "tok-1"})
+
+        self._orig = {}
+        self._patch("init_firebase", self._fake_init)
+        self._patch("fetch_active_vehicles", self._fake_vehicles)
+        self._patch("send_to_tokens", self._fake_send)
+        self._patch("send_web_pushes", lambda subs, title, body, data, tag: (0, 0, []))
+        self._patch("write_push_log", self._fake_log)
+
+    def tearDown(self):
+        for name, fn in self._orig.items():
+            setattr(dp, name, fn)
+
+    def _patch(self, name, fn):
+        self._orig[name] = getattr(dp, name)
+        setattr(dp, name, fn)
+
+    def _fake_init(self):
+        return self.db, FakeFirestoreModule, FakeMessagingModule
+
+    def _fake_vehicles(self, db, branch_id):
+        return [dict(v, _id=k) for k, v in db.coll("vehicles").items() if v.get("branchId") == branch_id and v.get("active")]
+
+    def _fake_send(self, messaging, tokens, title, body, data):
+        self.sent.append({"tokens": list(tokens), "title": title, "body": body, "data": dict(data)})
+        return len(tokens), 0, []
+
+    def _fake_log(self, db, firestore, payload, suffix=""):
+        log_id = f"{payload['date']}_{payload['branchId']}{suffix}"
+        self.logs.append(log_id)
+        db.put("push_logs", log_id, dict(payload))
+
+    def run_at(self, hhmm, *extra):
+        return dp.main(["--date", "2026-12-31", "--now", hhmm, "--skip-news-refresh", "--grace-minutes", "180", *extra])
+
+    def first_sends(self):
+        return [s for s in self.sent if "재알림" not in s["title"]]
+
+    def repeats(self):
+        return [s for s in self.sent if "재알림" in s["title"]]
+
+
+class JustSentExclusionTest(_BaseTest):
+    def test_first_send_does_not_immediately_repeat_in_same_run(self):
+        """18:00 예약을 18:07 에 1차 발송 → 같은 실행에서 재알림 1차가 나가면 안 된다(버그 재현/회귀)."""
+        self.run_at("18:07")
+        self.assertEqual(len(self.first_sends()), 1)
+        self.assertEqual(len(self.repeats()), 0, "같은 실행에서 재알림이 나가면 안 됨")
+        sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
+        self.assertEqual(sched["status"], "sent")
+        self.assertEqual(sched["repeatCount"], 0)
+        self.assertIn("sentAtMs", sched)
+        # 로그: 1차 로그만 있어야 함(_r1 로그 없음)
+        self.assertEqual(self.logs, ["2026-12-31_zz_branch"])
+
+    def test_repeat_starts_only_after_5_minutes_from_actual_send(self):
+        self.run_at("18:07")                      # 1차 발송 (sentAtMs = 18:07)
+        self.sent.clear(); self.logs.clear()
+
+        self.run_at("18:11")                      # 4분 경과 → 아직 재알림 없음
+        self.assertEqual(len(self.repeats()), 0)
+
+        self.run_at("18:12")                      # 5분 경과 → 재알림 1차
+        self.assertEqual(len(self.repeats()), 1)
+        self.assertIn("재알림 1차", self.repeats()[0]["title"])
+        self.assertEqual(self.db.get("daily_schedules", "zz_branch_2026-12-31")["repeatCount"], 1)
+
+        self.sent.clear()
+        self.run_at("18:16")                      # 9분 경과(1차 후 4분) → 아직 2차 아님
+        self.assertEqual(len(self.repeats()), 0)
+        self.run_at("18:17")                      # 10분 경과 → 2차
+        self.assertEqual(len(self.repeats()), 1)
+        self.assertIn("재알림 2차", self.repeats()[0]["title"])
+
+    def test_late_first_send_with_large_grace_still_no_same_run_repeat(self):
+        """18:59(허용 180분)에 처음 발송돼도 같은 실행에서 재알림이 튀지 않는다."""
+        self.run_at("18:59")
+        self.assertEqual(len(self.first_sends()), 1)
+        self.assertEqual(len(self.repeats()), 0)
+        self.assertEqual(self.db.get("daily_schedules", "zz_branch_2026-12-31")["repeatCount"], 0)
+
+    def test_dry_run_does_not_send_or_repeat(self):
+        self.run_at("18:07", "--dry-run")
+        self.assertEqual(len(self.sent), 0)
+        self.assertEqual(self.db.get("daily_schedules", "zz_branch_2026-12-31")["status"], "scheduled")
+
+    def test_push_data_has_go_check_and_urgent_channel(self):
+        self.run_at("18:07")
+        self.assertEqual(self.sent[0]["data"].get("go"), "check")
+        self.assertEqual(dp.CHANNEL_ID, "honam_safety_urgent_v2")
+
+
+class LegacyScheduleTest(_BaseTest):
+    def test_legacy_sent_schedule_without_sent_at_uses_time_fallback(self):
+        """v1.2.2 이전에 sent 된 문서(sentAtMs/sentAt 없음)는 예약 시각 기준으로 계산(기존 동작 유지)."""
+        sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
+        sched["status"] = "sent"
+        self.run_at("18:07")                      # 7분 경과 → 1차
+        self.assertEqual(len(self.repeats()), 1)
+        self.assertIn("재알림 1차", self.repeats()[0]["title"])
+
+    def test_sent_at_as_datetime_is_used(self):
+        sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
+        sched["status"] = "sent"
+        # 2026-12-31 18:05 KST = 09:05 UTC
+        sched["sentAt"] = datetime(2026, 12, 31, 9, 5, tzinfo=timezone.utc)
+        self.run_at("18:07")                      # 2분 경과 → 아직
+        self.assertEqual(len(self.repeats()), 0)
+        self.run_at("18:10")                      # 5분 경과 → 1차
+        self.assertEqual(len(self.repeats()), 1)
+
+
+class ComputeRepeatDueTest(unittest.TestCase):
+    def test_pure_function(self):
+        base = {"time": "18:00", "repeatCount": 0}
+        now_ms = int(datetime(2026, 12, 31, 18, 7, tzinfo=timezone.utc).timestamp() * 1000)
+        sent_ms = now_ms - 7 * 60000
+        sched = dict(base, sentAtMs=sent_ms)
+        self.assertIsNone(dp.compute_repeat_due(sched, sent_ms + 4 * 60000, 0, 5, 6))  # 4분
+        self.assertEqual(dp.compute_repeat_due(sched, sent_ms + 5 * 60000, 0, 5, 6), 1)
+        self.assertEqual(dp.compute_repeat_due(sched, sent_ms + 12 * 60000, 0, 5, 6), 2)
+        self.assertEqual(dp.compute_repeat_due(sched, sent_ms + 60 * 60000, 0, 5, 6), 6)  # max 도달
+        self.assertIsNone(dp.compute_repeat_due(dict(sched, repeatCount=6), now_ms, 0, 5, 6))
+        # 예약 시각 기준 폴백
+        self.assertEqual(dp.compute_repeat_due(base, now_ms, 18 * 60 + 7, 5, 6), 1)
+        self.assertIsNone(dp.compute_repeat_due(base, now_ms, 18 * 60 + 4, 5, 6))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

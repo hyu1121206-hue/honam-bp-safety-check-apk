@@ -305,7 +305,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         val extras = intent.extras
-        if (extras != null && extras.getString("type") == "daily_check") {
+        // v1.2.3: 알림 탭 → 차량 '안전체크' 탭 직행 (type=daily_check 또는 go=check extra)
+        if (extras != null && (extras.getString("type") == "daily_check" || extras.getString("go") == "check")) {
             checkAlertState.value = CheckAlert(extras.getString("date"), extras.getString("time"))
         }
     }

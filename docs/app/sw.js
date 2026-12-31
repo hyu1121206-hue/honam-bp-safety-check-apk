@@ -15,8 +15,10 @@
            ?mode=admin 으로 해제) · 차량 초대 문자·선택 페이지 링크에 ?mode=vehicle 자동 포함.
    v122-1: v1.2.2 — 차량 가입 상태 판정 수정(웹앱 로그인도 가입 완료) · 실시간 로그인 상태 배지(초록 ● 로그인됨 / 빨강 ● 미로그인) ·
            [로그인 기록] 팝업(vehicle_login_logs) · 호출부호 중복 표기 정리 · 알림 시간표 빠른 시각(02/04/06/12/14/18/22시) ·
-           주간 07:00~18:59 / 야간 19:00~06:59 로 기준 변경. */
-const CACHE = 'honam-safety-on-pwa-v122-1';
+           주간 07:00~18:59 / 야간 19:00~06:59 로 기준 변경.
+   v123-1: v1.2.3 — 재난문자급 긴급 알림(강한 진동 패턴 vibrate [500,150,500,150,500,150,800] · requireInteraction · renotify) ·
+           알림 클릭 시 /app/?mode=vehicle&go=check 로 차량 '안전체크' 탭 직행(열려 있는 창은 포커스 + postMessage). */
+const CACHE = 'honam-safety-on-pwa-v123-1';
 const SHELL = [
   './',
   './index.html',
@@ -107,7 +109,9 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-/* ---------------- 웹 푸시: 잠금화면 알림 표시 ---------------- */
+/* ---------------- 웹 푸시: 잠금화면 알림 표시 (v1.2.3 재난문자급 긴급 스타일) ---------------- */
+const URGENT_VIBRATE = [500, 150, 500, 150, 500, 150, 800];
+
 self.addEventListener('push', (event) => {
   let payload = {};
   try { payload = event.data ? event.data.json() : {}; }
@@ -117,11 +121,11 @@ self.addEventListener('push', (event) => {
   const title = (payload && payload.title) || '🚨 호남안전ON — 오늘의 안전점검';
   const body = (payload && payload.body) || "오늘의 안전점검을 확인하고 '확인완료'를 입력해 주세요.";
   const scopeUrl = self.registration.scope;
-  const qs = [];
-  qs.push('push=1');
+  // v1.2.3: 알림 클릭 → 차량 '안전체크' 탭 직행 (/app/?mode=vehicle&go=check)
+  const qs = ['mode=vehicle', 'go=check', 'push=1'];
   if (data.date) qs.push('date=' + encodeURIComponent(data.date));
   if (data.time) qs.push('time=' + encodeURIComponent(data.time));
-  const targetUrl = (payload && payload.url) || new URL('./?tab=vehicle&' + qs.join('&'), scopeUrl).href;
+  const targetUrl = (payload && payload.url) || new URL('./?' + qs.join('&'), scopeUrl).href;
   const iconUrl = new URL('../assets/icon-192.png', scopeUrl).href;
   const tag = (payload && payload.tag) || ('honam-safety-' + (data.date || 'today') + '-' + (data.repeatRound || '1'));
 
@@ -131,25 +135,40 @@ self.addEventListener('push', (event) => {
       icon: iconUrl,
       badge: iconUrl,
       tag,
-      renotify: true,
+      vibrate: URGENT_VIBRATE,          // 긴급 재난문자 스타일 강한 진동
+      requireInteraction: true,         // 사용자가 직접 누르기 전까지 상단 배너 유지
+      renotify: true,                   // 재알림(같은 tag) 시 다시 진동·소리
       data: Object.assign({ url: targetUrl, title, body }, data),
     })
   );
 });
 
-/* ---------------- 웹 푸시: 알림 탭 → 호남안전ON 웹앱 열기/포커스 ---------------- */
+/* ---------------- 웹 푸시: 알림 탭 → 호남안전ON 열기/포커스 후 안전체크 탭 직행 ---------------- */
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
   const scopeUrl = self.registration.scope;
-  const targetUrl = data.url || new URL('./?tab=vehicle&push=1', scopeUrl).href;
+  const targetUrl = data.url || new URL('./?mode=vehicle&go=check&push=1', scopeUrl).href;
   event.waitUntil((async () => {
     try {
       const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const c of all) {
         if (c.url && c.url.indexOf(scopeUrl) === 0) {
           try { await c.focus(); } catch (e) {}
-          if ('navigate' in c) { try { await c.navigate(targetUrl); } catch (e) {} }
+          // 열려 있는 창에는 postMessage 로 '안전체크' 탭 직행 요청 → 확인(ACK)이 오면 새로고침 없이 처리,
+          // 응답이 없으면(구버전 화면 등) go=check 주소로 이동시킵니다.
+          let acked = false;
+          try {
+            if (c.postMessage) {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = (ev) => {
+                if (ev && ev.data && ev.data.type === 'OPEN_SAFETY_CHECK_ACK') acked = true;
+              };
+              c.postMessage({ type: 'OPEN_SAFETY_CHECK', date: data.date || '', time: data.time || '', url: targetUrl }, [channel.port2]);
+              await new Promise((resolve) => setTimeout(resolve, 400));
+            }
+          } catch (e) {}
+          if (!acked && 'navigate' in c) { try { await c.navigate(targetUrl); } catch (e) {} }
           return;
         }
       }

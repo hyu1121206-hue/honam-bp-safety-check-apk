@@ -1,12 +1,15 @@
 package com.namwon.safetycheck.service
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -16,16 +19,29 @@ import com.namwon.safetycheck.R
 
 /**
  * 호남안전ON 알림 채널/로컬 알림 도우미.
- * 알림을 누르면 MainActivity 로 [type=daily_check, date, time] extras 가 전달되어
- * 차량 사용자는 오늘의 안전 문구·체크리스트·"확인완료" 입력 화면으로 바로 들어갑니다.
+ * 알림을 누르면 MainActivity 로 [type=daily_check, date, time, go=check] extras 가 전달되어
+ * 차량 사용자는 오늘의 안전 문구·체크리스트·"확인완료" 입력 화면(안전체크 탭)으로 바로 들어갑니다.
+ *
+ * v1.2.3: 재난문자급 긴급 알림 채널 `honam_safety_urgent_v2` 추가
+ *  - 기존 채널(safety_daily_check)은 Android 가 앱 업데이트 후에도 중요도·소리를 바꿀 수 없으므로 새 채널 ID 가 필수
+ *  - IMPORTANCE_HIGH · AudioAttributes.USAGE_ALARM(알람 음량) · 기본 알람 톤(TYPE_ALARM, 없으면 TYPE_NOTIFICATION)
+ *  - 강한 진동 패턴 [0, 500, 150, 500, 150, 500, 150, 800]
+ *  - PRIORITY_MAX · CATEGORY_ALARM · VISIBILITY_PUBLIC · AUTO_CANCEL
  */
 object NotificationHelper {
     const val CHANNEL_ID = "safety_daily_check"
+    const val CHANNEL_ID_URGENT = "honam_safety_urgent_v2"
     const val NOTIFICATION_ID = 1001
+
+    /** 재난문자 스타일 강한 진동 패턴 (ms) */
+    val URGENT_VIBRATE: LongArray = longArrayOf(0, 500, 150, 500, 150, 500, 150, 800)
 
     fun createChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            // 기존 채널(호환 유지)
+            val legacy = NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.notification_channel_name),
                 NotificationManager.IMPORTANCE_HIGH,
@@ -33,8 +49,27 @@ object NotificationHelper {
                 description = context.getString(R.string.notification_channel_desc)
                 enableVibration(true)
             }
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
+            manager.createNotificationChannel(legacy)
+
+            // v1.2.3 긴급 채널 — 알람 음량(USAGE_ALARM) · 기본 알람 톤 · 강한 진동 · 잠금화면 전체 공개
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val urgent = NotificationChannel(
+                CHANNEL_ID_URGENT,
+                context.getString(R.string.notification_channel_urgent_name),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = context.getString(R.string.notification_channel_urgent_desc)
+                setSound(alarmUri, audioAttrs)
+                enableVibration(true)
+                vibrationPattern = URGENT_VIBRATE
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            manager.createNotificationChannel(urgent)
         }
     }
 
@@ -64,6 +99,7 @@ object NotificationHelper {
             putExtra("type", "daily_check")
             putExtra("date", date)
             putExtra("time", time)
+            putExtra("go", "check") // v1.2.3: 탭 시 차량 '안전체크' 탭 직행
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -72,12 +108,15 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID_URGENT)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVibrate(URGENT_VIBRATE)
             .setColor(ContextCompat.getColor(context, R.color.brand_navy))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

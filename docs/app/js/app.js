@@ -129,8 +129,35 @@ function checkSWUpdate() {
   }).catch(() => {});
 }
 
+/* ---------------- v1.2.3: 알림 클릭 → 차량 '안전체크' 탭 직행 ----------------
+   · 서비스워커(sw.js notificationclick)가 열려 있는 창에 postMessage({type:'OPEN_SAFETY_CHECK'}) 를 보내면
+     차량 화면이 바로 '안전체크' 탭으로 이동합니다(미제출 회차 1건이면 작성 모달).
+   · 창이 로그인 화면 등에 있으면 pendingOpenCheck 에 저장해 두었다가 차량 화면이 뜰 때 전달합니다.
+   · ?go=check 주소로 새 창이 열릴 때도 vehicle.js 가 같은 동작을 합니다. */
+let pendingOpenCheck = false;
+
+function queryRequestsCheck() {
+  try {
+    const p = new URLSearchParams(location.search);
+    return p.get("go") === "check" || p.get("push") === "1";
+  } catch { return false; }
+}
+
+function onServiceWorkerMessage(event) {
+  const d = event.data || {};
+  if (!d || d.type !== "OPEN_SAFETY_CHECK") return;
+  let opened = false;
+  if (typeof window.__honamOpenCheck === "function") {
+    try { opened = window.__honamOpenCheck(d) !== false; } catch { opened = false; }
+  }
+  if (!opened) pendingOpenCheck = true;
+  const port = event.ports && event.ports[0];
+  if (port) { try { port.postMessage({ type: "OPEN_SAFETY_CHECK_ACK", opened }); } catch {} }
+}
+
 function registerSW() {
   if (!("serviceWorker" in navigator)) return;
+  try { navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage); } catch {}
   // 새 서비스워커가 페이지를 넘겨받으면(controllerchange) → 사용자가 [업데이트 적용]을 누른 경우에만 1회 새로고침
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!applyingUpdate || reloading) return;
@@ -156,12 +183,19 @@ async function route(force = false) {
   if (!force && key === lastRouteKey) return;
   lastRouteKey = key;
   if (currentCleanup) { try { currentCleanup(); } catch {} currentCleanup = null; }
+  window.__honamOpenCheck = null;
   if (maintenanceOn && (!session || session.role !== "master")) { renderMaintenance(); return; }
   if (!session) { renderLogin(); return; }
   try {
-    if (session.role === "vehicle") currentCleanup = await renderVehicle(root, { session, onLogout: doLogout });
-    else if (session.role === "branch_manager") currentCleanup = await renderManager(root, { session, onLogout: doLogout });
-    else currentCleanup = await renderAdmin(root, { session, onLogout: doLogout });
+    if (session.role === "vehicle") {
+      const wantCheck = pendingOpenCheck || queryRequestsCheck();
+      pendingOpenCheck = false;
+      currentCleanup = await renderVehicle(root, { session, onLogout: doLogout, openCheckOnStart: wantCheck });
+    } else {
+      pendingOpenCheck = false;
+      if (session.role === "branch_manager") currentCleanup = await renderManager(root, { session, onLogout: doLogout });
+      else currentCleanup = await renderAdmin(root, { session, onLogout: doLogout });
+    }
   } catch (e) {
     clear(root);
     root.appendChild(el("div", { class: "page" }, [banner("화면을 표시하지 못했습니다: " + routeError(e), "error"), button("다시 시도", () => route(true), "primary")]));

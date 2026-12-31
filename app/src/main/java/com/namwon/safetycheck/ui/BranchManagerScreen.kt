@@ -76,6 +76,7 @@ import com.namwon.safetycheck.data.SafetyTemplate
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
+import com.namwon.safetycheck.data.seasonalSafetyTemplate
 import com.namwon.safetycheck.util.CsvExporter
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -817,9 +818,14 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val today = TimeUtils.today()
+    val initialTemplate = remember { seasonalSafetyTemplate(today, "") }
     var selectedDate by remember { mutableStateOf(today) }
     var time by remember { mutableStateOf("") }
-    var messages by remember { mutableStateOf(DEFAULT_SAFETY_MESSAGES) }
+    var messages by remember { mutableStateOf(initialTemplate.messages) }
+    // v1.2.3: 계절×주야 자동 템플릿 — 사용자가 문구를 직접 수정하기 전에는 날짜/시각 변경 시 자동으로 다시 채운다
+    var autoFilled by remember { mutableStateOf(true) }
+    var appliedTemplateKey by remember { mutableStateOf(initialTemplate.key) }
+    var templateNote by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -846,6 +852,16 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
     LaunchedEffect(today) { if (selectedDate < today) selectedDate = today }
 
     val daytime = repo.isDaytime(time)
+    // v1.2.3: 선택한 날짜(계절) × 발송 시각(주간/야간) 자동 문구 템플릿
+    val currentTemplate = seasonalSafetyTemplate(selectedDate, time)
+    val templateOutdated = !autoFilled && currentTemplate.key != appliedTemplateKey
+    LaunchedEffect(currentTemplate.key) {
+        if (autoFilled && currentTemplate.key != appliedTemplateKey) {
+            messages = currentTemplate.messages
+            appliedTemplateKey = currentTemplate.key
+            templateNote = "계절·주야가 바뀌어 안전 문구를 '${currentTemplate.title}' 템플릿으로 자동으로 채웠습니다."
+        }
+    }
     val timePassedToday = time.isNotEmpty() && selectedDate == today &&
         (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()
     val duplicateTime = time.isNotEmpty() && schedules.any { it.date == selectedDate && it.time == time }
@@ -948,12 +964,55 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                 )
             }
 
-            // 3) 안전 문구 (최대 5개) + 템플릿
+            // 3) 안전 문구 (최대 5개) + 계절×주야 자동 템플릿 + 템플릿
             Spacer(Modifier.height(12.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Text(
+                        "계절·주야 자동 템플릿: ${currentTemplate.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "선택한 날짜의 계절과 발송 시각(☀ 주간 07:00~18:59 / 🌙 야간 19:00~06:59)에 맞춰 안전 문구 5칸을 채웁니다. 실시간 기온·날씨는 넣지 않습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            messages = currentTemplate.messages
+                            autoFilled = true
+                            appliedTemplateKey = currentTemplate.key
+                            templateNote = "'${currentTemplate.title}' 템플릿으로 안전 문구 5칸을 채웠습니다."
+                            message = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("🔄 계절·주야 자동 문구 채우기") }
+                    templateNote?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                    if (templateOutdated) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "날짜·시각에 맞는 '${currentTemplate.title}' 템플릿이 있습니다. 이미 수정한 문구가 있어 자동으로 바꾸지 않았습니다 — [🔄 계절·주야 자동 문구 채우기]를 누르면 새 템플릿으로 채워집니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             SafetyMessageEditor(
                 repo = repo,
                 messages = messages,
-                onChange = { messages = it },
+                onChange = { messages = it; autoFilled = false; templateNote = null },
                 label = "3. 안전 문구 (최대 ${MAX_SAFETY_MESSAGES}개)",
             )
             if (messagesBlank) {
@@ -976,6 +1035,10 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                             safetyMessages = messages,
                         ).onSuccess {
                             info = "${TimeUtils.dayLabel(selectedDate)} ${time} (${if (daytime) "주간" else "야간"}) 스케줄을 등록했습니다."
+                            // v1.2.3: 등록 후에는 다시 오늘 날짜 기준 자동 템플릿으로 초기화
+                            time = ""
+                            autoFilled = true
+                            templateNote = null
                             reloadKey++
                         }.onFailure { message = it.message ?: "등록 실패" }
                         saving = false

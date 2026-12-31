@@ -39,7 +39,7 @@ function roundStatusPill(r) {
   return Pill.gray("알림 없음");
 }
 
-export async function renderVehicle(root, { session, onLogout }) {
+export async function renderVehicle(root, { session, onLogout, openCheckOnStart = false }) {
   const todayStr = today();
   const branchId = session.branchId, vehicleId = session.vehicleId;
 
@@ -50,9 +50,13 @@ export async function renderVehicle(root, { session, onLogout }) {
   let dialogOpen = false;
   let pushPromptChecked = false;
   let newsCheckBusy = false;
-  let openCheckOnStart = false;
+  // v1.2.3: 알림 클릭 → '안전체크' 탭 직행 (?go=check · ?push=1 · SW postMessage)
+  let pendingOpenCheck = !!openCheckOnStart;
   let extPopupShown = false;
-  try { openCheckOnStart = new URLSearchParams(location.search).get("push") === "1"; } catch { openCheckOnStart = false; }
+  try {
+    const p = new URLSearchParams(location.search);
+    if (p.get("go") === "check" || p.get("push") === "1") pendingOpenCheck = true;
+  } catch { pendingOpenCheck = !!openCheckOnStart; }
 
   clear(root);
   const bodyEl = el("div", { class: "page" });
@@ -114,21 +118,28 @@ export async function renderVehicle(root, { session, onLogout }) {
     }
     state.loading = false;
     render();
-    if (openCheckOnStart) {
-      // 알림(웹 푸시)을 눌러 들어온 경우 → 안전체크 탭의 미제출 회차 작성창을 바로 연다
-      openCheckOnStart = false;
-      try { history.replaceState(null, "", location.pathname); } catch {}
-      state.tab = "check";
-      render();
-      const target = computeRounds().filter((r) => r.isSent && !r.isSubmitted)
-        .sort((a, b) => ((b.schedule && b.schedule.sentAt) || 0) - ((a.schedule && a.schedule.sentAt) || 0))[0];
-      if (target) openCheckDialog(target, true);
-    }
+    if (pendingOpenCheck) runOpenCheck();
     if (!pushPromptChecked) {
       pushPromptChecked = true;
       showPushOnboardingPrompt(session, { onEnabled: () => { render(); } }).catch(() => {});
     }
     maybeShowExtinguisherPopup();
+  }
+
+  /* ---------------- v1.2.3: 알림 클릭 → 안전체크 탭 직행 ----------------
+     · ?go=check · ?push=1 주소, 또는 서비스워커의 OPEN_SAFETY_CHECK 메시지로 호출
+     · 미제출(발송됨·미제출) 회차가 정확히 1건이면 바로 작성 모달, 아니면 안전체크 탭 목록 */
+  function runOpenCheck() {
+    if (state.loading) { pendingOpenCheck = true; return true; }
+    pendingOpenCheck = false;
+    try { history.replaceState(null, "", location.pathname); } catch {}
+    state.tab = "check"; state.message = null; state.info = null;
+    render();
+    window.scrollTo({ top: 0 });
+    const targets = computeRounds().filter((r) => r.isSent && !r.isSubmitted)
+      .sort((a, b) => ((b.schedule && b.schedule.sentAt) || 0) - ((a.schedule && a.schedule.sentAt) || 0));
+    if (targets.length === 1) openCheckDialog(targets[0], true);
+    return true;
   }
 
   function computeRounds() {
@@ -1163,5 +1174,7 @@ export async function renderVehicle(root, { session, onLogout }) {
     showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }], onClose });
   }
 
+  // 서비스워커(알림 클릭) 메시지 수신용 핸들러 — 다른 화면으로 이동하면 app.js 가 정리
+  window.__honamOpenCheck = () => runOpenCheck();
   await load();
 }

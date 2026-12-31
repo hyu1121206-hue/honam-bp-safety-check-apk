@@ -29,7 +29,13 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
 푸시 내용:
   제목: "🚨 호남안전ON — 오늘의 안전점검" / "[재알림 N차] ..."
   본문: 지사팀장이 설정한 안전 문구(최대 5개) 중 첫 문구(+ "외 N건") + 확인 안내
-  데이터: type=daily_check, date, time, branchId → 알림 탭 시 앱 체크리스트 화면으로 바로 진입
+  데이터: type=daily_check, date, time, branchId, go=check → 알림 탭 시 앱 체크리스트 화면으로 바로 진입
+  채널: honam_safety_urgent_v2 (v1.2.3 · Android 재난문자급 긴급 알림 채널 — 알람 음량·강한 진동)
+
+== v1.2.3: 1차·재알림 동시 발송 방지 ==
+  - 1차 발송을 막 마친(이번 실행에서 status=sent 로 바뀐) 스케줄은 "just_sent_ids" 로 재알림 루프에서 제외합니다.
+  - 재알림 회차 계산은 예약 시각이 아니라 실제 1차 발송 시각(sentAtMs/sentAt) 기준 경과 분으로 합니다.
+    → 1차 발송 후 최소 repeatIntervalMinutes(기본 5분)이 지나야 재알림 1차가 나갑니다.
 
 환경 변수:
   FIREBASE_SERVICE_ACCOUNT : Firebase 서비스 계정 JSON 문자열 (GitHub Secrets)
@@ -55,7 +61,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
-CHANNEL_ID = "safety_daily_check"
+CHANNEL_ID = "honam_safety_urgent_v2"  # v1.2.3: Android 재난문자급 긴급 알림 채널(알람 음량·강한 진동)
 DEFAULT_GRACE_MINUTES = 180
 APP_NAME = "호남안전ON"
 DEFAULT_SAFETY_MESSAGE = "심야 지연출발 금지 · 출발 전 차량 점검 후 안전운행 하세요."
@@ -199,6 +205,57 @@ def log_suffix(date_str, branch_id, schedule_id, time_str, repeat_round=None):
     legacy_id = f"{branch_id}_{date_str}"
     slot = "" if (not schedule_id or schedule_id == legacy_id) else f"_{hhmm_of(time_str)}"
     return f"{slot}_r{repeat_round}" if repeat_round else slot
+
+
+def extract_sent_ms(schedule):
+    """스케줄 문서에서 실제 1차 발송 시각(epoch millis)을 꺼낸다.
+
+    - v1.2.3부터 1차 발송 시 `sentAtMs`(숫자)를 함께 저장
+    - 예전 문서 호환: `sentAt`(Firestore Timestamp 또는 숫자)
+    - 둘 다 없으면 None → 예약 시각 기준(기존 방식)으로 계산
+    """
+    raw = schedule.get("sentAtMs")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return int(raw)
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    sent_at = schedule.get("sentAt")
+    if sent_at is not None:
+        ts = getattr(sent_at, "timestamp", None)
+        if callable(ts):
+            try:
+                return int(ts() * 1000)
+            except Exception:  # noqa: BLE001
+                pass
+        if isinstance(sent_at, (int, float)) and not isinstance(sent_at, bool):
+            return int(sent_at)
+    return None
+
+
+def compute_repeat_due(schedule, now_ms, now_min, interval, max_repeat):
+    """재알림 회차(due_round)를 계산한다. 아직 보낼 때가 아니면 None.
+
+    - 실제 1차 발송 시각(sentAtMs/sentAt)이 있으면 그 시각 이후 경과 분으로 계산
+      (발송이 지연돼도 1차 발송 직후 같은 실행/직후 실행에 재알림이 튀지 않음)
+    - 없으면 예약 시각(now_min - sched_min) 기준
+    """
+    repeat_count = int(schedule.get("repeatCount") or 0)
+    if max_repeat <= 0 or repeat_count >= max_repeat:
+        return None
+    sent_ms = extract_sent_ms(schedule)
+    if sent_ms is not None:
+        elapsed_min = (now_ms - sent_ms) // 60000
+    else:
+        sched_min = hm_to_minutes(schedule.get("time") or "")
+        if sched_min is None:
+            return None
+        elapsed_min = now_min - sched_min
+    if elapsed_min < interval:
+        return None
+    due_round = min(max_repeat, int(elapsed_min) // interval)
+    if due_round <= repeat_count:
+        return None
+    return due_round
 
 
 def init_firebase():
@@ -399,6 +456,8 @@ def main(argv=None):
     # ==================== 1) 1차 예정 발송 ====================
     sent_total = 0
     web_sent_total = 0
+    # v1.2.3: 이번 실행에서 1차 발송(status=sent 로 전환)한 스케줄 ID — 재알림 루프에서 반드시 제외
+    just_sent_ids = set()
     schedule_snaps = list(
         db.collection("daily_schedules")
         .where("date", "==", date_str)
@@ -500,13 +559,16 @@ def main(argv=None):
             "date": date_str,
             "time": time_str,
             "branchId": branch_id,
+            "go": "check",  # v1.2.3: 알림 탭 → 차량 '안전체크' 탭 직행
         }
 
         if not vehicles and not web_subs:
+            just_sent_ids.add(snap.id)
             snap.reference.update(
                 {
                     "status": "sent",
                     "sentAt": firestore.SERVER_TIMESTAMP,
+                    "sentAtMs": now_ms,
                     "sentCount": 0,
                     "targetCount": 0,
                     "webSentCount": 0,
@@ -552,10 +614,12 @@ def main(argv=None):
             notes.append(f"만료된 웹 푸시 구독 {len(web_expired)}개 해제")
         note = " · ".join(notes)
 
+        just_sent_ids.add(snap.id)
         snap.reference.update(
             {
                 "status": "sent",
                 "sentAt": firestore.SERVER_TIMESTAMP,
+                "sentAtMs": now_ms,  # v1.2.3: 재알림 경과 시간 계산 기준(실제 1차 발송 시각)
                 "sentCount": success,
                 "failedCount": failed,
                 "targetCount": len(targets),
@@ -605,6 +669,10 @@ def main(argv=None):
             .stream()
         )
         for snap in sent_snaps:
+            if snap.id in just_sent_ids:
+                # v1.2.3: 이번 실행에서 방금 1차 발송한 스케줄 → 같은 실행 안에서 재알림 금지
+                print(f"- 재알림 제외 [{snap.id}] 이번 실행에서 1차 발송됨 → 최소 {DEFAULT_REPEAT_INTERVAL_MINUTES}분 뒤 재알림")
+                continue
             sched = snap.to_dict() or {}
             branch_id = sched.get("branchId") or snap.id.rsplit("_", 1)[0]
             time_str = sched.get("time") or ""
@@ -621,12 +689,12 @@ def main(argv=None):
             if max_repeat <= 0 or repeat_count >= max_repeat:
                 continue
 
-            delta = now_min - sched_min
-            if delta < interval:
+            # v1.2.3: 실제 1차 발송 시각(sentAtMs/sentAt) 이후 경과 분 기준 — 예약 시각 기준이면 지연 발송 직후 재알림이 튀는 버그
+            due_round = compute_repeat_due(sched, now_ms, now_min, interval, max_repeat)
+            if due_round is None:
                 continue
-            due_round = min(max_repeat, delta // interval)
-            if due_round <= repeat_count:
-                continue
+            sent_ms = extract_sent_ms(sched)
+            delta = ((now_ms - sent_ms) // 60000) if sent_ms is not None else (now_min - sched_min)
 
             vehicles = fetch_active_vehicles(db, branch_id)
             # v1.1.0: 이 회차(알림)의 제출 문서가 있는 차량만 제외 — 오전에 제출했어도 오후/야간 새 알림은 정상 발송
@@ -669,6 +737,7 @@ def main(argv=None):
                 "time": time_str,
                 "branchId": branch_id,
                 "repeatRound": str(due_round),
+                "go": "check",  # v1.2.3: 알림 탭 → 차량 '안전체크' 탭 직행
             }
             success, failed, invalid_vehicle_ids = send_to_tokens(messaging, tokens, title, body, data) if tokens else (0, 0, [])
             clear_invalid_tokens(db, invalid_vehicle_ids)

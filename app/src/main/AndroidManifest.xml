@@ -27,9 +27,10 @@
         android:theme="@style/Theme.SafetyCheck">
 
         <!-- FCM 기본 알림 채널 / 아이콘 (앱이 백그라운드일 때 시스템이 자동 표시) -->
+        <!-- v1.2.3: 재난문자급 긴급 알림 채널 (기존 채널은 중요도 변경 불가 → 새 ID) · 구버전 앱은 이 채널이 없으면 아래 기본값(safety_daily_check)으로 폴백 -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="safety_daily_check" />
+            android:value="honam_safety_urgent_v2" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_icon"
             android:resource="@drawable/ic_notification" />
