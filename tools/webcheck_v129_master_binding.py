@@ -21,6 +21,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 HQ_PHONE = "01000000012"
+TEMP_MASTER_PHONE = "01000000000"  # 임시 마스터 바인딩 식별자(실제 마스터 번호 아님 · restoreSession 은 phone 비어있으면 세션 무효)
 
 
 def s(v): return {"stringValue": v}
@@ -61,21 +62,27 @@ def main() -> int:
     if mode == "remove":
         n = 0
         for uid, f in run_query(token, "bindings", "role", "master"):
-            if f.get("phone", {}).get("stringValue", "") == "":
+            if f.get("phone", {}).get("stringValue", "") in ("", TEMP_MASTER_PHONE):
                 st, _ = call("DELETE", f"{BASE}/bindings/{uid}", token)
                 print("remove temp master binding:", uid, st)
                 n += 1
         print("removed temp master bindings:", n)
         return 0
 
-    # 1) 방금 로그인한 검증 본부의 브라우저 uid 찾기
-    cands = [(uid, f) for uid, f in run_query(token, "bindings", "phone", HQ_PHONE)
-             if f.get("role", {}).get("stringValue") == "hq"]
-    if not cands:
-        print("HQ binding not found for", HQ_PHONE)
-        return 1
-    uid, _ = sorted(cands, key=lambda x: x[1].get("createdAt", {}).get("timestampValue", ""))[-1]
-    print("browser uid (hq binding):", uid)
+    # 1) 이 브라우저의 바인딩 uid 찾기 — 이미 임시 마스터면 그 uid, 아니면 방금 로그인한 검증 본부 바인딩
+    temp = [(uid, f) for uid, f in run_query(token, "bindings", "role", "master")
+            if f.get("phone", {}).get("stringValue", "") in ("", TEMP_MASTER_PHONE)]
+    if temp:
+        uid = temp[0][0]
+        print("browser uid (existing temp master binding):", uid)
+    else:
+        cands = [(uid, f) for uid, f in run_query(token, "bindings", "phone", HQ_PHONE)
+                 if f.get("role", {}).get("stringValue") == "hq"]
+        if not cands:
+            print("HQ binding not found for", HQ_PHONE)
+            return 1
+        uid, _ = sorted(cands, key=lambda x: x[1].get("createdAt", {}).get("timestampValue", ""))[-1]
+        print("browser uid (hq binding):", uid)
 
     # 2) master_admin 해시 복사 (출력하지 않음)
     st, ma = call("GET", f"{BASE}/system_config/master_admin", token)
@@ -89,7 +96,7 @@ def main() -> int:
 
     # 3) 같은 uid 바인딩을 임시 마스터로 교체 (master_admin 문서는 그대로)
     st, res = call("PATCH", f"{BASE}/bindings/{urllib.parse.quote(uid, safe='')}", token, {"fields": {
-        "role": s("master"), "name": s(name), "phone": s(""),
+        "role": s("master"), "name": s(name), "phone": s(TEMP_MASTER_PHONE),
         "phoneHash": s(ph), "passwordHash": s(pw),
         "branchId": nullv(), "vehicleId": nullv(), "pinHash": nullv(), "createdAt": ts(),
     }})
