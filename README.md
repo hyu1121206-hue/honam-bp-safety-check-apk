@@ -302,6 +302,8 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 
 ## 변경 이력
 - **v1.0.7 (versionCode 8)** — 2026-12-31
+    - **차량 사진 = 특이사항 있을 때만(선택)**: 현장 사진 첨부는 평소 사진 없이도 제출되며 `특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)`으로 표기합니다. 폭설·결빙을 고르거나 특이사항 메모를 적은 경우에만 안내 문구가 뜨고, 사진이 없어도 제출이 막히지 않습니다(`firestore.rules` 의 폭설/결빙 사진 강제 조건 제거).
+    - **차량 사전 등록 즉시 사용**: 지사(소팀장)가 등록한 활성 차량(`vehicles`, `active == true`, 호출부호·핸드폰번호 일치)은 마스터·소팀장의 추가 승인 없이 바로 로그인·체크리스트를 사용합니다. 미등록 번호·호출부호 또는 비활성 차량은 그대로 차단됩니다(소팀명 입력은 선택).
     - **차량 화면 `오늘의 안전 뉴스` 추가(매일 자동 교체)**: Firestore `system_config/safety_news` 문서(`date`, `updatedAt`, `items[]` 최대 3건 — `title`, `source`, `youtubeUrl`, `videoId`, `summary`, `region`)를 **실시간 구독**해 차량 화면의 `오늘의 안전 뉴스` 카드 → **`▶ 오늘의 안전 뉴스 보기`** 다이얼로그에 출처·지역·제목·한 줄 요약 카드와 **`▶ 공식 영상 재생`**(공식 유튜브 임베드 WebView 재생 + `유튜브 앱·브라우저에서 열기` 폴백) 버튼을 표시합니다. 상단에 **`※ 출발 전·정차 중에만 시청해 주세요`** 안전 문구를 항상 표시하며, 관리자 메뉴는 노출되지 않습니다. 서버 문서만 매일 새 영상으로 바뀌면 앱 업데이트 없이 즉시 새 영상으로 교체됩니다.
     - **웹 푸시(Web Push · VAPID) 기반**: 웹앱(`docs/app/`)에 `알림 받기` (차량 화면 중심·소팀장 화면 포함) 버튼과 `sw.js` `push`/`notificationclick` 핸들러를 추가했습니다. 구독 정보는 `web_push_subscriptions/{uid}`에 저장하며, `scheduler/dispatch_pushes.py`가 기존 Android FCM과 같은 시각에 `pywebpush`로 웹 푸시도 발송합니다. `scheduler/update_safety_news.py`(스케줄러에 통합)가 매일 공식 방송사 유튜브 뉴스 2~3건을 골라 `system_config/safety_news`를 자동 갱신합니다.
     - **Firestore 규칙(v1.0.7 게시)**: `system_config/safety_news` 공개 읽기(쓰기는 마스터만, `updatedAt is int`), `web_push_subscriptions/{uid}` 본인 쓰기·본인/마스터 읽기.

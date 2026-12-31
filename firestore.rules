@@ -516,9 +516,7 @@ service cloud.firestore {
         && request.resource.data.weather is string && request.resource.data.weather.size() > 0
         && request.resource.data.workerName is string && request.resource.data.workerName.size() > 0
         && (request.resource.data.get('photoBase64', null) == null
-            || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000))
-        && (!(request.resource.data.weather in ['폭설', '결빙/빙판'])
-            || (request.resource.data.get('photoBase64', null) != null && request.resource.data.photoBase64.size() > 0));
+            || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000));
 
       // 수정(당일 재제출): 같은 이중 확인 조건을 다시 강제
       allow update: if dataAccessAllowed() && (
@@ -544,9 +542,7 @@ service cloud.firestore {
         && request.resource.data.weather is string && request.resource.data.weather.size() > 0
         && request.resource.data.workerName is string && request.resource.data.workerName.size() > 0
         && (request.resource.data.get('photoBase64', null) == null
-            || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000))
-        && (!(request.resource.data.weather in ['폭설', '결빙/빙판'])
-            || (request.resource.data.get('photoBase64', null) != null && request.resource.data.photoBase64.size() > 0));
+            || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000));
 
       allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }

@@ -526,18 +526,25 @@ fun VehicleChecklistScreen(
                             }
                         }
                     }
-                    val photoRequired = weather in PHOTO_REQUIRED_WEATHERS
-                    if (photoRequired) {
+                    val photoHint = weather in PHOTO_REQUIRED_WEATHERS || memo.isNotBlank()
+                    if (photoHint) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "'$weather' 선택 시 현장 사진 첨부가 필수입니다.",
-                            color = MaterialTheme.colorScheme.error,
+                            if (weather in PHOTO_REQUIRED_WEATHERS) "'$weather' 선택 · 특이사항이 있으면 현장 사진을 함께 첨부해 주세요 (선택)"
+                            else "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)",
+                            color = PillAmberFg,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text("현장 사진 (폭설·결빙 등 위험 환경이면 꼭 찍어 주세요)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text("특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "평소에는 사진 없이 제출됩니다. 사고·도로 이상·폭설·결빙 등 특이사항이 있을 때만 찍어 주세요.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(Modifier.height(6.dp))
                     if (photoBase64 != null) {
                         PhotoThumbnail(photoBase64 = photoBase64!!, size = 140, onClick = { zoomPhoto = photoBase64 })
@@ -615,14 +622,12 @@ fun VehicleChecklistScreen(
                 Spacer(Modifier.height(10.dp))
                 val remaining = templates.count { it.id !in checkedIds }
                 val msgsRemaining = msgs.indices.count { it !in checkedMsgIndices }
-                val photoRequired = weather in PHOTO_REQUIRED_WEATHERS
-                val photoOk = !photoRequired || photoBase64 != null
+                // 사진은 특이사항이 있을 때만 선택적으로 첨부 (평소에는 사진 없이도 제출 가능)
                 val isSubmitEnabled = workerName.isNotBlank() &&
                     templates.isNotEmpty() &&
                     remaining == 0 &&
                     msgsRemaining == 0 &&
                     weather.isNotEmpty() &&
-                    photoOk &&
                     confirmOk
 
                 Button(
@@ -677,7 +682,6 @@ fun VehicleChecklistScreen(
                         if (msgsRemaining > 0) add("안전 문구 체크 ${msgsRemaining}개 남음")
                         if (remaining > 0) add("체크리스트 ${remaining}개 남음")
                         if (weather.isEmpty()) add("날씨·환경 선택")
-                        if (photoRequired && photoBase64 == null) add("'$weather' 현장 사진 첨부")
                         if (!confirmOk) add("'$CONFIRM_TEXT' 입력")
                     }
                     Text(

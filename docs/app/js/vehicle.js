@@ -197,7 +197,7 @@ export async function renderVehicle(root, { session, onLogout }) {
 
   function renderForm(sub, msgs) {
     const f = formStore;
-    const photoRequired = PHOTO_REQUIRED_WEATHERS.includes(f.weather);
+    const photoHint = PHOTO_REQUIRED_WEATHERS.includes(f.weather) || !!(f.memo || "").trim();
 
     // ---- BP근무자 (매번 빈칸으로 시작) ----
     workerLabel = el("div", { class: "title", style: { margin: 0, color: f.workerName.trim() ? "var(--royal)" : "var(--red)" }, text: `BP근무자 ${f.workerName.trim() || "[이름 입력]"} 입니다` });
@@ -242,8 +242,9 @@ export async function renderVehicle(root, { session, onLogout }) {
       chipWrap.appendChild(el("button", { type: "button", class: `chip${f.weather === w ? " selected" : ""}`, text: w, on: { click: () => { f.weather = f.weather === w ? "" : w; render(); } } }));
     }
     wCard.appendChild(chipWrap);
-    if (photoRequired) wCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: `'${f.weather}' 선택 시 현장 사진 첨부가 필수입니다.` }));
-    wCard.appendChild(el("div", { class: "field-label mt10", text: "현장 사진 (폭설·결빙 등 위험 환경이면 꼭 찍어 주세요)" }));
+    if (photoHint) wCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, text: PHOTO_REQUIRED_WEATHERS.includes(f.weather) ? `'${f.weather}' 선택 · 특이사항이 있으면 현장 사진을 함께 첨부해 주세요 (선택)` : "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)" }));
+    wCard.appendChild(el("div", { class: "field-label mt10", text: "특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)" }));
+    wCard.appendChild(el("div", { class: "small muted", text: "평소에는 사진 없이 제출됩니다. 사고·도로 이상·폭설·결빙 등 특이사항이 있을 때만 찍어 주세요." }));
     if (f.photoBase64) wCard.appendChild(el("div", { class: "mt6" }, [el("img", { class: "photo-preview", src: photoSrc(f.photoBase64), alt: "현장 사진", on: { click: () => zoomPhoto(f.photoBase64) } })]));
 
     const cameraInput = el("input", { type: "file", accept: "image/*", capture: "environment", style: { display: "none" }, on: { change: (e) => onPhotoPicked(e) } });
@@ -286,10 +287,9 @@ export async function renderVehicle(root, { session, onLogout }) {
     const f = formStore, msgs = messages(), sub = state.submission;
     const remaining = state.templates.filter((t) => !f.checkedIds.has(t.id)).length;
     const msgsRemaining = msgs.filter((_, i) => !f.checkedMsg.has(i)).length;
-    const photoRequired = PHOTO_REQUIRED_WEATHERS.includes(f.weather);
-    const photoOk = !photoRequired || !!f.photoBase64;
     const confirmOk = isConfirmValid(f.confirmInput);
-    const enabled = !!f.workerName.trim() && state.templates.length > 0 && remaining === 0 && msgsRemaining === 0 && !!f.weather && photoOk && confirmOk && !state.submitting;
+    // 사진은 특이사항이 있을 때만 선택적으로 첨부 (평소에는 사진 없이도 제출 가능)
+    const enabled = !!f.workerName.trim() && state.templates.length > 0 && remaining === 0 && msgsRemaining === 0 && !!f.weather && confirmOk && !state.submitting;
     submitBtn.disabled = !enabled;
     submitBtn.textContent = state.submitting ? "제출 중…" : (sub ? "수정 제출하기" : "제출하기");
     const ch = document.getElementById("confirmHint");
@@ -304,7 +304,6 @@ export async function renderVehicle(root, { session, onLogout }) {
       if (msgsRemaining > 0) hints.push(`안전 문구 체크 ${msgsRemaining}개 남음`);
       if (remaining > 0) hints.push(`체크리스트 ${remaining}개 남음`);
       if (!f.weather) hints.push("날씨·환경 선택");
-      if (photoRequired && !f.photoBase64) hints.push(`'${f.weather}' 현장 사진 첨부`);
       if (!confirmOk) hints.push(`'${CONFIRM_TEXT}' 입력`);
       hintEl.textContent = "제출하려면: " + hints.join(" · ");
     }
