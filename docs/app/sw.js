@@ -17,8 +17,10 @@
            [로그인 기록] 팝업(vehicle_login_logs) · 호출부호 중복 표기 정리 · 알림 시간표 빠른 시각(02/04/06/12/14/18/22시) ·
            주간 07:00~18:59 / 야간 19:00~06:59 로 기준 변경.
    v123-1: v1.2.3 — 재난문자급 긴급 알림(강한 진동 패턴 vibrate [500,150,500,150,500,150,800] · requireInteraction · renotify) ·
-           알림 클릭 시 /app/?mode=vehicle&go=check 로 차량 '안전체크' 탭 직행(열려 있는 창은 포커스 + postMessage). */
-const CACHE = 'honam-safety-on-pwa-v123-1';
+           알림 클릭 시 /app/?mode=vehicle&go=check 로 차량 '안전체크' 탭 직행(열려 있는 창은 포커스 + postMessage).
+   v124-1: v1.2.4 — 알림 제목·본문 고정 멘트("호남안전ON" / "오늘도 안전! 안전 메시지 확인하세요." · 재알림 "[재알림 N차] …") ·
+           계절×주야 안전 문구 1칸 1항목 개편 · 발송 완료 알림 삭제 · 차량 안전체크 최근 24시간 + 날짜별 넘김. */
+const CACHE = 'honam-safety-on-pwa-v124-1';
 const SHELL = [
   './',
   './index.html',
@@ -34,6 +36,7 @@ const SHELL = [
   './js/loginlog.js',
   './js/manager.js',
   './js/admin.js',
+  './js/rounds.js',
   './js/app.js',
   '../assets/icon-192.png',
   '../assets/icon-512.png',
@@ -115,11 +118,15 @@ const URGENT_VIBRATE = [500, 150, 500, 150, 500, 150, 800];
 self.addEventListener('push', (event) => {
   let payload = {};
   try { payload = event.data ? event.data.json() : {}; }
-  catch (e) { payload = { title: '🚨 호남안전ON', body: event.data ? event.data.text() : '' }; }
+  catch (e) { payload = { title: '호남안전ON', body: event.data ? event.data.text() : '' }; }
 
   const data = (payload && payload.data) || {};
-  const title = (payload && payload.title) || '🚨 호남안전ON — 오늘의 안전점검';
-  const body = (payload && payload.body) || "오늘의 안전점검을 확인하고 '확인완료'를 입력해 주세요.";
+  // v1.2.4: 알림 제목·본문 고정 멘트 (1차 · 재알림 공통)
+  const FIXED_TITLE = '호남안전ON';
+  const FIXED_BODY = '오늘도 안전! 안전 메시지 확인하세요.';
+  const round = data.repeatRound ? String(data.repeatRound) : '';
+  const title = (payload && payload.title) || FIXED_TITLE;
+  const body = (payload && payload.body) || (round ? `[재알림 ${round}차] ${FIXED_BODY}` : FIXED_BODY);
   const scopeUrl = self.registration.scope;
   // v1.2.3: 알림 클릭 → 차량 '안전체크' 탭 직행 (/app/?mode=vehicle&go=check)
   const qs = ['mode=vehicle', 'go=check', 'push=1'];

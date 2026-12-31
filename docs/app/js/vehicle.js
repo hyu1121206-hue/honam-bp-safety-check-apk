@@ -5,7 +5,7 @@ import {
   INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS,
 } from "./config.js";
 import {
-  el, clear, card, banner, button, Pill, toast, dayLabel, today, formatClock, formatStamp,
+  el, clear, card, banner, button, Pill, toast, dayLabel, today, plusDays, minusDay, formatClock, formatStamp,
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, compressInspectionImage, routeError, showModal,
   managerRoleLabel, josaIga, newsViewSummary, newsViewDistinct,
   inspectionType, inspectionLabel, inspectionIssues, inspectionItemLines, inspectionBadge, inspectionPhotoFileName,
@@ -13,7 +13,7 @@ import {
   monthLabel, formatCallSign,
 } from "./util.js";
 import * as core from "./core.js";
-import { buildWebPushCard, showPushOnboardingPrompt } from "./webpush.js";
+import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush } from "./webpush.js";
 import { openInspectionPhotoModal } from "./inspection.js";
 
 const TAB_LIST = [
@@ -46,6 +46,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   const state = {
     vehicle: null, templates: [], schedules: [], submissions: [], history: [], news: null, newsView: null,
     inspections: [], expandedInsp: new Set(), branchName: "", loading: true, message: null, info: null, tab: "home",
+    // v1.2.4: 차량 안전체크 — 최근 24시간 기본(checkDate = null) + 날짜별 넘김(checkDate = "YYYY-MM-DD")
+    allSchedules: [], allSubmissions: [], checkDate: null,
   };
   let dialogOpen = false;
   let pushPromptChecked = false;
@@ -86,12 +88,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   async function load() {
     state.loading = true;
     try {
-      const [v, tAll, scs, subs, hist, news, branch, newsView, insps] = await Promise.all([
+      const [v, tAll, allScs, allSubs, hist, news, branch, newsView, insps] = await Promise.all([
         core.getVehicle(vehicleId).catch(() => null),
         core.listTemplates().catch(() => []),
-        // v1.1.0: 그날 알림 회차 전체(주간·야간 등) + 내 회차별 제출 문서 전체
-        core.listSchedulesOnDate(branchId, todayStr).catch(() => []),
-        core.listVehicleSubmissionsOnDate(branchId, vehicleId, todayStr).catch(() => []),
+        // v1.2.4: 지사 전체 알림 회차 + 내 제출 전체 → 최근 24시간/날짜별(이전날·다음날) 화면에 사용
+        core.listSchedules(branchId).catch(() => []),
+        core.listVehicleSubmissions(branchId, vehicleId, 200).catch(() => []),
         core.listVehicleSubmissions(branchId, vehicleId, 14).catch(() => []),
         core.getSafetyNews().catch(() => null),
         // v1.0.9: 소속 팀명으로 소팀장 호칭(예: 남원BP소팀장)을 표시하기 위해 자기 지사 문서 1건만 조회
@@ -104,7 +106,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       state.vehicle = v;
       state.branchName = (branch && branch.name) || "";
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
-      state.schedules = scs || []; state.submissions = subs || []; state.history = hist || [];
+      state.allSchedules = allScs || []; state.allSubmissions = allSubs || [];
+      state.schedules = state.allSchedules.filter((x) => x.date === todayStr).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      state.submissions = state.allSubmissions.filter((x) => x.date === todayStr);
+      state.history = hist || [];
       state.news = news;
       state.newsView = newsView;
       state.inspections = insps || [];
@@ -142,11 +147,14 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return true;
   }
 
-  function computeRounds() {
-    let list = core.buildVehicleRounds(branchId, todayStr, vehicleId, state.schedules, state.submissions);
-    if (!list.length) {
-      const first = state.schedules[0];
-      const msgs = (first && first.safetyMessages && first.safetyMessages.length) ? first.safetyMessages : [...DEFAULT_SAFETY_MESSAGES];
+  /** 특정 날짜(YYYY-MM-DD)의 알림 회차 + 내 제출 상태 목록 (v1.2.4: 날짜별 넘김) */
+  function roundsForDate(date) {
+    const scs = state.allSchedules.filter((x) => x.date === date);
+    const subs = state.allSubmissions.filter((x) => x.date === date);
+    let list = core.buildVehicleRounds(branchId, date, vehicleId, scs, subs);
+    if (!list.length && date === todayStr) {
+      // 알림 예약이 하나도 없는 오늘은 기본 문구의 빈 회차 1개를 보여 준다(기존 동작 유지)
+      const msgs = [...DEFAULT_SAFETY_MESSAGES];
       const docId = `${branchId}_${todayStr}_${vehicleId}`;
       list = [{
         key: docId, docId, schedule: null, submission: null, messages: msgs, isLegacySlot: true, time: "",
@@ -154,7 +162,40 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         isSubmitted: false, isSent: false, isMissed: false,
       }];
     }
-    return list;
+    return list.map((r) => Object.assign({ roundDate: date }, r));
+  }
+
+  function computeRounds() {
+    return roundsForDate(todayStr);
+  }
+
+  /** 알림 회차 예정 시각(ms, KST) — 날짜 + 시각 */
+  function roundScheduledAtMs(date, time) {
+    const t = isValidTime(time) ? time : "00:00";
+    const ms = Date.parse(`${date}T${t}:00+09:00`);
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  /**
+   * v1.2.4: 최근 24시간 기본 뷰 — 현재 시각 기준 now-24h ~ now+24h 안에 예정된 알림 회차 중
+   *  발송됐거나(발송 완료·놓침·제출) 오늘 예정인 회차만 보여 줍니다.
+   */
+  function roundsLast24h() {
+    const nowMs = Date.now();
+    const from = nowMs - 24 * 3600 * 1000, to = nowMs + 24 * 3600 * 1000;
+    const dates = [minusDay(todayStr), todayStr, plusDays(todayStr, 1)];
+    const out = [];
+    for (const date of dates) {
+      for (const r of roundsForDate(date)) {
+        const at = roundScheduledAtMs(date, (r.schedule && r.schedule.time) || r.time || (r.submission && r.submission.scheduledTime) || "");
+        if (at == null || at < from || at > to) continue;
+        const isSentish = r.isSent || r.isSubmitted || r.isMissed;
+        const todayScheduled = date === todayStr && !!(r.schedule && r.schedule.status === "scheduled");
+        const todaySlot = date === todayStr && !r.schedule && !r.submission; // 예약 없는 오늘 기본 빈 회차
+        if (isSentish || todayScheduled || todaySlot) out.push(Object.assign({ scheduledAtMs: at }, r));
+      }
+    }
+    return out.sort((a, b) => (a.scheduledAtMs || 0) - (b.scheduledAtMs || 0));
   }
 
   function drawTabs() {
@@ -177,7 +218,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (state.message) bodyEl.appendChild(banner(state.message, "error"));
     if (state.info) bodyEl.appendChild(banner(state.info, "ok"));
     const rs = computeRounds();
-    if (state.tab === "check") renderCheckList(rs);
+    if (state.tab === "check") renderCheckList();
     else if (state.tab.startsWith("inspect_")) renderInspect(state.tab.slice("inspect_".length));
     else if (state.tab === "news") renderNews();
     else if (state.tab === "history") renderHistory();
@@ -289,19 +330,44 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     openCheckDialog(r, !r.isSubmitted);
   }
 
-  /* ---------------- 탭: 안전체크 (회차별 카드 목록) ---------------- */
-  function renderCheckList(rs) {
+  /* ---------------- 탭: 안전체크 (v1.2.4: 최근 24시간 기본 + 이전날/다음날 넘김 · 회차별 카드 목록) ---------------- */
+  function renderCheckList() {
+    const is24 = state.checkDate == null;
+    const viewDate = is24 ? null : state.checkDate;
+    const rs = is24 ? roundsLast24h() : roundsForDate(viewDate);
+
     bodyEl.appendChild(el("div", { class: "row row-between" }, [
       el("div", {}, [
-        el("div", { class: "title", style: { margin: 0 }, text: "오늘의 안전체크" }),
-        el("div", { class: "small muted", text: `${dayLabel(todayStr)} · 알림 ${rs.length}회차 · 새 알림이 오면 회차 카드가 추가됩니다` }),
+        el("div", { class: "title", style: { margin: 0 }, text: "안전체크" }),
+        el("div", { class: "small muted", text: is24
+          ? `최근 24시간 · 알림 ${rs.filter((r) => r.schedule || r.submission).length}회차 · 날짜별로 넘겨 볼 수 있습니다`
+          : `${dayLabel(viewDate)} (${viewDate}) · 알림 ${rs.length}회차` }),
       ]),
     ]));
+
+    // ---- 날짜 넘김: ◀ 이전날 · 오늘(MM-DD) · 최근 24시간 · 다음날 ▶ ----
+    const goPrev = () => { state.checkDate = is24 ? minusDay(todayStr) : minusDay(state.checkDate); state.info = null; render(); window.scrollTo({ top: 0 }); };
+    const goNext = () => { state.checkDate = is24 ? plusDays(todayStr, 1) : plusDays(state.checkDate, 1); state.info = null; render(); window.scrollTo({ top: 0 }); };
+    const goToday = () => { state.checkDate = null; state.info = null; render(); window.scrollTo({ top: 0 }); };
+    const nav = el("div", { class: "row mt6", style: { gap: "6px" } }, [
+      button("◀ 이전날", goPrev, "outline", { class: "btn btn-outline btn-sm grow" }),
+      button(`오늘(${todayStr.slice(5)}) · 최근 24시간`, goToday, is24 ? "tonal" : "outline", { class: `btn ${is24 ? "btn-tonal" : "btn-outline"} btn-sm grow` }),
+      button("다음날 ▶", goNext, "outline", { class: "btn btn-outline btn-sm grow" }),
+    ]);
+    bodyEl.appendChild(nav);
+    if (!is24) {
+      bodyEl.appendChild(el("div", { class: "small mt6", style: { color: "var(--royal)", fontWeight: "700" }, text: `${dayLabel(viewDate)} 알림 회차를 보고 있습니다. [오늘 · 최근 24시간]을 누르면 바로 돌아갑니다.` }));
+    }
+
     if (!state.templates.length) {
       bodyEl.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: `체크리스트 항목이 아직 없습니다. ${roleLabel()} 또는 본부 관리자에게 문의하세요.` }));
     }
+    if (!rs.length) {
+      bodyEl.appendChild(el("div", { class: "empty mt6", text: is24 ? "최근 24시간 안에 표시할 알림 회차가 없습니다. [◀ 이전날]로 지난 알림을 확인할 수 있습니다." : `${dayLabel(viewDate)}에는 알림 회차가 없습니다.` }));
+    }
     for (const r of rs) {
       const sub = r.submission;
+      const rDate = r.roundDate || todayStr;
       const c = card();
       c.appendChild(el("div", { class: "row row-between" }, [
         el("div", { class: "row row-wrap" }, [
@@ -310,6 +376,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         ]),
         roundStatusPill(r),
       ]));
+      if (rDate !== todayStr) {
+        c.appendChild(el("div", { class: "small muted mt6", text: `알림 날짜 · ${dayLabel(rDate)} (${rDate})` }));
+      }
       c.appendChild(el("div", { class: "small mt6", text: r.summary || "안전 문구를 불러오는 중입니다." }));
       if (sub) {
         c.appendChild(el("div", { class: "small muted mt6", text: `BP근무자 ${sub.workerName || "-"} · 제출 ${formatStamp(sub.submittedAt)}` }));
@@ -318,8 +387,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       }
       c.appendChild(el("div", { class: "mt10" }, [
         r.isSubmitted
-          ? button("보기 / 수정", () => openCheckDialog(r, false), "outline", { class: "btn btn-outline btn-block" })
-          : button("▶ 안전체크 작성하기", () => openCheckDialog(r, true), "primary", { class: "btn btn-primary btn-block" }),
+          ? button("보기 / 수정", () => openCheckDialog(r, false, rDate), "outline", { class: "btn btn-outline btn-block" })
+          : button("▶ 안전체크 작성하기", () => openCheckDialog(r, true, rDate), "primary", { class: "btn btn-primary btn-block" }),
       ]));
       bodyEl.appendChild(c);
     }
@@ -1176,5 +1245,46 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   // 서비스워커(알림 클릭) 메시지 수신용 핸들러 — 다른 화면으로 이동하면 app.js 가 정리
   window.__honamOpenCheck = () => runOpenCheck();
+
+  /* ---------------- v1.2.4: 차량 삭제·비활성 → 즉시 강제 로그아웃 ----------------
+     내 vehicles/{vehicleId} 문서를 실시간 구독(onSnapshot):
+      · 문서가 삭제됨(!exists) 또는 active === false 감지 즉시
+      · 팝업 안내 "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다."
+      · localStorage 세션 · bindings/{uid} · 웹 푸시 구독 해제 → 로그인 화면으로 강제 이동 */
+  let forceLoggedOut = false;
+  const handleVehicleRevoked = () => {
+    if (forceLoggedOut) return;
+    forceLoggedOut = true;
+    const msg = "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다.";
+    (async () => {
+      try { await disableWebPush(); } catch {}
+      try { await core.forceLogoutVehicle(msg); } catch {}
+      try { await onLogout(); } catch {}
+      // 로그인 화면이 그려진 뒤 안내 팝업·토스트 표시 (모달은 body 에 붙어 화면 전환 후에도 유지됨)
+      setTimeout(() => {
+        try { toast(msg, "error"); } catch {}
+        try {
+          showModal({
+            title: "차량 등록 해제",
+            body: el("div", {}, [
+              el("div", { style: { fontWeight: "700" }, text: msg }),
+              el("div", { class: "small muted mt6", text: "다시 이용하려면 지사팀장에게 차량 재등록을 요청하세요." }),
+            ]),
+            actions: [{ label: "확인", kind: "primary" }],
+            dismissable: false,
+          });
+        } catch {}
+      }, 80);
+    })();
+  };
+  const unsubVehicleDoc = core.observeVehicle(vehicleId, (v) => {
+    if (!v || v.active !== true) handleVehicleRevoked();
+  });
+
   await load();
+
+  return () => {
+    try { unsubVehicleDoc(); } catch {}
+    try { if (!forceLoggedOut) window.__honamOpenCheck = null; } catch {}
+  };
 }

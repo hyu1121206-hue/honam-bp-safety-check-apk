@@ -91,6 +91,8 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var session by remember { mutableStateOf<Session?>(null) }
                 var loading by remember { mutableStateOf(true) }
+                // v1.2.4: 차량 강제 로그아웃(관리자가 차량 삭제·비활성) 안내 — 로그인 화면 배너로 표시
+                var loginNotice by remember { mutableStateOf<String?>(null) }
                 var pendingOpenToday by remember { mutableStateOf(false) }
                 // 인앱 업데이트: system_config/app_release 실시간 구독 (로그인 전 익명 세션부터)
                 var latestRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
@@ -166,8 +168,10 @@ class MainActivity : ComponentActivity() {
                             repo = repo,
                             openTab = inviteTab,
                             onTabConsumed = { inviteTabState.value = null },
+                            initialNotice = loginNotice,
                             onLoggedIn = { s ->
                                 inviteTabState.value = null
+                                loginNotice = null
                                 session = s
                             },
                         )
@@ -224,6 +228,14 @@ class MainActivity : ComponentActivity() {
                                 onLogout = {
                                     scope.launch {
                                         repo.logout()
+                                        session = null
+                                    }
+                                },
+                                // v1.2.4: 차량 삭제·비활성 감지 → 즉시 강제 로그아웃 + 로그인 화면에 안내 배너
+                                onForceLogout = { msg ->
+                                    scope.launch {
+                                        runCatching { repo.logout() }
+                                        loginNotice = msg
                                         session = null
                                     }
                                 },

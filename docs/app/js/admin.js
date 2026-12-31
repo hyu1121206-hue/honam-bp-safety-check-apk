@@ -9,6 +9,7 @@ import {
 } from "./util.js";
 import * as core from "./core.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
+import { buildRoundBadges } from "./rounds.js";
 import { renderChecklistEditor } from "./checklist.js";
 import { renderSecurityBlocksTab, renderSecurityAdminTab } from "./security.js";
 import { openSendLinkModal, buildManagerMessage, buildHqMessage } from "./messages.js";
@@ -77,8 +78,12 @@ async function renderOverviewTab(host, token) {
       const vMap = new Map();
       for (const b of bs) vMap.set(b.id, await core.listVehicles(b.id).catch(() => []));
       const subs = await core.listSubmissionsOnDate(state.date).catch(() => []);
+      // v1.2.4: 그날 알림 회차 전체(주간·야간 등 여러 건) — 차량별 X / N회 완료 배지에 사용
       const schedMap = new Map();
-      for (const b of bs.filter((x) => x.active)) schedMap.set(b.id, await core.getSchedule(b.id, state.date).catch(() => null));
+      for (const b of bs.filter((x) => x.active)) {
+        const list = await core.listSchedulesOnDate(b.id, state.date).catch(() => []);
+        schedMap.set(b.id, list);
+      }
       const recs = await core.listPushReceiptsOnDate(state.date).catch(() => []);
       const nvs = await core.listNewsViewsOnDate(state.date).catch(() => []);
       const insps = await core.listInspectionsForOverview(null).catch(() => []);
@@ -158,7 +163,7 @@ async function renderOverviewTab(host, token) {
     const newsViewByVehicle = new Map((state.newsViews || []).map((n) => [n.vehicleId, n]));
     const total = activeVehicles.length, done = submittedIds.size;
     const receivedCount = activeVehicles.filter((v) => receiptByVehicle.has(v.id)).length;
-    const sentVehicleIds = activeVehicles.filter((v) => { const s = state.schedules.get(v.branchId); return s && s.isSent; }).map((v) => v.id);
+    const sentVehicleIds = activeVehicles.filter((v) => (state.schedules.get(v.branchId) || []).some((s) => s.isSent)).map((v) => v.id);
     const notReceived = sentVehicleIds.filter((id) => !receiptByVehicle.has(id) && !submittedIds.has(id)).length;
     const rate = total ? Math.round((done / total) * 100) : 0;
 
@@ -186,7 +191,8 @@ async function renderOverviewTab(host, token) {
       const subMap = latestSubmissionByVehicle(branchSubs);
       const subsByVehicle = groupSubmissionsByVehicle(branchSubs);
       const bDone = vehicles.filter((v) => subMap.has(v.id)).length;
-      const sched = state.schedules.get(branch.id);
+      const dayScheds = state.schedules.get(branch.id) || [];
+      const sched = core.pickScheduleOnDate(dayScheds) || dayScheds[0] || null;
       const c = card();
       c.appendChild(el("div", { class: "row row-between" }, [
         el("div", { class: "grow" }, [
@@ -242,12 +248,13 @@ async function renderOverviewTab(host, token) {
         if (loginMeta) info.appendChild(el("div", { class: "small muted mt6", text: loginMeta }));
         // v1.2.0: 이번 달(소화기는 이번 분기) 3종 점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
         info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch.displayTeamName }));
+        // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
+        info.appendChild(buildRoundBadges(v, {
+          branchId: branch.id, date: state.date, schedules: dayScheds, submissions: subsByVehicle.get(v.id) || [],
+          branchName: branch.displayTeamName,
+        }));
         if (sub) {
           info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${sub.checkedMessageIndices.length}/${sub.safetyMessages.length} 체크 · ${sub.confirmText}` }));
-          const allSubs = subsByVehicle.get(v.id) || [];
-          if (allSubs.length > 1) {
-            info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "회차별 제출 " + allSubs.map((s) => `${s.scheduledTime || "-"} ${formatClock(s.submittedAt)}`).join(" · ") }));
-          }
           const ex = el("div", { class: "row row-wrap mt6" });
           if (sub.weather) ex.appendChild(Pill.blue(sub.weather));
           if (sub.hasPhoto) ex.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));

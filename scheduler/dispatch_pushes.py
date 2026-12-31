@@ -26,9 +26,10 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
   - 추가 예약({branchId}_{date}_{HH:mm}) → 회차 제출 문서({branchId}_{date}_{HHmm}_{vehicleId})로 확인
   - 그래서 오전에 이미 제출했어도 오후·야간 새 알림은 정상 발송·재알림됩니다.
 
-푸시 내용:
-  제목: "🚨 호남안전ON — 오늘의 안전점검" / "[재알림 N차] ..."
-  본문: 지사팀장이 설정한 안전 문구(최대 5개) 중 첫 문구(+ "외 N건") + 확인 안내
+푸시 내용 (v1.2.4: 정해진 고정 멘트):
+  제목: "호남안전ON" (1차·재알림 동일)
+  본문(1차): "오늘도 안전! 안전 메시지 확인하세요."
+  본문(재알림): "[재알림 N차] 오늘도 안전! 안전 메시지 확인하세요."
   데이터: type=daily_check, date, time, branchId, go=check → 알림 탭 시 앱 체크리스트 화면으로 바로 진입
   채널: honam_safety_urgent_v2 (v1.2.3 · Android 재난문자급 긴급 알림 채널 — 알람 음량·강한 진동)
 
@@ -66,6 +67,10 @@ DEFAULT_GRACE_MINUTES = 180
 APP_NAME = "호남안전ON"
 DEFAULT_SAFETY_MESSAGE = "심야 지연출발 금지 · 출발 전 차량 점검 후 안전운행 하세요."
 MAX_SAFETY_MESSAGES = 5
+
+# v1.2.4: 알림 제목·본문 고정 멘트 (1차·재알림 공통 — 지사팀장 안전 문구는 앱 안에서 확인)
+PUSH_TITLE = APP_NAME
+PUSH_BODY_FIRST = "오늘도 안전! 안전 메시지 확인하세요."
 
 # 미제출 재알림 기본값 (스케줄 문서에 값이 없을 때 사용)
 DEFAULT_REPEAT_INTERVAL_MINUTES = 5
@@ -133,15 +138,18 @@ def summarize_messages(messages):
 
 
 def build_push_text(messages, repeat_round=None, time_str=None):
-    """푸시 제목/본문을 만든다. 본문 = 첫 문구(+ 외 N건) + 확인 안내."""
-    summary = summarize_messages(messages)
-    label = f"{time_str} " if time_str else ""
+    """v1.2.4: 푸시 제목/본문 고정 멘트.
+
+    - 제목: 항상 "호남안전ON"
+    - 1차 본문: "오늘도 안전! 안전 메시지 확인하세요."
+    - 재알림 본문: "[재알림 N차] 오늘도 안전! 안전 메시지 확인하세요."
+    지사팀장이 설정한 안전 문구(messages)는 알림을 눌러 앱 안에서 확인합니다.
+    """
+    title = PUSH_TITLE
     if repeat_round:
-        title = f"🚨 {APP_NAME} — [재알림 {repeat_round}차] 안전점검 미제출"
-        body = f"아직 {label}안전체크를 제출하지 않았습니다.\n{summary}\n알림을 눌러 문구를 모두 체크하고 '확인완료'를 입력해 주세요."
+        body = f"[재알림 {repeat_round}차] {PUSH_BODY_FIRST}"
     else:
-        title = f"🚨 {APP_NAME} — 오늘의 안전점검"
-        body = f"{summary}\n알림을 눌러 문구를 모두 확인 체크하고 '확인완료'를 입력해 주세요."
+        body = PUSH_BODY_FIRST
     return title, body
 
 

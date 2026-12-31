@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -58,7 +59,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -119,6 +122,9 @@ private data class VehicleLoad(
     val branchName: String,
     val newsView: NewsView? = null,
     val inspections: List<MonthlyInspection> = emptyList(),
+    // v1.2.4: 지사 전체 알림 회차 · 내 제출 전체 (최근 24시간 + 날짜별 넘김 화면용)
+    val allSchedules: List<DailySchedule> = emptyList(),
+    val allSubmissions: List<CheckSubmission> = emptyList(),
 )
 
 /** 안전체크 작성 폼 상태 (회차 다이얼로그가 열릴 때마다 새로 생성 → BP근무자 빈칸 시작) */
@@ -149,6 +155,7 @@ fun VehicleChecklistScreen(
     onConsumedDeepLink: () -> Unit,
     onLogout: () -> Unit,
     logoutLabel: String = "로그아웃",
+    onForceLogout: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -160,6 +167,12 @@ fun VehicleChecklistScreen(
     var templates by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
+    // v1.2.4: 안전체크 탭 — 최근 24시간 기본(checkDate = null) + 날짜별 넘김(checkDate = "YYYY-MM-DD")
+    var allSchedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    var allSubmissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
+    var checkDate by remember { mutableStateOf<String?>(null) }
+    var dialogRoundDate by remember { mutableStateOf(today) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var history by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -204,9 +217,11 @@ fun VehicleChecklistScreen(
         runCatching {
             val v = repo.getVehicle(vehicleId)
             val t = repo.listTemplates().filter { it.active }.sortedBy { it.order }
-            // v1.1.0: 그날 알림 회차 전체 + 내 회차별 제출 문서 전체
-            val scs = repo.listSchedulesOnDate(branchId, today)
-            val subs = repo.listVehicleSubmissionsOnDate(branchId, vehicleId, today)
+            // v1.2.4: 지사 전체 알림 회차 + 내 제출 전체를 불러와 오늘/최근 24시간/날짜별 화면에 쓴다
+            val allScs = runCatching { repo.listSchedules(branchId) }.getOrDefault(emptyList())
+            val allSubs = runCatching { repo.listVehicleSubmissionsAll(branchId, vehicleId) }.getOrDefault(emptyList())
+            val scs = allScs.filter { it.date == today }.sortedBy { it.time }
+            val subs = allSubs.filter { it.date == today }
             val hist = repo.listVehicleSubmissions(branchId, vehicleId, 14)
             // 차량 역할은 자기 지사 문서 1건만 조회 가능(firestore.rules) — 실패해도 화면은 그대로 동작
             val br = runCatching { repo.getBranch(branchId) }.getOrNull()
@@ -220,7 +235,7 @@ fun VehicleChecklistScreen(
                     .getOrDefault(emptyList())
             }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
-            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty(), nv, insps)
+            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty(), nv, insps, allScs, allSubs)
         }.onSuccess { load ->
             vehicle = load.vehicle
             templates = load.templates
@@ -230,6 +245,9 @@ fun VehicleChecklistScreen(
             branchName = load.branchName
             newsView = load.newsView
             inspections = load.inspections
+            allSchedules = load.allSchedules
+            allSubmissions = load.allSubmissions
+            nowMs = System.currentTimeMillis()
             message = null
             val sentSched = load.schedules.filter { it.isSent }.maxByOrNull { it.sentAt ?: 0L }
             if (sentSched != null) {
@@ -238,6 +256,22 @@ fun VehicleChecklistScreen(
             }
         }.onFailure { message = it.message ?: "불러오지 못했습니다." }
         loading = false
+    }
+
+    // v1.2.4: 내 차량 문서 실시간 구독 — 관리자가 차량을 삭제·비활성화하면 즉시 강제 로그아웃
+    var vehicleRevoked by remember { mutableStateOf(false) }
+    LaunchedEffect(vehicleId) {
+        val vid = vehicleId ?: return@LaunchedEffect
+        runCatching {
+            repo.observeVehicleDocument(vid).collect { v ->
+                if (!vehicleRevoked && (v == null || !v.active)) {
+                    vehicleRevoked = true
+                    val msg = "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다."
+                    val cb = onForceLogout
+                    if (cb != null) cb(msg) else onLogout()
+                }
+            }
+        }
     }
 
     LaunchedEffect(openTodayOnStart) {
@@ -266,16 +300,51 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // 회차 구성: 스케줄(알림 회차)과 내 제출을 짝짓고, 예약이 하나도 없으면 기본 문구의 빈 회차 1개를 보여 준다
-    val rounds: List<SafetyRound> = remember(schedules, submissions) {
-        if (branchId == null || vehicleId == null) emptyList()
-        else {
-            val built = repo.buildVehicleRounds(branchId, today, vehicleId, schedules, submissions)
-            if (built.isEmpty()) {
-                val msgs = schedules.firstOrNull()?.safetyMessages?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAFETY_MESSAGES
-                listOf(SafetyRound(null, null, "${branchId}_${today}_${vehicleId}", msgs, true))
-            } else built
+    // v1.2.4: 특정 날짜의 알림 회차 + 내 제출 상태 목록 (날짜별 넘김)
+    //  · 알림 예약이 하나도 없는 "오늘"은 기본 문구의 빈 회차 1개를 보여 준다(기존 동작 유지)
+    fun roundsForDate(date: String): List<SafetyRound> {
+        if (branchId == null || vehicleId == null) return emptyList()
+        val scs = allSchedules.filter { it.date == date }.sortedBy { it.time }
+        val subs = allSubmissions.filter { it.date == date }
+        val built = repo.buildVehicleRounds(branchId, date, vehicleId, scs, subs)
+        if (built.isNotEmpty()) return built
+        if (date == today) {
+            val msgs = scs.firstOrNull()?.safetyMessages?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAFETY_MESSAGES
+            return listOf(SafetyRound(null, null, "${branchId}_${today}_${vehicleId}", msgs, true))
         }
+        return emptyList()
+    }
+    // 오늘 회차 구성(홈·알림 진입 등 기존 화면용)
+    val rounds: List<SafetyRound> = remember(schedules, submissions, allSchedules, allSubmissions) {
+        roundsForDate(today)
+    }
+    // v1.2.4: 안전체크 탭 목록 — 최근 24시간 기본(checkDate == null) 또는 선택한 날짜
+    val checkIs24h: Boolean = checkDate == null
+    val checkRoundsWithDate: List<Pair<String, SafetyRound>> = remember(checkDate, allSchedules, allSubmissions, nowMs) {
+        val viewDate = checkDate
+        if (viewDate != null) {
+            roundsForDate(viewDate).map { viewDate to it }
+        } else {
+            val from = nowMs - 24 * 3600 * 1000L
+            val to = nowMs + 24 * 3600 * 1000L
+            val out = mutableListOf<Pair<String, SafetyRound>>()
+            for (date in listOf(TimeUtils.minusDay(today), today, TimeUtils.plusDays(today, 1))) {
+                for (r in roundsForDate(date)) {
+                    val at = (if (r.time.isNotBlank()) runCatching { TimeUtils.dateTimeMillis(date, r.time) }.getOrNull() else null)
+                        ?: runCatching { TimeUtils.dateTimeMillis(date, "00:00") }.getOrNull()
+                        ?: continue
+                    if (at < from || at > to) continue
+                    val sentish = r.isSent || r.isSubmitted || r.schedule?.isMissed == true
+                    val todayScheduled = date == today && r.schedule?.status == "scheduled"
+                    val todaySlot = date == today && r.schedule == null && r.submission == null
+                    if (sentish || todayScheduled || todaySlot) out += (date to r)
+                }
+            }
+            out.sortedWith(compareBy({ it.first }, { it.second.time }))
+        }
+    }
+    val checkWindowLabel: String = remember(nowMs) {
+        "${TimeUtils.formatStamp(nowMs - 24 * 3600 * 1000L)} ~ ${TimeUtils.formatStamp(nowMs + 24 * 3600 * 1000L)}"
     }
     val currentRound: SafetyRound? = remember(rounds) { repo.pickCurrentRound(rounds) }
     val vehicleTitle = vehicle?.displayCallSign ?: session.name
@@ -291,6 +360,7 @@ fun VehicleChecklistScreen(
             val target = rounds.filter { it.isSent && !it.isSubmitted }.maxByOrNull { it.schedule?.sentAt ?: 0L }
             if (target != null) {
                 dialogStartEdit = true
+                dialogRoundDate = today
                 dialogRoundKey = target.key
             }
             autoOpenCheck = false
@@ -313,15 +383,16 @@ fun VehicleChecklistScreen(
         return
     }
 
-    val openRoundDialog: (SafetyRound, Boolean) -> Unit = { r, edit ->
+    val openRoundDialog: (SafetyRound, Boolean, String) -> Unit = { r, edit, date ->
         message = null; info = null
         dialogStartEdit = edit
+        dialogRoundDate = date
         dialogRoundKey = r.key
     }
     val goCheckTab: (Boolean) -> Unit = { openSingleIfOne ->
         tab = VehicleTab.CHECK
         // 미제출 회차가 딱 1건이면 바로 작성창을 열어 준다
-        if (openSingleIfOne && unsubmittedRounds.size == 1) openRoundDialog(unsubmittedRounds.first(), true)
+        if (openSingleIfOne && unsubmittedRounds.size == 1) openRoundDialog(unsubmittedRounds.first(), true, today)
     }
 
     // v1.1.1: 위치 권한 요청 결과 → 허용되면 GPS 속도 측정, 거절되면 '정차 중입니다' 확인 체크로 폴백
@@ -394,17 +465,29 @@ fun VehicleChecklistScreen(
                     onOpenNews = { tab = VehicleTab.NEWS },
                     newsView = newsView,
                     onRoundClick = { r ->
-                        if (r.isSubmitted) { tab = VehicleTab.CHECK; openRoundDialog(r, false) }
-                        else { tab = VehicleTab.CHECK; openRoundDialog(r, true) }
+                        if (r.isSubmitted) { tab = VehicleTab.CHECK; openRoundDialog(r, false, today) }
+                        else { tab = VehicleTab.CHECK; openRoundDialog(r, true, today) }
                     },
                 )
                 VehicleTab.CHECK -> CheckListTabContent(
                     today = today,
-                    rounds = rounds,
+                    isLast24h = checkIs24h,
+                    viewDate = checkDate,
+                    rounds = checkRoundsWithDate,
+                    windowLabel = checkWindowLabel,
                     templates = templates,
                     roleLabel = roleLabel,
-                    onWrite = { r -> openRoundDialog(r, true) },
-                    onView = { r -> openRoundDialog(r, false) },
+                    onPrev = {
+                        checkDate = if (checkIs24h) TimeUtils.minusDay(today) else checkDate?.let { TimeUtils.minusDay(it) }
+                        message = null; info = null
+                    },
+                    onNext = {
+                        checkDate = if (checkIs24h) TimeUtils.plusDays(today, 1) else checkDate?.let { TimeUtils.plusDays(it, 1) }
+                        message = null; info = null
+                    },
+                    onToday = { checkDate = null; message = null; info = null },
+                    onWrite = { r, date -> openRoundDialog(r, true, date) },
+                    onView = { r, date -> openRoundDialog(r, false, date) },
                 )
                 VehicleTab.INSPECT_BLACKBOX -> InspectionVehicleTab(
                     repo = repo, session = session, vehicle = vehicle, branchName = branchName,
@@ -434,13 +517,15 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // ---- 회차 작성/보기 다이얼로그 ----
-    val dialogRound = dialogRoundKey?.let { key -> rounds.firstOrNull { it.key == key } }
+    // ---- 회차 작성/보기 다이얼로그 (v1.2.4: 날짜별 회차도 원래 날짜로 작성/수정) ----
+    val dialogRound = dialogRoundKey?.let { key ->
+        (if (dialogRoundDate == today) rounds else roundsForDate(dialogRoundDate)).firstOrNull { it.key == key }
+    }
     if (dialogRoundKey != null && dialogRound != null) {
         CheckRoundDialog(
             repo = repo,
             session = session,
-            date = today,
+            date = dialogRoundDate,
             round = dialogRound,
             vehicle = vehicle,
             templates = templates,
@@ -765,25 +850,70 @@ private fun HomeTabContent(
     }
 }
 
-/* ======================= 탭 2: 안전체크 (회차별 카드 목록) ======================= */
+/* ======================= 탭 2: 안전체크 (v1.2.4: 최근 24시간 기본 + 이전날/다음날 넘김 · 회차별 카드 목록) ======================= */
 @Composable
 private fun CheckListTabContent(
     today: String,
-    rounds: List<SafetyRound>,
+    isLast24h: Boolean,
+    viewDate: String?,
+    rounds: List<Pair<String, SafetyRound>>,
+    windowLabel: String,
     templates: List<ChecklistItem>,
     roleLabel: String,
-    onWrite: (SafetyRound) -> Unit,
-    onView: (SafetyRound) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onToday: () -> Unit,
+    onWrite: (SafetyRound, String) -> Unit,
+    onView: (SafetyRound, String) -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
-        Text("오늘의 안전체크", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("안전체크", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "${TimeUtils.dayLabel(today)} · 알림 ${rounds.size}회차 · 새 알림이 오면 회차 카드가 추가됩니다",
+            if (isLast24h) "최근 24시간 ($windowLabel) · 알림 ${rounds.count { it.second.schedule != null || it.second.submission != null }}회차"
+            else "${TimeUtils.dayLabel(viewDate ?: today)} (${viewDate ?: today}) · 알림 ${rounds.size}회차",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(8.dp))
+
+        // ---- 날짜 넘김: ◀ 이전날 · 오늘(MM-DD) · 최근 24시간 · 다음날 ▶ ----
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = onPrev,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            ) { Text("◀ 이전날", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center) }
+            if (isLast24h) {
+                Button(
+                    onClick = onToday,
+                    modifier = Modifier.weight(1.5f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                ) { Text("오늘(${today.drop(5)}) · 최근 24시간", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center) }
+            } else {
+                OutlinedButton(
+                    onClick = onToday,
+                    modifier = Modifier.weight(1.5f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                ) { Text("오늘(${today.drop(5)}) · 최근 24시간", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center) }
+            }
+            OutlinedButton(
+                onClick = onNext,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            ) { Text("다음날 ▶", fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center) }
+        }
+        if (!isLast24h && viewDate != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "${TimeUtils.dayLabel(viewDate)} 알림 회차를 보고 있습니다. [오늘 · 최근 24시간]을 누르면 바로 돌아갑니다.",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+
         if (templates.isEmpty()) {
             Spacer(Modifier.height(6.dp))
             Text(
@@ -792,9 +922,18 @@ private fun CheckListTabContent(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+        if (rounds.isEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (isLast24h) "최근 24시간 안에 표시할 알림 회차가 없습니다. [◀ 이전날]로 지난 알림을 확인할 수 있습니다."
+                else "${TimeUtils.dayLabel(viewDate ?: today)}에는 알림 회차가 없습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(10.dp))
 
-        rounds.forEach { r ->
+        rounds.forEach { (roundDate, r) ->
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DayNightPill(r.time)
@@ -806,6 +945,14 @@ private fun CheckListTabContent(
                         modifier = Modifier.weight(1f),
                     )
                     RoundStatusPill(r)
+                }
+                if (roundDate != today) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "알림 날짜 · ${TimeUtils.dayLabel(roundDate)} ($roundDate)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -829,11 +976,11 @@ private fun CheckListTabContent(
                 }
                 Spacer(Modifier.height(10.dp))
                 if (r.isSubmitted) {
-                    OutlinedButton(onClick = { onView(r) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { onView(r, roundDate) }, modifier = Modifier.fillMaxWidth()) {
                         Text("보기 / 수정")
                     }
                 } else {
-                    Button(onClick = { onWrite(r) }, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { onWrite(r, roundDate) }, modifier = Modifier.fillMaxWidth()) {
                         Text("▶ 안전체크 작성하기")
                     }
                 }

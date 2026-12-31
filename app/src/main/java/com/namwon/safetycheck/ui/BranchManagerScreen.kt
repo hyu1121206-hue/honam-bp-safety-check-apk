@@ -736,6 +736,16 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                             vehicleInspections = inspections.filter { it.vehicleId == v.id },
                             branchName = branch.displayTeamName,
                         )
+                        // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
+                        VehicleRoundBadges(
+                            repo = repo,
+                            branchId = branchId,
+                            date = today,
+                            vehicle = v,
+                            schedules = scs,
+                            submissions = subsByVehicle[v.id] ?: emptyList(),
+                            branchName = branch.displayTeamName,
+                        )
                         Spacer(Modifier.height(4.dp))
                         if (sub != null) {
                             val totalMsgs = sub.safetyMessages.size
@@ -746,15 +756,6 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                                 color = PillGreenFg,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            // v1.1.0: 하루 여러 회차 제출이면 회차별로 모두 표시
-                            val allSubs = (subsByVehicle[v.id] ?: emptyList()).sortedBy { (it.scheduledTime ?: "") + "_" + it.submittedAt }
-                            if (allSubs.size > 1) {
-                                Text(
-                                    "회차별 제출 ${allSubs.joinToString(" · ") { s -> (s.scheduledTime?.takeIf { it.isNotBlank() } ?: "-") + " " + TimeUtils.formatClock(s.submittedAt) }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = PillGreenFg,
-                                )
-                            }
                             if (sub.weather.isNotBlank() || sub.hasPhoto) {
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1120,7 +1121,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
         Text("요청 리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(2.dp))
         Text(
-            "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소]로 삭제할 수 있습니다.",
+            "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1178,15 +1179,22 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
         }
     }
 
-    // ---- 발송 전 예약 취소 확인 ----
+    // ---- 예약 취소(예정) / 알림 삭제(발송 완료·놓침) 확인 (v1.2.4) ----
     cancelTarget?.let { target ->
+        val isPlanned = target.status == "scheduled"
+        val confirmLabel = if (isPlanned) "예약 취소" else "삭제"
         AlertDialog(
             onDismissRequest = { cancelTarget = null },
-            title = { Text("예약 취소") },
+            title = { Text(if (isPlanned) "예약 취소" else "알림 삭제") },
             text = {
                 Text(
-                    "${TimeUtils.dayLabel(target.date)} ${target.time} (${if (repo.isDaytime(target.time)) "주간" else "야간"}) 예약을 취소할까요?\n" +
-                        "취소하면 그 시각에 알림이 발송되지 않습니다."
+                    if (isPlanned) {
+                        "${TimeUtils.dayLabel(target.date)} ${target.time} (${if (repo.isDaytime(target.time)) "주간" else "야간"}) 예약을 취소할까요?\n" +
+                            "취소하면 그 시각에 알림이 발송되지 않습니다."
+                    } else {
+                        "${TimeUtils.dayLabel(target.date)} ${target.time} (${if (repo.isDaytime(target.time)) "주간" else "야간"}) " +
+                            "${if (target.isSent) "발송 완료" else "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다."
+                    }
                 )
             },
             confirmButton = {
@@ -1202,20 +1210,21 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String) {
                             repo.deleteSchedule(item)
                                 .onSuccess {
                                     message = null
-                                    info = "${TimeUtils.dayLabel(item.date)} ${item.time} 예약을 취소했습니다."
+                                    info = if (isPlanned) "${TimeUtils.dayLabel(item.date)} ${item.time} 예약을 취소했습니다."
+                                        else "${TimeUtils.dayLabel(item.date)} ${item.time} 알림을 삭제했습니다."
                                     reloadKey++
                                 }
-                                .onFailure { message = it.message ?: "취소 실패" }
+                                .onFailure { message = it.message ?: if (isPlanned) "취소 실패" else "삭제 실패" }
                         }
                     },
-                ) { Text("예약 취소", fontWeight = FontWeight.Bold) }
+                ) { Text(confirmLabel, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { cancelTarget = null }) { Text("닫기") } },
         )
     }
 }
 
-/** 요청 리스트 카드 하나 — 날짜 · 주간/야간 배지 · 발송 시각 · 문구 요약 · 상태(예정/발송 완료/놓침) · 예약 취소 */
+/** 요청 리스트 카드 하나 — 날짜 · 주간/야간 배지 · 발송 시각 · 문구 요약 · 상태(예정/발송 완료/놓침) · 예약 취소/삭제 */
 @Composable
 private fun ScheduleRequestCard(
     repo: SafetyRepository,
@@ -1242,6 +1251,9 @@ private fun ScheduleRequestCard(
             Spacer(Modifier.weight(1f))
             if (schedule.status == "scheduled") {
                 OutlinedButton(onClick = { onCancel(schedule) }) { Text("취소") }
+            } else {
+                // v1.2.4: 발송 완료·놓침 알림도 관리자가 [삭제] 가능
+                OutlinedButton(onClick = { onCancel(schedule) }) { Text("삭제") }
             }
         }
         Spacer(Modifier.height(2.dp))

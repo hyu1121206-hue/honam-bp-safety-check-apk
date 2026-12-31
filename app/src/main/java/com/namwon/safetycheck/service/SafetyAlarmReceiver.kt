@@ -9,8 +9,9 @@ class SafetyAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val date = intent.getStringExtra("date")
         val time = intent.getStringExtra("time")
-        val title = "🚨 호남안전ON — 오늘의 안전점검" + if (!time.isNullOrBlank()) " ($time)" else ""
-        val body = "휴대폰 예약 알림입니다. 앱을 열어 안전 문구를 모두 체크하고 '확인완료'를 입력해 주세요."
+        // v1.2.4: 알림 제목·본문 고정 멘트 (FCM 알림과 동일)
+        val title = "호남안전ON"
+        val body = "오늘도 안전! 안전 메시지 확인하세요."
         NotificationHelper.showDailyCheckNotification(
             context = context,
             date = date,

@@ -81,6 +81,7 @@ fun LoginScreen(
     openTab: String?,
     onTabConsumed: () -> Unit,
     onLoggedIn: (Session) -> Unit,
+    initialNotice: String? = null,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -122,7 +123,7 @@ fun LoginScreen(
     }
 
     var message by remember { mutableStateOf<String?>(null) }
-    var banner by remember { mutableStateOf<String?>(null) }
+    var banner by remember { mutableStateOf<String?>(initialNotice) }
     var pinRequired by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     // 자동 로그인 체크박스 — 마지막으로 저장해 둔 선택값(기본: 켜짐)을 그대로 보여 줍니다.
@@ -334,7 +335,7 @@ fun LoginScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     if (banner != null && (tab == LoginTab.VEHICLE || tab == LoginTab.ADMIN)) {
-                        MessageBanner(banner, isError = false)
+                        MessageBanner(banner, isError = (initialNotice != null && banner == initialNotice))
                         Spacer(Modifier.height(6.dp))
                     }
                     if (maintenanceOn) {

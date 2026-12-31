@@ -44,9 +44,10 @@ class SafetyMessagingService : FirebaseMessagingService() {
         }
     }
 
-    private fun defaultTitle(time: String?): String =
-        "🚨 호남안전ON — 오늘의 안전점검" + if (!time.isNullOrBlank()) " ($time)" else ""
+    // v1.2.4: 알림 제목·본문 고정 멘트 (스케줄러 dispatch_pushes.py 와 동일)
+    @Suppress("UNUSED_PARAMETER")
+    private fun defaultTitle(time: String?): String = "호남안전ON"
 
     private fun defaultBody(): String =
-        "알림을 눌러 오늘의 안전 문구를 모두 체크하고 '확인완료'를 입력해 주세요."
+        "오늘도 안전! 안전 메시지 확인하세요."
 }

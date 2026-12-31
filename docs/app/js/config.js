@@ -9,7 +9,7 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.3";
+export const APP_VERSION = "1.2.4";
 
 // v1.2.0: 차량·관리자 '정기점검' 메뉴 (월 1회 · 블랙박스/사다리 공통 구조)
 //  - 사진 필수(최소 1장 · 최대 2장) · 장당 Base64 300,000자(≈225KB) 이하로 압축 → Firestore 1MB 문서 한도 안전
@@ -176,34 +176,28 @@ export const BUILT_IN_SAFETY_TEMPLATES = [
 
 export const QUICK_TIMES = ["04:00", "04:30", "05:00", "05:30", "06:00"];
 
-/* ================= v1.2.3: 계절 × 주간/야간 자동 입력 템플릿 (실시간 기온·날씨 제외) =================
-   - 상시 고정 필수 수칙(계절·주야 무관): 교차로 운전수칙 · 도로교통법규 · 도로 제한속도 · 졸음운전 지침 · 통신기기 조작 금지 · 현장 작업 안전
-   - 야간(19:00~06:59) 전용 추가: 심야 지연출발 지침(01시 이후) · 산간·외곽 야생동물 출현 대비
+/* ================= v1.2.4: 계절 × 주간/야간 자동 입력 템플릿 (1칸 = 1핵심 항목 · 실시간 기온·날씨 제외) =================
+   - 5칸(MAX_SAFETY_MESSAGES) 고정 · 머리말 없이 짧고 또렷한 1~2줄 항목만 채웁니다.
+     1) 교차로 운전수칙 · 도로교통법규 · 제한속도 준수
+     2) 관제 출동 보고 후 출발 (야간: + 01시 이후 심야 지연출발 즉시 사유 보고)
+     3) 운행 중 휴대전화·무전기 조작 금지 (정차 후 사용)
+     4) 계절별 핵심 주의 1줄 (야간: + 산간·외곽 야생동물 출현 주의)
+     5) 사다리 아웃트리거 완전 전개 · 안전모 착용 필수 · 당사 지정 사다리만 사용
    - 계절별(선택한 날짜의 월 기준): 겨울(12~2월) · 봄(3~5월) · 여름(6~8월) · 가을(9~11월)
-   - 문구는 최대 5칸(MAX_SAFETY_MESSAGES) 안에 모두 들어가도록 묶고, 소팀장이 그대로 보내거나 원하는 칸만 자유롭게 수정할 수 있습니다. */
+   - 소팀장이 그대로 보내거나 원하는 칸만 자유롭게 수정할 수 있습니다. */
 export const SAFETY_SEASONS = {
-  winter: { label: "겨울", months: [12, 1, 2], line: "기온 하강 도로 결빙·블랙아이스·교량/그늘진 도로 서행, 눈·비·제설 미완료 구간 무리한 진입 금지, 승하차 시 미끄럼·발밑 확인." },
-  spring: { label: "봄", months: [3, 4, 5], line: "아침 짙은 안개·황사/미세먼지 시야 확보, 춘곤증 졸음운전 주의, 해빙기 낙석·배수로·현장 주변 확인." },
-  summer: { label: "여름", months: [6, 7, 8], line: "폭염·열사병 예방 충분한 수분 섭취·휴식, 장마/국지성 호우 침수 구간 우회 및 감전 주의, 타이어 과열/펑크 점검." },
-  autumn: { label: "가을", months: [9, 10, 11], line: "일교차 짙은 안개·낙엽 미끄럼 주의, 조기 일몰 전방 주시 및 전조등 점등, 산간 외곽 야생동물 출현 주의." },
+  winter: { label: "겨울", months: [12, 1, 2], day: "결빙·블랙아이스 구간 감속, 제설 미완료 구간 진입 금지", night: "결빙·블랙아이스 구간 감속, 제설 미완료 구간 진입 금지" },
+  spring: { label: "봄", months: [3, 4, 5], day: "안개·황사 대비 시야 확보, 춘곤증 졸음운전·해빙기 낙석 주의", night: "안개·춘곤증 졸음운전·해빙기 낙석 주의" },
+  summer: { label: "여름", months: [6, 7, 8], day: "폭염 시 수분 섭취·휴식, 장마 침수 구간 우회·감전 주의", night: "폭염 시 수분 섭취·휴식, 장마 침수 구간 우회·감전 주의" },
+  autumn: { label: "가을", months: [9, 10, 11], day: "일교차 안개·낙엽 미끄럼 주의, 조기 일몰 전조등 점등", night: "일교차 안개·낙엽 미끄럼 주의, 조기 일몰 전조등 점등" },
 };
 
-export const SEASONAL_FIXED_COMMON = [
-  "교차로 운전수칙 준수 — 일시정지 · 우회전 보행자 확인 · 신호 준수",
-  "도로교통법규 철저 준수",
-  "도로 제한속도 준수 — 감속 운행 · 급가속/급제동 금지",
-];
-
-export const SEASONAL_FIXED_DUTIES = [
-  "졸음운전 지침 — 신호 지령 시 반드시 관제에 출동 보고 후 출동할 것. 출동 보고 누락 절대 금지.",
-  "통신기기 조작 금지 — 운행 중 휴대전화 및 통신기기 조작 금지 (안전한 장소 정차 후 진행).",
-  "현장 작업 안전 — 사다리 작업 시 아웃트리거 완전 전개·고정 및 안전모 착용 필수. 당사 지정 사다리 외 절대 사용 금지.",
-];
-
-export const SEASONAL_NIGHT_ONLY = {
-  lateStart: "심야 지연출발 지침 — 01시 이후 심야 지연출발은 휴게시간 사용 외 소명 불가. 이유 불문 즉시 출발하지 않을 경우 관제에 사유를 예외 없이 즉시 보고.",
-  wildlife: "산간·외곽도로 야생동물 갑작스러운 출현 대비, 급격한 핸들 조작 삼가.",
-};
+export const SEASONAL_ITEM_INTERSECTION = "교차로 운전수칙 · 도로교통법규 · 제한속도 준수 — 일시정지·보행자 확인, 감속 운행";
+export const SEASONAL_ITEM_DISPATCH_DAY = "관제 출동 보고 후 출발 — 신호 지령 시 출동 보고 누락 금지";
+export const SEASONAL_ITEM_DISPATCH_NIGHT = "관제 출동 보고 후 출발 — 01시 이후 심야 지연출발은 즉시 사유 보고";
+export const SEASONAL_ITEM_PHONE = "운행 중 휴대전화·무전기 조작 금지 (반드시 정차 후 사용)";
+export const SEASONAL_ITEM_WILDLIFE = "산간·외곽 야생동물 출현 주의 — 급핸들 조작 금지";
+export const SEASONAL_ITEM_LADDER = "사다리 아웃트리거 완전 전개·안전모 착용 필수 (당사 지정 사다리만 사용)";
 
 /** 날짜(YYYY-MM-DD)의 월 기준 계절 키 */
 export function safetySeasonKey(dateStr) {
@@ -224,7 +218,7 @@ export function safetyDayNightKey(timeStr) {
   return mins >= 420 && mins < 1140 ? "day" : "night";
 }
 
-/** 계절 × 주간/야간 안전 문구 템플릿 — { key, seasonKey, seasonLabel, period, periodLabel, title, header, messages(최대 5) } */
+/** 계절 × 주간/야간 안전 문구 템플릿 — { key, seasonKey, seasonLabel, period, periodLabel, title, header, messages(5칸) } */
 export function seasonalSafetyTemplate(dateStr, timeStr) {
   const seasonKey = safetySeasonKey(dateStr);
   const season = SAFETY_SEASONS[seasonKey];
@@ -232,22 +226,16 @@ export function seasonalSafetyTemplate(dateStr, timeStr) {
   const isNight = period === "night";
   const periodLabel = isNight ? "야간" : "주간";
   const header = isNight ? `【${season.label} 야간 근무 안전 당부】` : `【${season.label} 주간 안전 키워드】`;
-  const fixedTail = "당일 기상·도로 상태 확인 후 운행";
-  const messages = isNight
-    ? [
-        [header, ...SEASONAL_FIXED_COMMON].join("\n"),
-        SEASONAL_FIXED_DUTIES.join("\n"),
-        SEASONAL_NIGHT_ONLY.lateStart,
-        [season.line, SEASONAL_NIGHT_ONLY.wildlife].join("\n"),
-        fixedTail,
-      ]
-    : [
-        [header, ...SEASONAL_FIXED_COMMON].join("\n"),
-        [SEASONAL_FIXED_DUTIES[0], SEASONAL_FIXED_DUTIES[1]].join("\n"),
-        SEASONAL_FIXED_DUTIES[2],
-        season.line,
-        fixedTail,
-      ];
+  const seasonLine = isNight
+    ? [season.night || season.day, SEASONAL_ITEM_WILDLIFE].join("\n")
+    : (season.day || season.night);
+  const messages = [
+    SEASONAL_ITEM_INTERSECTION,
+    isNight ? SEASONAL_ITEM_DISPATCH_NIGHT : SEASONAL_ITEM_DISPATCH_DAY,
+    SEASONAL_ITEM_PHONE,
+    seasonLine,
+    SEASONAL_ITEM_LADDER,
+  ];
   return {
     key: `${seasonKey}_${period}`, seasonKey, seasonLabel: season.label, period, periodLabel,
     title: `${season.label} ${periodLabel}`, header, messages: messages.map((m) => m.slice(0, MAX_SAFETY_MESSAGE_LENGTH)),

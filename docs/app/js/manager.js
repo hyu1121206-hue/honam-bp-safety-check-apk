@@ -15,6 +15,7 @@ import { openSendLinkModal, buildVehicleMessage, VEHICLE_LINK_KINDS } from "./me
 import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
+import { buildRoundBadges } from "./rounds.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
@@ -305,14 +306,15 @@ export async function renderManager(root, { session, onLogout }) {
         if (newsRecent) info.appendChild(el("div", { class: "small muted mt6", text: newsRecent }));
         // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(항목·사진 다운로드/공유)
         info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch ? branch.displayTeamName : "" }));
+        // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
+        info.appendChild(buildRoundBadges(v, {
+          branchId, date: t0, schedules: todaySchedules, submissions: subsByVehicle.get(v.id) || [],
+          branchName: branch ? branch.displayTeamName : "",
+        }));
         if (sub) {
           const totalMsgs = sub.safetyMessages.length;
           const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;
           info.appendChild(el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${checked}/${totalMsgs} 체크 · ${sub.confirmText}` }));
-          const allSubs = subsByVehicle.get(v.id) || [];
-          if (allSubs.length > 1) {
-            info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "회차별 제출 " + allSubs.map((s) => `${s.scheduledTime || "-"} ${formatClock(s.submittedAt)}`).join(" · ") }));
-          }
           const extras = el("div", { class: "row row-wrap mt6" });
           if (sub.weather) extras.appendChild(Pill.blue(sub.weather));
           if (sub.hasPhoto) extras.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));
@@ -382,7 +384,18 @@ export async function renderManager(root, { session, onLogout }) {
             state.info = `${dayLabel(s.date)} ${s.time} 예약을 취소했습니다.`;
             await reload();
             render();
-          }, "outline", { class: "btn btn-outline btn-sm" }) : null,
+          }, "outline", { class: "btn btn-outline btn-sm" })
+          // v1.2.4: 발송 완료·놓침 알림도 관리자(소팀장·본부·마스터)가 [삭제]할 수 있습니다.
+          : button("삭제", async () => {
+            const ok = await confirmDialog("알림 삭제", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) ${s.isSent ? "발송 완료" : "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다.`, { okLabel: "삭제", danger: true });
+            if (!ok) return;
+            const r = await core.deleteSchedule(s);
+            if (!r.ok) { state.message = r.message || "삭제 실패"; state.info = null; render(); return; }
+            state.message = null;
+            state.info = `${dayLabel(s.date)} ${s.time} 알림을 삭제했습니다.`;
+            await reload();
+            render();
+          }, "outline", { class: "btn btn-outline btn-sm" }),
         ]),
       ]));
       c.appendChild(el("div", { class: "small mt6", text: `안전 문구 ${s.safetyMessages.length}개 · ${s.messageSummary}` }));
@@ -529,7 +542,7 @@ export async function renderManager(root, { session, onLogout }) {
 
       // ---- 하단: 요청 리스트 ----
       rootEl.appendChild(el("div", { class: "section-title", text: "요청 리스트" }));
-      rootEl.appendChild(el("div", { class: "small muted mb6", text: "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소]로 삭제할 수 있습니다." }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다." }));
       if (!state.schedules.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 예약이 없습니다. 위에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요." }));
       const upcoming = state.schedules.filter((s) => s.status === "scheduled").sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
       const history = state.schedules.filter((s) => s.status !== "scheduled").sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)).slice(0, 20);

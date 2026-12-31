@@ -130,7 +130,7 @@ private data class OverviewLoad(
     val branches: List<Branch>,
     val vehiclesByBranch: Map<String, List<Vehicle>>,
     val submissions: List<CheckSubmission>,
-    val schedules: Map<String, DailySchedule?>,
+    val schedules: Map<String, List<DailySchedule>>,
     val receipts: List<PushReceipt>,
     val newsViews: List<NewsView> = emptyList(),
     val inspections: List<MonthlyInspection> = emptyList(),
@@ -143,7 +143,7 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
     var vehiclesByBranch by remember { mutableStateOf<Map<String, List<Vehicle>>>(emptyMap()) }
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
-    var schedules by remember { mutableStateOf<Map<String, DailySchedule?>>(emptyMap()) }
+    var schedules by remember { mutableStateOf<Map<String, List<DailySchedule>>>(emptyMap()) }
     var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
     // v1.1.1: 날짜별 차량 안전 뉴스 시청 기록
     var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
@@ -168,8 +168,9 @@ fun HqOverviewTab(repo: SafetyRepository) {
             val bs = repo.listBranches()
             val vMap = bs.associate { b -> b.id to repo.listVehicles(b.id) }
             val subs = repo.listSubmissionsOnDate(date)
+            // v1.2.4: 그날 알림 회차 전체(주간·야간 등 여러 건) — 차량별 X / N회 완료 배지에 사용
             val schedMap = bs.filter { it.active }.associate { b ->
-                b.id to runCatching { repo.getSchedule(b.id, date) }.getOrNull()
+                b.id to runCatching { repo.listSchedulesOnDate(b.id, date) }.getOrDefault(emptyList())
             }
             val recs = runCatching { repo.listPushReceiptsOnDate(date) }.getOrDefault(emptyList())
             val nvs = runCatching { repo.listNewsViewsOnDate(date) }.getOrDefault(emptyList())
@@ -203,7 +204,7 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val total = activeVehicles.size
     val done = submittedIds.size
     val receivedCount = activeVehicles.count { it.id in receiptByVehicle }
-    val sentVehicleIds = activeVehicles.filter { v -> schedules[v.branchId]?.isSent == true }.map { it.id }.toSet()
+    val sentVehicleIds = activeVehicles.filter { v -> (schedules[v.branchId] ?: emptyList()).any { it.isSent } }.map { it.id }.toSet()
     val notReceivedCount = sentVehicleIds.count { it !in receiptByVehicle && it !in submittedIds }
     val rate = if (total == 0) 0f else done.toFloat() / total
 
@@ -360,7 +361,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                val branchSchedule = schedules[branch.id]
+                val dayScheds = schedules[branch.id] ?: emptyList()
+                val branchSchedule = repo.pickScheduleOnDate(dayScheds) ?: dayScheds.firstOrNull()
                 Text(
                     when {
                         branchSchedule == null -> "알림 일정 없음 (미발송)"
@@ -467,21 +469,22 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                 vehicleInspections = inspections.filter { it.vehicleId == v.id },
                                 branchName = branch.displayTeamName,
                             )
+                            // v1.2.4: 안전메시지 체크 X / N회 완료 요약 + 회차별 상태 배지(누르면 회차 제출 상세 팝업)
+                            VehicleRoundBadges(
+                                repo = repo,
+                                branchId = branch.id,
+                                date = date,
+                                vehicle = v,
+                                schedules = dayScheds,
+                                submissions = subsByVehicle[v.id] ?: emptyList(),
+                                branchName = branch.displayTeamName,
+                            )
                             if (sub != null) {
                                 Text(
                                     "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 ${sub.checkedMessageIndices.size}/${sub.safetyMessages.size} 체크 · ${sub.confirmText}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = PillGreenFg,
                                 )
-                                // v1.1.0: 하루 여러 회차 제출이면 회차별로 모두 표시
-                                val allSubs = (subsByVehicle[v.id] ?: emptyList()).sortedBy { (it.scheduledTime ?: "") + "_" + it.submittedAt }
-                                if (allSubs.size > 1) {
-                                    Text(
-                                        "회차별 제출 ${allSubs.joinToString(" · ") { s -> (s.scheduledTime?.takeIf { it.isNotBlank() } ?: "-") + " " + TimeUtils.formatClock(s.submittedAt) }}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = PillGreenFg,
-                                    )
-                                }
                                 if (sub.weather.isNotBlank() || sub.hasPhoto) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

@@ -53,6 +53,14 @@ export function pushStatusText() {
   return "아직 알림을 허용하지 않았습니다. 아래 [알림 받기] 버튼을 눌러 주세요.";
 }
 
+/** v1.2.4: 차량 강제 로그아웃 시 브라우저 웹 푸시 구독 해제 */
+export async function disableWebPush() {
+  try {
+    const sub = await getCurrentSubscription();
+    if (sub && typeof sub.unsubscribe === "function") await sub.unsubscribe();
+  } catch {}
+}
+
 export async function getCurrentSubscription() {
   if (!pushSupported()) return null;
   try {

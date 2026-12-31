@@ -836,7 +836,13 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
   try {
     const snap = await getDocs(query(collection(db, "vehicles"), where("phone", "==", phone), where("active", "==", true)));
     const matched = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).find((v) => callSignsMatch(v.callsign, callsign));
-    if (!matched) return { ok: false, message: "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n팀장님께 확인해 주세요." };
+    if (!matched) {
+      // v1.2.4: 삭제·비활성(사용 중 해제) 차량은 재로그인 차단 — 비활성 차량이면 그 사유를 안내
+      const inactiveSnap = await getDocs(query(collection(db, "vehicles"), where("phone", "==", phone))).catch(() => null);
+      const inactive = inactiveSnap ? inactiveSnap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).find((v) => callSignsMatch(v.callsign, callsign) && !v.active) : null;
+      if (inactive) return { ok: false, credentialFailure: false, message: "관리자에 의해 차량 등록이 해제(비활성)되어 로그인할 수 없습니다.\n다시 이용하려면 지사팀장에게 차량 재등록을 요청하세요." };
+      return { ok: false, message: "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n관리자에 의해 차량 등록이 해제(삭제)된 경우 로그인할 수 없습니다. 팀장님께 확인해 주세요." };
+    }
     lastAttemptBranchId = matched.branchId;
     // 사전 등록된 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
     // (소팀명은 참고값이며 비어 있거나 표기가 달라도 막지 않습니다. 차량 문서의 branchId 가 기준입니다. active=false 차량은 위 쿼리에서 이미 제외)
@@ -1149,6 +1155,29 @@ export function observeAllVehicles(cb) {
     cb(list);
   }, (err) => { console.warn("observeAllVehicles", err && err.code); });
 }
+/** v1.2.4: 내 차량 문서 실시간 구독 — 삭제(null) 또는 비활성(active=false) 감지 시 강제 로그아웃에 사용 */
+export function observeVehicle(vehicleId, cb) {
+  if (!vehicleId) return () => {};
+  return onSnapshot(doc(db, "vehicles", vehicleId), (snap) => {
+    if (!snap.exists()) { cb(null); return; }
+    cb(parseVehicle(snap.id, snap.data()));
+  }, () => {});
+}
+
+/**
+ * v1.2.4: 차량 강제 로그아웃 — 관리자가 차량을 삭제·비활성화했을 때
+ *  로컬 세션 플래그 · 웹 푸시 구독 · bindings/{uid} · Firebase Auth 세션을 모두 정리합니다.
+ */
+export async function forceLogoutVehicle(reason = "") {
+  clearTabSession();
+  clearLocalSession();
+  try { await deactivateWebPushSubscription(); } catch {}
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (uid) await deleteDoc(bindingRef(uid)).catch(() => {});
+  await signOut(auth).catch(() => {});
+  return { ok: true, reason };
+}
+
 export async function getVehicle(vehicleId) {
   const snap = await getDoc(doc(db, "vehicles", vehicleId));
   return snap.exists() ? parseVehicle(snap.id, snap.data()) : null;
@@ -1286,11 +1315,10 @@ export async function requestSchedule(branchId, date, time, safetyMessages, repe
     return { ok: true, id: targetId };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
-/** 발송 전 예약 취소(삭제). 발송 완료(status == "sent") 예약은 규칙·앱 모두에서 취소 불가 */
+/** v1.2.4: 예약 취소·삭제 — 예정(status=scheduled)은 [취소], 발송 완료·놓침 포함 모든 상태는 [삭제]로 지울 수 있습니다. */
 export async function deleteSchedule(schedule) {
   try {
     if (!schedule || !schedule.id) throw new Error("예약 정보가 없습니다.");
-    if (schedule.status === "sent") throw new Error("이미 발송 완료된 예약은 취소할 수 없습니다.");
     await deleteDoc(doc(db, "daily_schedules", schedule.id));
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dispatch_pushes.py 단위 테스트 (v1.2.3 — 1차·재알림 동시 발송 방지).
+"""dispatch_pushes.py 단위 테스트 (v1.2.4 — 고정 알림 멘트 · 1차·재알림 동시 발송 방지).
 
 실행:
     python3 scheduler/test_dispatch_pushes.py
@@ -164,11 +164,12 @@ class _BaseTest(unittest.TestCase):
     def run_at(self, hhmm, *extra):
         return dp.main(["--date", "2026-12-31", "--now", hhmm, "--skip-news-refresh", "--grace-minutes", "180", *extra])
 
+    # v1.2.4: 제목은 항상 "호남안전ON" — 1차/재알림은 본문으로 구분합니다.
     def first_sends(self):
-        return [s for s in self.sent if "재알림" not in s["title"]]
+        return [s for s in self.sent if "재알림" not in s["body"]]
 
     def repeats(self):
-        return [s for s in self.sent if "재알림" in s["title"]]
+        return [s for s in self.sent if "재알림" in s["body"]]
 
 
 class JustSentExclusionTest(_BaseTest):
@@ -193,7 +194,7 @@ class JustSentExclusionTest(_BaseTest):
 
         self.run_at("18:12")                      # 5분 경과 → 재알림 1차
         self.assertEqual(len(self.repeats()), 1)
-        self.assertIn("재알림 1차", self.repeats()[0]["title"])
+        self.assertIn("[재알림 1차]", self.repeats()[0]["body"])
         self.assertEqual(self.db.get("daily_schedules", "zz_branch_2026-12-31")["repeatCount"], 1)
 
         self.sent.clear()
@@ -201,7 +202,7 @@ class JustSentExclusionTest(_BaseTest):
         self.assertEqual(len(self.repeats()), 0)
         self.run_at("18:17")                      # 10분 경과 → 2차
         self.assertEqual(len(self.repeats()), 1)
-        self.assertIn("재알림 2차", self.repeats()[0]["title"])
+        self.assertIn("[재알림 2차]", self.repeats()[0]["body"])
 
     def test_late_first_send_with_large_grace_still_no_same_run_repeat(self):
         """18:59(허용 180분)에 처음 발송돼도 같은 실행에서 재알림이 튀지 않는다."""
@@ -220,6 +221,20 @@ class JustSentExclusionTest(_BaseTest):
         self.assertEqual(self.sent[0]["data"].get("go"), "check")
         self.assertEqual(dp.CHANNEL_ID, "honam_safety_urgent_v2")
 
+    def test_fixed_notification_text_first_and_repeat(self):
+        """v1.2.4: 제목은 항상 호남안전ON · 1차/재알림 본문은 고정 멘트."""
+        self.run_at("18:07")
+        first = self.first_sends()[0]
+        self.assertEqual(first["title"], "호남안전ON")
+        self.assertEqual(first["body"], "오늘도 안전! 안전 메시지 확인하세요.")
+        # 안전 문구 원문은 알림 본문에 넣지 않는다 (앱 안에서 확인)
+        self.assertNotIn("교차로", first["body"])
+        self.sent.clear()
+        self.run_at("18:12")
+        rep = self.repeats()[0]
+        self.assertEqual(rep["title"], "호남안전ON")
+        self.assertEqual(rep["body"], "[재알림 1차] 오늘도 안전! 안전 메시지 확인하세요.")
+
 
 class LegacyScheduleTest(_BaseTest):
     def test_legacy_sent_schedule_without_sent_at_uses_time_fallback(self):
@@ -228,7 +243,7 @@ class LegacyScheduleTest(_BaseTest):
         sched["status"] = "sent"
         self.run_at("18:07")                      # 7분 경과 → 1차
         self.assertEqual(len(self.repeats()), 1)
-        self.assertIn("재알림 1차", self.repeats()[0]["title"])
+        self.assertIn("[재알림 1차]", self.repeats()[0]["body"])
 
     def test_sent_at_as_datetime_is_used(self):
         sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")

@@ -390,9 +390,21 @@ class SafetyRepository(private val appContext: Context? = null) {
             val matched = snap.documents.mapNotNull { Vehicle.fromDoc(it) }
                 .firstOrNull { callSignsMatch(it.callsign, callsign) }
             if (matched == null) {
+                // v1.2.4: 삭제·비활성(사용 중 해제) 차량은 재로그인 차단 — 비활성 차량이면 그 사유를 안내
+                val inactive = runCatching {
+                    col("vehicles").whereEqualTo("phone", phone).get().await()
+                        .documents.mapNotNull { Vehicle.fromDoc(it) }
+                        .firstOrNull { callSignsMatch(it.callsign, callsign) && !it.active }
+                }.getOrNull()
+                if (inactive != null) {
+                    return LoginOutcome.Failure(
+                        "관리자에 의해 차량 등록이 해제(비활성)되어 로그인할 수 없습니다.\n다시 이용하려면 지사팀장에게 차량 재등록을 요청하세요.",
+                        credentialFailure = false,
+                    )
+                }
                 // 사전 등록 데이터와 불일치 → 즉시 차단
                 return LoginOutcome.Failure(
-                    "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n팀장님께 확인해 주세요.",
+                    "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n관리자에 의해 차량 등록이 해제(삭제)된 경우 로그인할 수 없습니다. 팀장님께 확인해 주세요.",
                 )
             }
             lastAttemptBranchId = matched.branchId
@@ -1060,6 +1072,18 @@ class SafetyRepository(private val appContext: Context? = null) {
         awaitClose { registration.remove() }
     }
 
+    /**
+     * v1.2.4: 내 차량 문서 1건 실시간 구독 — 관리자가 차량을 삭제(null)하거나 비활성(active=false)하면
+     *  즉시 감지해 차량 화면을 강제 로그아웃합니다.
+     */
+    fun observeVehicleDocument(vehicleId: String): Flow<Vehicle?> = callbackFlow {
+        val registration = col("vehicles").document(vehicleId).addSnapshotListener { snap, _ ->
+            val vehicle = runCatching { if (snap == null || !snap.exists()) null else Vehicle.fromDoc(snap) }.getOrNull()
+            trySend(vehicle)
+        }
+        awaitClose { registration.remove() }
+    }
+
     /** v1.2.2: 전체 차량 실시간 구독 (마스터·본부 현황) — branchId 별로 묶어서 사용 */
     fun observeAllVehicles(): Flow<List<Vehicle>> = callbackFlow {
         val registration = col("vehicles").addSnapshotListener { snap, _ ->
@@ -1310,9 +1334,8 @@ class SafetyRepository(private val appContext: Context? = null) {
         )
     }
 
-    /** v1.0.8: 발송 전 예약 취소(삭제). 발송 완료(status == "sent") 예약은 규칙·앱 모두에서 취소할 수 없다. */
+    /** v1.2.4: 예약 취소·삭제 — 예정은 [취소], 발송 완료(sent)·놓침 포함 모든 상태는 [삭제]로 지울 수 있다. */
     suspend fun deleteSchedule(schedule: DailySchedule): Result<Unit> = runCatching {
-        if (schedule.status == "sent") error("이미 발송 완료된 예약은 취소할 수 없습니다.")
         col("daily_schedules").document(schedule.id).delete().await()
     }
 
@@ -1552,6 +1575,11 @@ class SafetyRepository(private val appContext: Context? = null) {
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
             .sortedByDescending { it.date }
             .take(limit)
+
+    /** v1.2.4: 내 제출 문서 전체(최근 24시간·날짜별 넘김 화면용 — 제한 없음) */
+    suspend fun listVehicleSubmissionsAll(branchId: String, vehicleId: String): List<CheckSubmission> =
+        col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId).get().await()
+            .documents.mapNotNull { CheckSubmission.fromDoc(it) }
 
     /** v1.1.0: 그날 내 제출 문서 전체(알림 회차별로 여러 건일 수 있음) */
     suspend fun listVehicleSubmissionsOnDate(branchId: String, vehicleId: String, date: String): List<CheckSubmission> =
