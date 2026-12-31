@@ -53,17 +53,17 @@ def main() -> int:
     ruleset_name = rs["name"]
     print("새 ruleset:", ruleset_name)
 
-    # releases.update (PATCH) — updateMask=rulesetName, 본문은 Release 리소스
+    # releases.update (PATCH) — 본문은 UpdateReleaseRequest { release, updateMask }
     code, rel = call(
         "PATCH",
-        f"https://firebaserules.googleapis.com/v1/{RELEASE}?updateMask=rulesetName",
+        f"https://firebaserules.googleapis.com/v1/{RELEASE}",
         token,
-        {"name": RELEASE, "rulesetName": ruleset_name},
+        {"release": {"name": RELEASE, "rulesetName": ruleset_name}, "updateMask": "rulesetName"},
     )
     if code != 200:
         print("release 갱신 실패:", code, rel)
         return 1
-    print("게시 완료:", rel.get("name"), "→", rel.get("rulesetName"))
+    print("게시 완료:", rel.get("release", rel).get("name") if isinstance(rel, dict) else rel)
 
     code, got = call("GET", f"https://firebaserules.googleapis.com/v1/{RELEASE}", token)
     print("확인:", code, got.get("rulesetName"))
