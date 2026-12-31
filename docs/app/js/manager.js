@@ -395,7 +395,6 @@ export async function renderManager(root, { session, onLogout }) {
       variantIndex: 0, showChecklist: false,
       showRandom: false, rangeStart: "04:00", rangeEnd: "06:00", generating: false,
     };
-    host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try { state.schedules = await core.listSchedules(branchId); } catch (e) { state.message = routeError(e); }
     if (token !== tabToken) return;
     state.loading = false;
@@ -578,7 +577,6 @@ export async function renderManager(root, { session, onLogout }) {
   /* ================= 탭 2-2: 요청 리스트 (v1.2.6 — 안전 점검스케줄에서 별도 탭으로 분리 · 실시간 구독) ================= */
   async function renderRequestsTab(host, token) {
     const state = { schedules: [], loading: true, message: null, info: null };
-    host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     const rootEl = el("div", {});
     host.appendChild(rootEl);
 
