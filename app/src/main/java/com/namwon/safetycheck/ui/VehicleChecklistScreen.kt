@@ -7,7 +7,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,8 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +65,7 @@ import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyNews
 import com.namwon.safetycheck.data.SafetyNewsItem
 import com.namwon.safetycheck.data.SafetyRepository
+import com.namwon.safetycheck.data.SafetyRound
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
@@ -76,26 +75,44 @@ import com.namwon.safetycheck.util.PhotoUtils
 import com.namwon.safetycheck.util.josaIga
 import com.namwon.safetycheck.util.managerRoleLabel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+
+/** v1.1.0: 차량 화면 4개 탭 (홈 · 안전체크 · 안전뉴스 · 제출기록) */
+private enum class VehicleTab(val label: String, val icon: String) {
+    HOME("홈", "🏠"),
+    CHECK("안전체크", "✅"),
+    NEWS("안전뉴스", "📺"),
+    HISTORY("제출기록", "📋"),
+}
 
 private data class VehicleLoad(
     val vehicle: Vehicle?,
     val templates: List<ChecklistItem>,
-    val schedule: DailySchedule?,
-    val submission: CheckSubmission?,
+    val schedules: List<DailySchedule>,
+    val submissions: List<CheckSubmission>,
     val history: List<CheckSubmission>,
     val branchName: String,
 )
 
+/** 안전체크 작성 폼 상태 (회차 다이얼로그가 열릴 때마다 새로 생성 → BP근무자 빈칸 시작) */
+private class CheckFormState {
+    var workerName by mutableStateOf("")
+    var checkedIds by mutableStateOf<Set<String>>(emptySet())
+    var memo by mutableStateOf("")
+    var checkedMsgIndices by mutableStateOf<Set<Int>>(emptySet())
+    var weather by mutableStateOf("")
+    var photoBase64 by mutableStateOf<String?>(null)
+    var confirmInput by mutableStateOf("")
+}
+
 /**
- * 차량(대원) 화면.
- * 알림을 탭하면 이 화면으로 바로 들어옵니다.
+ * 차량(대원) 화면 — v1.1.0 4개 탭(홈 · 안전체크 · 안전뉴스 · 제출기록).
+ *  - 홈: 오늘(대표) 알림 시각 · 알림 받기(끄기 불가) · 오늘의 안전 메시지 카드(→ 안전체크 탭) · 오늘 회차별 제출 현황
+ *  - 안전체크: 오늘(및 최근) 받은 알림 회차별 카드 목록 → 미제출 [▶ 안전체크 작성하기] / 제출 완료 [보기 / 수정]
+ *  - 안전뉴스: 오늘의 안전 뉴스(공식 방송사 영상 2~3건)
+ *  - 제출기록: 내 최근 제출 기록
  *
- * 필수 제출 조건 (2단계 이중 확인 + 날씨/사진):
- *  a. 오늘의 안전 문구(소속 팀 소팀장이 설정한 1~5개) 각각의 체크박스를 모두 체크
- *  b. 입력칸에 정확히 "확인완료" 직접 입력 (공백 무시)
- *  c. 체크리스트 항목 모두 체크 + 날씨·환경 선택 (폭설/결빙·빙판은 현장 사진 첨부 필수)
+ * 알림 회차별 독립 제출: 첫 예약 회차는 기존 하루 1건 문서, 추가 예약 회차는 {branchId}_{date}_{HHmm}_{vehicleId}.
  */
 @Composable
 fun VehicleChecklistScreen(
@@ -114,8 +131,8 @@ fun VehicleChecklistScreen(
 
     var vehicle by remember { mutableStateOf<Vehicle?>(null) }
     var templates by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
-    var schedule by remember { mutableStateOf<DailySchedule?>(null) }
-    var submission by remember { mutableStateOf<CheckSubmission?>(null) }
+    var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     var history by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -123,57 +140,17 @@ fun VehicleChecklistScreen(
     var reloadKey by remember { mutableIntStateOf(0) }
     // v1.0.9: 소속 팀명으로 소팀장 호칭(예: 남원BP소팀장)을 표시하기 위해 자기 지사 문서 1건만 조회
     var branchName by remember { mutableStateOf("") }
-    // v1.0.9: '오늘의 안전 메시지' 카드를 누르면 아래 체크리스트로 부드럽게 스크롤 + 잠깐 강조
-    val scrollState = rememberScrollState()
-    var checklistAnchorY by remember { mutableIntStateOf(0) }
-    var highlightChecklist by remember { mutableStateOf(false) }
 
-    // 제출 폼 상태
-    var checkedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var memo by remember { mutableStateOf("") }
-    var checkedMsgIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var weather by remember { mutableStateOf("") }
-    var photoBase64 by remember { mutableStateOf<String?>(null) }
-    var confirmInput by remember { mutableStateOf("") }
-    val confirmNormalized = confirmInput.filter { !it.isWhitespace() }
-    val confirmOk = confirmNormalized == CONFIRM_TEXT
-    val confirmWrong = confirmNormalized.isNotEmpty() && !confirmOk
-    // BP근무자 이름: 매일 달라지므로 항상 빈칸으로 시작해 그날 직접 입력 (자동 채움 안 함)
-    var workerName by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf(false) }
-    var submitting by remember { mutableStateOf(false) }
-    var zoomPhoto by remember { mutableStateOf<String?>(null) }
+    var tab by remember { mutableStateOf(VehicleTab.HOME) }
+    // 회차 다이얼로그: 열려 있는 회차의 key(docId) — null 이면 닫힘
+    var dialogRoundKey by remember { mutableStateOf<String?>(null) }
+    var dialogStartEdit by remember { mutableStateOf(false) }
+    // 알림 탭으로 진입했을 때 미제출 회차 작성창을 자동으로 열어 줄지
+    var autoOpenCheck by remember { mutableStateOf(false) }
 
     // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
     var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
-    var showNewsDialog by remember { mutableStateOf(false) }
     var playingNews by remember { mutableStateOf<SafetyNewsItem?>(null) }
-
-    // 카메라 촬영 / 갤러리 선택
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        val uri = pendingCameraUri
-        if (success && uri != null) {
-            val b64 = PhotoUtils.loadAndCompress(context, uri)
-            if (b64 != null) {
-                photoBase64 = b64
-                message = null
-            } else {
-                message = "사진을 처리하지 못했습니다. 다시 촬영해 주세요."
-            }
-        }
-    }
-    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            val b64 = PhotoUtils.loadAndCompress(context, uri)
-            if (b64 != null) {
-                photoBase64 = b64
-                message = null
-            } else {
-                message = "사진을 처리하지 못했습니다(용량/형식). 다른 사진을 선택해 주세요."
-            }
-        }
-    }
 
     LaunchedEffect(reloadKey) {
         if (branchId == null || vehicleId == null) {
@@ -184,31 +161,31 @@ fun VehicleChecklistScreen(
         runCatching {
             val v = repo.getVehicle(vehicleId)
             val t = repo.listTemplates().filter { it.active }.sortedBy { it.order }
-            // v1.0.8: 같은 날 주간·야간 여러 예약이 있을 수 있어 그날 목록에서 대표 예약을 고른다(발송분 우선, 없으면 가장 가까운 예정)
-            val sc = repo.getActiveScheduleOnDate(branchId, today)
-            val sub = repo.getSubmission(branchId, today, vehicleId)
+            // v1.1.0: 그날 알림 회차 전체 + 내 회차별 제출 문서 전체
+            val scs = repo.listSchedulesOnDate(branchId, today)
+            val subs = repo.listVehicleSubmissionsOnDate(branchId, vehicleId, today)
             val hist = repo.listVehicleSubmissions(branchId, vehicleId, 14)
             // 차량 역할은 자기 지사 문서 1건만 조회 가능(firestore.rules) — 실패해도 화면은 그대로 동작
             val br = runCatching { repo.getBranch(branchId) }.getOrNull()
             // 앞으로 7일 로컬 백업 알람 동기화 (FCM 지연/누락 대비) — 그날 예약이 여러 건이면 모두 등록
             val upcoming = (0..6).flatMap { i ->
-                runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }.getOrDefault(emptyList())
+                runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }
+                    .getOrDefault(emptyList())
             }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
-            VehicleLoad(v, t, sc, sub, hist, br?.name.orEmpty())
+            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty())
         }.onSuccess { load ->
             vehicle = load.vehicle
             templates = load.templates
-            schedule = load.schedule
-            submission = load.submission
+            schedules = load.schedules
+            submissions = load.submissions
             history = load.history
             branchName = load.branchName
-            if (load.submission != null) editing = false
             message = null
-            if (load.schedule?.isSent == true) {
+            val sentSched = load.schedules.filter { it.isSent }.maxByOrNull { it.sentAt ?: 0L }
+            if (sentSched != null) {
                 // 알림이 이미 발송된 날: 수신 기록이 비어 있으면 이 화면을 연 시각을 수신 기록으로 남김
-                // (백그라운드 알림은 onMessageReceived 가 불리지 않으므로 source=app_open 으로 솔직하게 기록)
-                runCatching { repo.recordPushReceipt(session, today, load.schedule.time, source = "app_open", opened = false) }
+                runCatching { repo.recordPushReceipt(session, today, sentSched.time, source = "app_open", opened = false) }
             }
         }.onFailure { message = it.message ?: "불러오지 못했습니다." }
         loading = false
@@ -216,8 +193,8 @@ fun VehicleChecklistScreen(
 
     LaunchedEffect(openTodayOnStart) {
         if (openTodayOnStart) {
-            // 새 알림으로 진입 → BP근무자 이름은 항상 빈칸으로 초기화
-            workerName = ""
+            // 새 알림으로 진입 → 안전체크 탭의 미제출 회차 작성창을 곧바로 연다
+            autoOpenCheck = true
             onConsumedDeepLink()
             reloadKey++
         }
@@ -230,23 +207,45 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // 날짜가 바뀌거나 새 스케줄(시각 변경)이 들어오면 BP근무자 이름 초기화
-    LaunchedEffect(today, schedule?.time, schedule?.id) {
-        workerName = ""
+    // 회차 구성: 스케줄(알림 회차)과 내 제출을 짝짓고, 예약이 하나도 없으면 기본 문구의 빈 회차 1개를 보여 준다
+    val rounds: List<SafetyRound> = remember(schedules, submissions) {
+        if (branchId == null || vehicleId == null) emptyList()
+        else {
+            val built = repo.buildVehicleRounds(branchId, today, vehicleId, schedules, submissions)
+            if (built.isEmpty()) {
+                val msgs = schedules.firstOrNull()?.safetyMessages?.takeIf { it.isNotEmpty() } ?: DEFAULT_SAFETY_MESSAGES
+                listOf(SafetyRound(null, null, "${branchId}_${today}_${vehicleId}", msgs, true))
+            } else built
+        }
     }
+    val currentRound: SafetyRound? = remember(rounds) { repo.pickCurrentRound(rounds) }
+    val vehicleTitle = vehicle?.displayCallSign ?: session.name
+    // v1.0.9: '지사팀장' 대신 로그인한 차량의 소속 팀명 기반 호칭(예: 남원BP소팀장이) 자동 표시
+    val roleLabel = managerRoleLabel(branchName)
+    val roleIga = josaIga(roleLabel)
+    val unsubmittedRounds = rounds.filter { !it.isSubmitted }
 
-    // 체크리스트로 이동한 뒤 잠깐 테두리 강조 후 해제
-    LaunchedEffect(highlightChecklist) {
-        if (highlightChecklist) {
-            delay(1800)
-            highlightChecklist = false
+    // 알림 탭 진입 → 안전체크 탭 + 미제출 새 회차(가장 최근 발송) 작성창 자동 열기
+    LaunchedEffect(rounds, loading, autoOpenCheck) {
+        if (autoOpenCheck && !loading) {
+            tab = VehicleTab.CHECK
+            val target = rounds.filter { it.isSent && !it.isSubmitted }.maxByOrNull { it.schedule?.sentAt ?: 0L }
+            if (target != null) {
+                dialogStartEdit = true
+                dialogRoundKey = target.key
+            }
+            autoOpenCheck = false
         }
     }
 
     if (branchId == null || vehicleId == null) {
         Column(Modifier.fillMaxSize()) {
             AppTopBar(title = "호남안전ON", subtitle = session.name, onLogout = onLogout, logoutLabel = logoutLabel)
-            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text("차량 정보가 연결되어 있지 않습니다. [차량 가입/입장]에서 다시 가입해 주세요.")
                 Spacer(Modifier.height(12.dp))
                 Button(onClick = onLogout) { Text(logoutLabel) }
@@ -255,547 +254,84 @@ fun VehicleChecklistScreen(
         return
     }
 
-    val sc = schedule
-    val sub = submission
-    val msgs: List<String> = sc?.safetyMessages?.takeIf { it.isNotEmpty() }
-        ?: sub?.safetyMessages?.takeIf { it.isNotEmpty() }
-        ?: DEFAULT_SAFETY_MESSAGES
-    val vehicleTitle = vehicle?.displayCallSign ?: session.name
-    // v1.0.9: '지사팀장' 대신 로그인한 차량의 소속 팀명 기반 호칭(예: 남원BP소팀장이) 자동 표시
-    val roleLabel = managerRoleLabel(branchName)
-    val roleIga = josaIga(roleLabel)
-    val goChecklist: () -> Unit = {
-        highlightChecklist = true
-        scope.launch { scrollState.animateScrollTo(checklistAnchorY.coerceAtLeast(0)) }
+    val openRoundDialog: (SafetyRound, Boolean) -> Unit = { r, edit ->
+        message = null; info = null
+        dialogStartEdit = edit
+        dialogRoundKey = r.key
+    }
+    val goCheckTab: (Boolean) -> Unit = { openSingleIfOne ->
+        tab = VehicleTab.CHECK
+        // 미제출 회차가 딱 1건이면 바로 작성창을 열어 준다
+        if (openSingleIfOne && unsubmittedRounds.size == 1) openRoundDialog(unsubmittedRounds.first(), true)
     }
 
     Scaffold(
         topBar = {
-            AppTopBar(
-                title = "호남안전ON",
-                subtitle = "$vehicleTitle 차량 · ${TimeUtils.dayLabel(today)}",
-                onLogout = onLogout,
-                logoutLabel = logoutLabel,
-            )
+            Column {
+                AppTopBar(
+                    title = "호남안전ON",
+                    subtitle = "$vehicleTitle 차량 · ${TimeUtils.dayLabel(today)}",
+                    onLogout = onLogout,
+                    logoutLabel = logoutLabel,
+                )
+                VehicleTabBar(tab = tab, onSelect = { tab = it })
+            }
         }
     ) { inner ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(scrollState)
-                .padding(16.dp)
-        ) {
-            val checklistAnchorModifier = Modifier
-                .onGloballyPositioned { checklistAnchorY = it.positionInParent().y.toInt() }
-                .border(
-                    2.dp,
-                    if (highlightChecklist) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    RoundedCornerShape(14.dp),
-                )
+        Column(Modifier.fillMaxSize().padding(inner)) {
             MessageBanner(message)
             MessageBanner(info, isError = false)
-            if (loading) Spacer(Modifier.height(4.dp))
-
-            // ---- 오늘 알림 시각 ----
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("오늘 알림 시각", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    when {
-                        sc == null -> StatusPill("미설정", PillGrayBg, PillGrayFg)
-                        sc.isSent -> StatusPill("알림 발송됨" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                        sc.isMissed -> StatusPill("알림 놓침", PillRedBg, PillRedFg)
-                        else -> StatusPill("알림 예정", PillBlueBg, PillBlueFg)
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    sc?.time ?: "${roleLabel}${roleIga} 아직 오늘 알림 시각을 설정하지 않았습니다.",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                if (sc != null) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            // ---- 오늘의 안전 문구 (소속 팀 소팀장 설정 1~5개) — v1.0.9: 카드 전체를 누르면 아래 체크리스트로 이동 ----
-            Surface(
-                color = Color(0xFFFFF4CE),
-                contentColor = Color(0xFF3D2E00),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = goChecklist),
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "오늘의 안전 메시지 (${msgs.size}개)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("⌄", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF8A5A00))
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "${roleLabel}${roleIga} 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "눌러서 체크리스트로 이동",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF8A5A00),
-                    )
-                }
-            }
-
-            // ---- 오늘의 안전 뉴스 (공식 방송사 유튜브 뉴스 2~3건 · 매일 자동 교체) ----
-            Spacer(Modifier.height(10.dp))
-            val newsItems = safetyNews?.items ?: emptyList()
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (newsItems.isNotEmpty()) "공식 방송사 뉴스 영상 ${newsItems.size}건 · ${safetyNews?.date ?: ""}"
-                            else "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    StatusPill(if (newsItems.isNotEmpty()) "${newsItems.size}건" else "준비 중", PillBlueBg, PillBlueFg)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "※ 출발 전·정차 중에만 시청해 주세요",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = PillRedFg,
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { showNewsDialog = true },
-                    enabled = newsItems.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("▶ 오늘의 안전 뉴스 보기 (${newsItems.size}건)") }
-            }
-
-            if (sub != null && !editing) {
-                // ============ 제출 완료 화면 ============
-                Spacer(Modifier.height(10.dp))
-                SectionCard(modifier = checklistAnchorModifier) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PillGreenFg, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("오늘 안전체크 제출 완료", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PillGreenFg)
-                            Text(
-                                "BP근무자 ${sub.workerName.trim().ifBlank { "-" }}입니다 · 제출 시각 ${TimeUtils.formatStamp(sub.submittedAt)}" + (sub.scheduledTime?.let { " · 알림 $it" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("확인한 안전 문구 (${sub.checkedMessageIndices.size}/${sub.safetyMessages.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    sub.safetyMessages.forEachIndexed { i, m ->
-                        val ok = i in sub.checkedMessageIndices
-                        Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 2.dp)) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                tint = if (ok) PillGreenFg else PillGrayFg,
-                                modifier = Modifier.padding(top = 3.dp).size(18.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(m, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Check, contentDescription = null, tint = PillGreenFg, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("'$CONFIRM_TEXT' 입력 완료 (${sub.confirmText})", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (sub.checkedItems.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("체크리스트", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        sub.checkedItems.forEach { txt ->
-                            Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 2.dp)) {
-                                Icon(Icons.Default.Check, contentDescription = null, tint = PillGreenFg, modifier = Modifier.padding(top = 3.dp).size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(txt, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                    if (sub.weather.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("날씨·환경", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp))
-                            StatusPill(sub.weather, PillBlueBg, PillBlueFg)
-                        }
-                    }
-                    if (sub.hasPhoto && sub.photoBase64 != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("현장 사진 (눌러서 확대)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        PhotoThumbnail(photoBase64 = sub.photoBase64, size = 120, onClick = { zoomPhoto = sub.photoBase64 })
-                    }
-                    if (sub.memo.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("특이사항 메모", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Text(sub.memo, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            checkedIds = sub.checkedItemIds.filter { id -> templates.any { it.id == id } }.toSet()
-                            memo = sub.memo
-                            checkedMsgIndices = sub.checkedMessageIndices.filter { it in msgs.indices }.toSet()
-                            weather = sub.weather
-                            photoBase64 = sub.photoBase64
-                            confirmInput = ""
-                            // 수정 제출도 오늘 근무자 이름을 다시 입력
-                            workerName = ""
-                            editing = true
-                            message = null
-                            info = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("내용 수정") }
-                }
-            } else {
-                // ============ BP근무자 이름(매일 직접 입력) ============
-                Spacer(Modifier.height(10.dp))
-                SectionCard(modifier = checklistAnchorModifier) {
-                    Text("BP근무자 (오늘 근무자 이름 · 매일 직접 입력)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "BP근무자 ${workerName.trim().ifBlank { "[이름 입력]" }} 입니다",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (workerName.isBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = workerName,
-                        onValueChange = { workerName = it.take(30) },
-                        label = { Text("BP근무자 이름") },
-                        placeholder = { Text("예: 홍길동") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "근무자가 매일 달라지므로 알림을 열 때마다 그날 근무자 이름을 직접 입력해야 제출됩니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                // ============ 안전 문구 개별 체크 + 체크리스트 입력 ============
-                Spacer(Modifier.height(10.dp))
-                SectionCard {
-                    Text("① 안전 문구 확인 체크 (모두 체크해야 제출)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    msgs.forEachIndexed { index, msg ->
-                        val checked = index in checkedMsgIndices
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    checkedMsgIndices = if (checked) checkedMsgIndices - index else checkedMsgIndices + index
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { on ->
-                                    checkedMsgIndices = if (on) checkedMsgIndices + index else checkedMsgIndices - index
-                                },
-                            )
-                            Text(
-                                msg,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f).padding(top = 12.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        "체크 ${msgs.indices.count { it in checkedMsgIndices }}/${msgs.size}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (msgs.indices.all { it in checkedMsgIndices }) PillGreenFg else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-                SectionCard {
-                    Text("② 오늘의 안전 체크리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    if (templates.isEmpty()) {
-                        Text(
-                            "체크리스트 항목이 아직 없습니다. ${roleLabel} 또는 본부 관리자에게 문의하세요.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    templates.forEach { item ->
-                        val checked = item.id in checkedIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { checkedIds = if (checked) checkedIds - item.id else checkedIds + item.id }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { on -> checkedIds = if (on) checkedIds + item.id else checkedIds - item.id },
-                            )
-                            Text(item.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                // ============ 날씨·환경 + 현장 사진 ============
-                SectionCard {
-                    Text("③ 오늘의 날씨·환경 (필수)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    WEATHER_OPTIONS.chunked(4).forEach { chunk ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
-                            chunk.forEach { w ->
-                                WeatherChip(text = w, selected = weather == w, onClick = {
-                                    weather = if (weather == w) "" else w
-                                })
-                            }
-                        }
-                    }
-                    val photoHint = weather in PHOTO_REQUIRED_WEATHERS || memo.isNotBlank()
-                    if (photoHint) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            if (weather in PHOTO_REQUIRED_WEATHERS) "'$weather' 선택 · 특이사항이 있으면 현장 사진을 함께 첨부해 주세요 (선택)"
-                            else "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)",
-                            color = PillAmberFg,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text("특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "평소에는 사진 없이 제출됩니다. 사고·도로 이상·폭설·결빙 등 특이사항이 있을 때만 찍어 주세요.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    if (photoBase64 != null) {
-                        PhotoThumbnail(photoBase64 = photoBase64!!, size = 140, onClick = { zoomPhoto = photoBase64 })
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val uri = PhotoUtils.createCameraUri(context)
-                                pendingCameraUri = uri
-                                takePictureLauncher.launch(uri)
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("카메라 촬영") }
-                        OutlinedButton(
-                            onClick = {
-                                pickImageLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("갤러리 선택") }
-                    }
-                    if (photoBase64 != null) {
-                        TextButton(onClick = { photoBase64 = null }) {
-                            Text("사진 삭제", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    Text(
-                        "사진은 자동으로 긴 변 800px·JPEG 압축되어 저장됩니다(무료 한도 유지).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-                // ============ ④ 특이사항 메모 + ⑤ 확인완료 입력 ============
-                SectionCard {
-                    Text("④ 특이사항 / 건의 메모 (선택)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = memo,
-                        onValueChange = { memo = it },
-                        label = { Text("특이사항·건의 (선택 입력)") },
-                        placeholder = { Text("예: 폭설로 ○○구간 우회, 타이어 공기압 보충 필요") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text("⑤ 확인완료 입력 (필수)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "아래 칸에 정확히 \"$CONFIRM_TEXT\" 라고 직접 입력해 주세요.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = confirmInput,
-                        onValueChange = { confirmInput = it },
-                        label = { Text("확인 입력") },
-                        placeholder = { Text(CONFIRM_TEXT) },
-                        singleLine = true,
-                        isError = confirmWrong,
-                        supportingText = {
-                            when {
-                                confirmOk -> Text("확인 완료되었습니다.", color = PillGreenFg)
-                                confirmWrong -> Text("정확히 '$CONFIRM_TEXT'를 입력해 주세요.", color = MaterialTheme.colorScheme.error)
-                                else -> Text("공백은 자동으로 무시됩니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-                val remaining = templates.count { it.id !in checkedIds }
-                val msgsRemaining = msgs.indices.count { it !in checkedMsgIndices }
-                // 사진은 특이사항이 있을 때만 선택적으로 첨부 (평소에는 사진 없이도 제출 가능)
-                val isSubmitEnabled = workerName.isNotBlank() &&
-                    templates.isNotEmpty() &&
-                    remaining == 0 &&
-                    msgsRemaining == 0 &&
-                    weather.isNotEmpty() &&
-                    confirmOk
-
-                Button(
-                    onClick = {
-                        submitting = true
-                        message = null
-                        scope.launch {
-                            val checkedList = templates.filter { it.id in checkedIds }
-                            repo.submitChecklist(
-                                session = session,
-                                date = today,
-                                scheduledTime = sc?.time ?: sub?.scheduledTime,
-                                checkedItemIds = checkedList.map { it.id },
-                                checkedItems = checkedList.map { it.text },
-                                memo = memo,
-                                callsign = vehicle?.callsign ?: session.name,
-                                driverName = vehicle?.driverName,
-                                safetyMessages = msgs,
-                                checkedMessageIndices = checkedMsgIndices.sorted(),
-                                confirmText = confirmNormalized,
-                                weather = weather,
-                                photoBase64 = photoBase64,
-                                workerName = workerName,
-                            ).onSuccess {
-                                info = "오늘 안전체크를 제출했습니다."
-                                editing = false
-                                checkedIds = emptySet()
-                                memo = ""
-                                checkedMsgIndices = emptySet()
-                                weather = ""
-                                photoBase64 = null
-                                confirmInput = ""
-                                workerName = ""
-                                reloadKey++
-                            }.onFailure { message = it.message ?: "제출 실패" }
-                            submitting = false
-                        }
+            when (tab) {
+                VehicleTab.HOME -> HomeTabContent(
+                    rounds = rounds,
+                    currentRound = currentRound,
+                    roleLabel = roleLabel,
+                    roleIga = roleIga,
+                    onRefresh = { reloadKey++ },
+                    onOpenMessageCard = { goCheckTab(true) },
+                    onRoundClick = { r ->
+                        if (r.isSubmitted) { tab = VehicleTab.CHECK; openRoundDialog(r, false) }
+                        else { tab = VehicleTab.CHECK; openRoundDialog(r, true) }
                     },
-                    enabled = isSubmitEnabled && !submitting,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) {
-                    Text(
-                        if (submitting) "제출 중…" else if (sub == null) "제출하기" else "수정 제출하기",
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
-                if (!isSubmitEnabled && templates.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    val hints = buildList {
-                        if (workerName.isBlank()) add("BP근무자 이름 입력")
-                        if (msgsRemaining > 0) add("안전 문구 체크 ${msgsRemaining}개 남음")
-                        if (remaining > 0) add("체크리스트 ${remaining}개 남음")
-                        if (weather.isEmpty()) add("날씨·환경 선택")
-                        if (!confirmOk) add("'$CONFIRM_TEXT' 입력")
-                    }
-                    Text(
-                        "제출하려면: " + hints.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                if (sub != null && editing) {
-                    Spacer(Modifier.height(4.dp))
-                    TextButton(
-                        onClick = { editing = false; message = null; info = null },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("수정 취소") }
-                }
+                )
+                VehicleTab.CHECK -> CheckListTabContent(
+                    today = today,
+                    rounds = rounds,
+                    templates = templates,
+                    roleLabel = roleLabel,
+                    onWrite = { r -> openRoundDialog(r, true) },
+                    onView = { r -> openRoundDialog(r, false) },
+                )
+                VehicleTab.NEWS -> NewsTabContent(
+                    news = safetyNews,
+                    onPlay = { item -> playingNews = item },
+                )
+                VehicleTab.HISTORY -> HistoryTabContent(history = history)
             }
-
-            // ---- 내 최근 제출 기록 (본인 것만) ----
-            Spacer(Modifier.height(16.dp))
-            Text("내 최근 제출 기록", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            if (history.isEmpty()) EmptyHint("아직 제출 기록이 없습니다.")
-            history.forEach { h ->
-                Spacer(Modifier.height(6.dp))
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(TimeUtils.dayLabel(h.date), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        StatusPill("제출 ${TimeUtils.formatClock(h.submittedAt)}", PillGreenBg, PillGreenFg)
-                    }
-                    Text(
-                        "BP근무자 ${h.workerName.ifBlank { "-" }} · 문구 체크 ${h.checkedMessageIndices.size}/${h.safetyMessages.size} · '$CONFIRM_TEXT' 입력 " +
-                            (if (isConfirmTextValid(h.confirmText)) "✓" else "-") +
-                            (if (h.weather.isNotBlank()) " · 날씨 ${h.weather}" else "") +
-                            (if (h.hasPhoto) " · 사진 있음" else ""),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (h.memo.isNotBlank()) Text("메모: ${h.memo}", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Spacer(Modifier.height(24.dp))
         }
     }
 
-    zoomPhoto?.let { b64 ->
-        PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
-    }
-
-    if (showNewsDialog) {
-        val news = safetyNews
-        if (news != null && news.items.isNotEmpty()) {
-            SafetyNewsDialog(
-                news = news,
-                onPlay = { item -> playingNews = item },
-                onDismiss = { showNewsDialog = false },
-            )
-        }
+    // ---- 회차 작성/보기 다이얼로그 ----
+    val dialogRound = dialogRoundKey?.let { key -> rounds.firstOrNull { it.key == key } }
+    if (dialogRoundKey != null && dialogRound != null) {
+        CheckRoundDialog(
+            repo = repo,
+            session = session,
+            date = today,
+            round = dialogRound,
+            vehicle = vehicle,
+            templates = templates,
+            roleLabel = roleLabel,
+            roleIga = roleIga,
+            startEdit = dialogStartEdit,
+            onDismiss = { submitted ->
+                dialogRoundKey = null
+                if (submitted) {
+                    info = "안전체크를 제출했습니다."
+                    reloadKey++
+                }
+            },
+        )
     }
 
     playingNews?.let { item ->
@@ -803,98 +339,859 @@ fun VehicleChecklistScreen(
     }
 }
 
-/** 오늘의 안전 뉴스 목록 다이얼로그 — 출처·제목·한 줄 요약 카드 + 공식 유튜브 재생 버튼 */
+/* ======================= 상단 4개 탭 바 ======================= */
 @Composable
-private fun SafetyNewsDialog(
-    news: SafetyNews,
+private fun VehicleTabBar(tab: VehicleTab, onSelect: (VehicleTab) -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            VehicleTab.values().forEach { t ->
+                val selected = tab == t
+                Surface(
+                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).clickable { onSelect(t) },
+                ) {
+                    Text(
+                        "${t.icon} ${t.label}",
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/* ======================= 공용 배지 ======================= */
+@Composable
+private fun DayNightPill(time: String) {
+    if (time.isBlank()) return
+    if (SafetyRepository.isDaytimeTime(time)) StatusPill("☀ 주간", PillAmberBg, PillAmberFg)
+    else StatusPill("🌙 야간", PillBlueBg, PillBlueFg)
+}
+
+@Composable
+private fun RoundStatusPill(round: SafetyRound) {
+    when {
+        round.isSubmitted -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
+        round.schedule?.isMissed == true -> StatusPill("알림 놓침", PillRedBg, PillRedFg)
+        round.isSent -> StatusPill("미제출", PillRedBg, PillRedFg)
+        round.schedule != null -> StatusPill("알림 예정", PillBlueBg, PillBlueFg)
+        else -> StatusPill("알림 없음", PillGrayBg, PillGrayFg)
+    }
+}
+
+/* ======================= 탭 1: 홈 ======================= */
+@Composable
+private fun HomeTabContent(
+    rounds: List<SafetyRound>,
+    currentRound: SafetyRound?,
+    roleLabel: String,
+    roleIga: String,
+    onRefresh: () -> Unit,
+    onOpenMessageCard: () -> Unit,
+    onRoundClick: (SafetyRound) -> Unit,
+) {
+    val sc = currentRound?.schedule
+    val msgs = currentRound?.messages ?: DEFAULT_SAFETY_MESSAGES
+    val todayRounds = rounds.filter { it.schedule != null || it.submission != null }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        // ---- 오늘(대표) 알림 시각 ----
+        SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "오늘 알림 시각" + (if (todayRounds.size > 1) " · 오늘 ${todayRounds.size}회차" else ""),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                when {
+                    sc == null && currentRound?.submission == null && todayRounds.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
+                    currentRound?.isSubmitted == true && currentRound.schedule?.isSent != true -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
+                    sc?.isSent == true -> StatusPill("알림 발송됨" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                    sc?.isMissed == true -> StatusPill("알림 놓침", PillRedBg, PillRedFg)
+                    sc != null -> StatusPill("알림 예정", PillBlueBg, PillBlueFg)
+                    else -> StatusPill("제출 완료", PillGreenBg, PillGreenFg)
+                }
+                Spacer(Modifier.width(4.dp))
+                TextButton(onClick = onRefresh) { Text("새로고침") }
+            }
+            Spacer(Modifier.height(4.dp))
+            val timeText = currentRound?.time?.takeIf { it.isNotBlank() } ?: "미설정"
+            Text(
+                timeText,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (sc == null && currentRound?.submission == null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "${roleLabel}${roleIga} 아직 오늘 알림 시각을 설정하지 않았습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (sc != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        // ---- 알림 받기 (끄기 불가 · 필수 안전 알림) ----
+        SectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🔔 알림 받기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                StatusPill("수신 중 · 끄기 불가", PillGreenBg, PillGreenFg)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "이 기기로 안전 알림이 자동으로 옵니다. 안전 확인 알림은 앱 안에서 끌 수 없습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        // ---- 오늘의 안전 메시지 (탭하면 안전체크 탭으로 이동) ----
+        Surface(
+            color = Color(0xFFFFF4CE),
+            contentColor = Color(0xFF3D2E00),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenMessageCard),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "오늘의 안전 메시지 (${msgs.size}개)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("⌄", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF8A5A00))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${roleLabel}${roleIga} 오늘 보낸 안전 문구입니다. 모든 문구를 읽고 하나씩 체크한 뒤 '확인완료'를 입력해 주세요.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "눌러서 안전체크 탭으로 이동",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF8A5A00),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        // ---- 오늘 회차별 제출 현황 요약 ----
+        SectionCard {
+            Text("오늘 회차별 제출 현황", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            if (todayRounds.isEmpty()) {
+                Text(
+                    "아직 오늘 알림 회차가 없습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                todayRounds.sortedBy { it.time }.forEach { r ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onRoundClick(r) }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DayNightPill(r.time)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            r.time.ifBlank { "알림 없음" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RoundStatusPill(r)
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "회차를 누르면 안전체크 탭에서 작성·확인할 수 있습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ======================= 탭 2: 안전체크 (회차별 카드 목록) ======================= */
+@Composable
+private fun CheckListTabContent(
+    today: String,
+    rounds: List<SafetyRound>,
+    templates: List<ChecklistItem>,
+    roleLabel: String,
+    onWrite: (SafetyRound) -> Unit,
+    onView: (SafetyRound) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Text("오늘의 안전체크", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "${TimeUtils.dayLabel(today)} · 알림 ${rounds.size}회차 · 새 알림이 오면 회차 카드가 추가됩니다",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (templates.isEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "체크리스트 항목이 아직 없습니다. ${roleLabel} 또는 본부 관리자에게 문의하세요.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        rounds.forEach { r ->
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DayNightPill(r.time)
+                    if (r.time.isNotBlank()) Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (r.time.isNotBlank()) "${r.time} 알림" else "오늘 안전체크",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RoundStatusPill(r)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    r.summary.ifBlank { "안전 문구를 불러오는 중입니다." },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (r.submission != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "BP근무자 ${r.submission.workerName.ifBlank { "-" }} · 제출 ${TimeUtils.formatStamp(r.submission.submittedAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (r.schedule != null && !r.schedule.isSent && !r.schedule.isMissed) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "알림 예정 · 알림이 오면 이 카드에서 바로 작성합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                if (r.isSubmitted) {
+                    OutlinedButton(onClick = { onView(r) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("보기 / 수정")
+                    }
+                } else {
+                    Button(onClick = { onWrite(r) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("▶ 안전체크 작성하기")
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Text(
+            "회차마다 따로 제출합니다. BP근무자 이름은 작성할 때마다 새로 입력합니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ======================= 탭 3: 안전뉴스 ======================= */
+@Composable
+private fun NewsTabContent(
+    news: SafetyNews?,
     onPlay: (SafetyNewsItem) -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val items = news?.items ?: emptyList()
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    if (items.isNotEmpty()) "공식 방송사 뉴스 영상 ${items.size}건 · ${news?.date ?: ""}"
+                    else "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            StatusPill(if (items.isNotEmpty()) "${items.size}건" else "준비 중", PillBlueBg, PillBlueFg)
+        }
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            color = PillRedBg,
+            contentColor = PillRedFg,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                "※ 출발 전·정차 중에만 시청해 주세요",
+                modifier = Modifier.padding(10.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        if (items.isEmpty()) {
+            EmptyHint("오늘의 안전 뉴스가 아직 없습니다.")
+        }
+        items.forEachIndexed { idx, item ->
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(item.source.ifBlank { "뉴스" }, PillBlueBg, PillBlueFg)
+                    if (item.region.isNotBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        StatusPill(item.region, PillGrayBg, PillGrayFg)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "${idx + 1}/${items.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (item.summary.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(item.summary, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { onPlay(item) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("▶ 공식 영상 재생")
+                }
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(item.youtubeUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("유튜브 앱·브라우저에서 열기 ↗") }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ======================= 탭 4: 제출기록 ======================= */
+@Composable
+private fun HistoryTabContent(history: List<CheckSubmission>) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    ) {
+        Text("내 최근 제출 기록", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        if (history.isEmpty()) EmptyHint("아직 제출 기록이 없습니다.")
+        history.forEach { h ->
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(TimeUtils.dayLabel(h.date), fontWeight = FontWeight.SemiBold)
+                        if (!h.scheduledTime.isNullOrBlank()) {
+                            Text(
+                                "알림 시각 ${h.scheduledTime}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    StatusPill("제출 완료 ${TimeUtils.formatClock(h.submittedAt)}", PillGreenBg, PillGreenFg)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "BP근무자 ${h.workerName.ifBlank { "-" }} · 문구 체크 ${h.checkedMessageIndices.size}/${h.safetyMessages.size} · " +
+                        "'$CONFIRM_TEXT' 입력 " + (if (isConfirmTextValid(h.confirmText)) "✓" else "-") +
+                        (if (h.weather.isNotBlank()) " · 날씨 ${h.weather}" else "") +
+                        (if (h.hasPhoto) " · 사진 있음" else " · 사진 없음"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (h.memo.isNotBlank()) Text("메모: ${h.memo}", style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ======================= 회차 작성 / 보기 / 수정 다이얼로그 ======================= */
+@Composable
+private fun CheckRoundDialog(
+    repo: SafetyRepository,
+    session: Session,
+    date: String,
+    round: SafetyRound,
+    vehicle: Vehicle?,
+    templates: List<ChecklistItem>,
+    roleLabel: String,
+    roleIga: String,
+    startEdit: Boolean,
+    onDismiss: (submitted: Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sub = round.submission
+    val msgs = if (sub != null && sub.safetyMessages.isNotEmpty()) sub.safetyMessages else round.messages
+
+    val form = remember(round.key) { CheckFormState() }
+    var editing by remember(round.key) { mutableStateOf(startEdit || sub == null) }
+    var submitting by remember(round.key) { mutableStateOf(false) }
+    var error by remember(round.key) { mutableStateOf<String?>(null) }
+    var zoomPhoto by remember(round.key) { mutableStateOf<String?>(null) }
+    var pendingCameraUri by remember(round.key) { mutableStateOf<Uri?>(null) }
+
+    val confirmNormalized = form.confirmInput.filter { !it.isWhitespace() }
+    val confirmOk = confirmNormalized == CONFIRM_TEXT
+    val confirmWrong = confirmNormalized.isNotEmpty() && !confirmOk
+
+    val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            val b64 = PhotoUtils.loadAndCompress(context, uri)
+            if (b64 != null) { form.photoBase64 = b64; error = null }
+            else error = "사진을 처리하지 못했습니다. 다시 촬영해 주세요."
+        }
+    }
+    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val b64 = PhotoUtils.loadAndCompress(context, uri)
+            if (b64 != null) { form.photoBase64 = b64; error = null }
+            else error = "사진을 처리하지 못했습니다(용량/형식). 다른 사진을 선택해 주세요."
+        }
+    }
+
+    fun startEditing() {
+        val s = sub ?: return
+        form.checkedIds = s.checkedItemIds.filter { id -> templates.any { it.id == id } }.toSet()
+        form.memo = s.memo
+        form.checkedMsgIndices = s.checkedMessageIndices.filter { it in msgs.indices }.toSet()
+        form.weather = s.weather
+        form.photoBase64 = s.photoBase64
+        form.confirmInput = ""
+        // 수정 제출도 근무자 이름은 새로 입력
+        form.workerName = ""
+        error = null
+        editing = true
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!submitting) onDismiss(false) },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
         ) {
             Column(
                 modifier = Modifier
                     .padding(16.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DayNightPill(round.time)
+                    if (round.time.isNotBlank()) Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (round.time.isNotBlank()) "${round.time} 알림 · 안전체크" else "오늘 안전체크",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
-                    "${news.date} · 공식 방송사 뉴스 영상 ${news.items.size}건",
+                    "${TimeUtils.dayLabel(date)} · ${roleLabel}${roleIga} 보낸 안전 문구 ${msgs.size}개",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                Surface(
-                    color = PillRedBg,
-                    contentColor = PillRedFg,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        "※ 출발 전·정차 중에만 시청해 주세요",
-                        modifier = Modifier.padding(10.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                news.items.forEachIndexed { idx, item ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusPill(item.source.ifBlank { "뉴스" }, PillBlueBg, PillBlueFg)
-                                if (item.region.isNotBlank()) {
-                                    Spacer(Modifier.width(6.dp))
-                                    StatusPill(item.region, PillGrayBg, PillGrayFg)
-                                }
-                                Spacer(Modifier.weight(1f))
+                MessageBanner(error)
+
+                if (!editing && sub != null) {
+                    // ============ 제출 완료 보기 ============
+                    SectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PillGreenFg, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("안전체크 제출 완료", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PillGreenFg)
                                 Text(
-                                    "${idx + 1}/${news.items.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    "BP근무자 ${sub.workerName.trim().ifBlank { "-" }}입니다 · 제출 시각 ${TimeUtils.formatStamp(sub.submittedAt)}" +
+                                        (sub.scheduledTime?.let { " · 알림 $it" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            if (item.summary.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(item.summary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text("확인한 안전 문구 (${sub.checkedMessageIndices.size}/${sub.safetyMessages.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        sub.safetyMessages.forEachIndexed { i, m ->
+                            val ok = i in sub.checkedMessageIndices
+                            Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 2.dp)) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = if (ok) PillGreenFg else PillGrayFg,
+                                    modifier = Modifier.padding(top = 3.dp).size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(m, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                             }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = PillGreenFg, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("'$CONFIRM_TEXT' 입력 완료 (${sub.confirmText})", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (sub.checkedItems.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-                            Button(onClick = { onPlay(item) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("▶ 공식 영상 재생")
+                            Text("체크리스트", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            sub.checkedItems.forEach { txt ->
+                                Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 2.dp)) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = PillGreenFg, modifier = Modifier.padding(top = 3.dp).size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(txt, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                }
                             }
-                            TextButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(item.youtubeUrl))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("유튜브 앱·브라우저에서 열기") }
+                        }
+                        if (sub.weather.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("날씨·환경", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp))
+                                StatusPill(sub.weather, PillBlueBg, PillBlueFg)
+                            }
+                        }
+                        if (sub.hasPhoto && sub.photoBase64 != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("현장 사진 (눌러서 확대)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            PhotoThumbnail(photoBase64 = sub.photoBase64, size = 120, onClick = { zoomPhoto = sub.photoBase64 })
+                        }
+                        if (sub.memo.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("특이사항 메모", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text(sub.memo, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(onClick = { startEditing() }, modifier = Modifier.fillMaxWidth()) { Text("내용 수정") }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { onDismiss(false) }, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+                } else {
+                    // ============ 작성 / 수정 폼 ============
+                    // BP근무자 (회차마다 빈칸에서 직접 입력)
+                    SectionCard {
+                        Text("BP근무자 (근무자 이름 · 매번 직접 입력)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "BP근무자 ${form.workerName.trim().ifBlank { "[이름 입력]" }} 입니다",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (form.workerName.isBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = form.workerName,
+                            onValueChange = { form.workerName = it.take(30) },
+                            label = { Text("BP근무자 이름") },
+                            placeholder = { Text("예: 홍길동") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "근무자가 매일 달라지므로 알림 회차를 열 때마다 근무자 이름을 직접 입력해야 제출됩니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    SectionCard {
+                        Text("① 안전 문구 확인 체크 (모두 체크해야 제출)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        msgs.forEachIndexed { index, msg ->
+                            val checked = index in form.checkedMsgIndices
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        form.checkedMsgIndices = if (checked) form.checkedMsgIndices - index else form.checkedMsgIndices + index
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { on ->
+                                        form.checkedMsgIndices = if (on) form.checkedMsgIndices + index else form.checkedMsgIndices - index
+                                    },
+                                )
+                                Text(
+                                    msg,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f).padding(top = 12.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            "체크 ${msgs.indices.count { it in form.checkedMsgIndices }}/${msgs.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (msgs.indices.all { it in form.checkedMsgIndices }) PillGreenFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    SectionCard {
+                        Text("② 오늘의 안전 체크리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        if (templates.isEmpty()) {
+                            Text(
+                                "체크리스트 항목이 아직 없습니다. ${roleLabel} 또는 본부 관리자에게 문의하세요.",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        templates.forEach { item ->
+                            val checked = item.id in form.checkedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { form.checkedIds = if (checked) form.checkedIds - item.id else form.checkedIds + item.id }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { on -> form.checkedIds = if (on) form.checkedIds + item.id else form.checkedIds - item.id },
+                                )
+                                Text(item.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    // 날씨·환경 + 현장 사진
+                    SectionCard {
+                        Text("③ 오늘의 날씨·환경 (필수)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        WEATHER_OPTIONS.chunked(4).forEach { chunk ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
+                                chunk.forEach { w ->
+                                    WeatherChip(text = w, selected = form.weather == w, onClick = {
+                                        form.weather = if (form.weather == w) "" else w
+                                    })
+                                }
+                            }
+                        }
+                        val photoHint = form.weather in PHOTO_REQUIRED_WEATHERS || form.memo.isNotBlank()
+                        if (photoHint) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (form.weather in PHOTO_REQUIRED_WEATHERS) "'${form.weather}' 선택 · 특이사항이 있으면 현장 사진을 함께 첨부해 주세요 (선택)"
+                                else "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)",
+                                color = PillAmberFg,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text("특이사항·폭설/결빙 사진 (특이사항 있을 때만 첨부)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "평소에는 사진 없이 제출됩니다. 사고·도로 이상·폭설·결빙 등 특이사항이 있을 때만 찍어 주세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (form.photoBase64 != null) {
+                            PhotoThumbnail(photoBase64 = form.photoBase64!!, size = 140, onClick = { zoomPhoto = form.photoBase64 })
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val uri = PhotoUtils.createCameraUri(context)
+                                    pendingCameraUri = uri
+                                    takePictureLauncher.launch(uri)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("카메라 촬영") }
+                            OutlinedButton(
+                                onClick = {
+                                    pickImageLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("갤러리 선택") }
+                        }
+                        if (form.photoBase64 != null) {
+                            TextButton(onClick = { form.photoBase64 = null }) {
+                                Text("사진 삭제", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        Text(
+                            "사진은 자동으로 긴 변 800px·JPEG 압축되어 저장됩니다(무료 한도 유지).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    // ④ 특이사항 메모 + ⑤ 확인완료 입력
+                    SectionCard {
+                        Text("④ 특이사항 / 건의 메모 (선택)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = form.memo,
+                            onValueChange = { form.memo = it },
+                            label = { Text("특이사항·건의 (선택 입력)") },
+                            placeholder = { Text("예: 폭설로 ○○구간 우회, 타이어 공기압 보충 필요") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text("⑤ 확인완료 입력 (필수)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "아래 칸에 정확히 \"$CONFIRM_TEXT\" 라고 직접 입력해 주세요.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedTextField(
+                            value = form.confirmInput,
+                            onValueChange = { form.confirmInput = it },
+                            label = { Text("확인 입력") },
+                            placeholder = { Text(CONFIRM_TEXT) },
+                            singleLine = true,
+                            isError = confirmWrong,
+                            supportingText = {
+                                when {
+                                    confirmOk -> Text("확인 완료되었습니다.", color = PillGreenFg)
+                                    confirmWrong -> Text("정확히 '$CONFIRM_TEXT'를 입력해 주세요.", color = MaterialTheme.colorScheme.error)
+                                    else -> Text("공백은 자동으로 무시됩니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    val remaining = templates.count { it.id !in form.checkedIds }
+                    val msgsRemaining = msgs.indices.count { it !in form.checkedMsgIndices }
+                    val isSubmitEnabled = form.workerName.isNotBlank() &&
+                        templates.isNotEmpty() &&
+                        remaining == 0 &&
+                        msgsRemaining == 0 &&
+                        form.weather.isNotEmpty() &&
+                        confirmOk
+
+                    Button(
+                        onClick = {
+                            submitting = true
+                            error = null
+                            scope.launch {
+                                val checkedList = templates.filter { it.id in form.checkedIds }
+                                val roundScheduleId = round.schedule?.id ?: sub?.scheduleId
+                                val roundTime = round.schedule?.time ?: sub?.scheduledTime
+                                repo.submitChecklist(
+                                    session = session,
+                                    date = date,
+                                    scheduledTime = roundTime,
+                                    checkedItemIds = checkedList.map { it.id },
+                                    checkedItems = checkedList.map { it.text },
+                                    memo = form.memo,
+                                    callsign = vehicle?.callsign ?: session.name,
+                                    driverName = vehicle?.driverName,
+                                    safetyMessages = msgs,
+                                    checkedMessageIndices = form.checkedMsgIndices.sorted(),
+                                    confirmText = confirmNormalized,
+                                    weather = form.weather,
+                                    photoBase64 = form.photoBase64,
+                                    workerName = form.workerName,
+                                    scheduleId = roundScheduleId,
+                                ).onSuccess { onDismiss(true) }
+                                    .onFailure { error = it.message ?: "제출 실패" }
+                                submitting = false
+                            }
+                        },
+                        enabled = isSubmitEnabled && !submitting,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) {
+                        Text(
+                            if (submitting) "제출 중…" else if (sub == null) "제출하기" else "수정 제출하기",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    if (!isSubmitEnabled && templates.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        val hints = buildList {
+                            if (form.workerName.isBlank()) add("BP근무자 이름 입력")
+                            if (msgsRemaining > 0) add("안전 문구 체크 ${msgsRemaining}개 남음")
+                            if (remaining > 0) add("체크리스트 ${remaining}개 남음")
+                            if (form.weather.isEmpty()) add("날씨·환경 선택")
+                            if (!confirmOk) add("'$CONFIRM_TEXT' 입력")
+                        }
+                        Text(
+                            "제출하려면: " + hints.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { if (sub != null) editing = false else onDismiss(false) },
+                        enabled = !submitting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (sub != null) "수정 취소" else "닫기") }
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+                Spacer(Modifier.height(4.dp))
             }
         }
     }
+
+    zoomPhoto?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null }) }
 }
 
 /** 공식 유튜브 영상 임베드 재생 다이얼로그 (WebView) + 유튜브 앱/브라우저 열기 폴백 */

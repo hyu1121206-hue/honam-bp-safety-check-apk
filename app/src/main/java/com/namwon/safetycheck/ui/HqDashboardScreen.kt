@@ -289,7 +289,9 @@ fun HqOverviewTab(repo: SafetyRepository) {
 
         activeBranches.forEach { branch ->
             val vehicles = (vehiclesByBranch[branch.id] ?: emptyList()).filter { it.active }
-            val subMap = submissions.filter { it.branchId == branch.id }.associateBy { it.vehicleId }
+            val branchSubs = submissions.filter { it.branchId == branch.id }
+            val subsByVehicle = branchSubs.groupBy { it.vehicleId }
+            val subMap = SafetyRepository.latestByVehicle(branchSubs)
             val bDone = vehicles.count { it.id in subMap }
             Spacer(Modifier.height(10.dp))
             SectionCard {
@@ -384,6 +386,15 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                     style = MaterialTheme.typography.bodySmall,
                                     color = PillGreenFg,
                                 )
+                                // v1.1.0: 하루 여러 회차 제출이면 회차별로 모두 표시
+                                val allSubs = (subsByVehicle[v.id] ?: emptyList()).sortedBy { (it.scheduledTime ?: "") + "_" + it.submittedAt }
+                                if (allSubs.size > 1) {
+                                    Text(
+                                        "회차별 제출 ${allSubs.joinToString(" · ") { s -> (s.scheduledTime?.takeIf { it.isNotBlank() } ?: "-") + " " + TimeUtils.formatClock(s.submittedAt) }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = PillGreenFg,
+                                    )
+                                }
                                 if (sub.weather.isNotBlank() || sub.hasPhoto) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

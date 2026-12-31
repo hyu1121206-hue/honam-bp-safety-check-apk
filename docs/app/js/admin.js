@@ -4,7 +4,7 @@ import {
   el, clear, card, banner, button, Pill, toast, showModal, confirmDialog, field, textInput, textArea,
   dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
   monthLabel, monthKey, plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob,
-  routeError, photoSrc,
+  routeError, photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
 } from "./util.js";
 import * as core from "./core.js";
 import { renderChecklistEditor } from "./checklist.js";
@@ -158,7 +158,10 @@ async function renderOverviewTab(host, token) {
 
     for (const branch of activeBranches) {
       const vehicles = (state.vehiclesByBranch.get(branch.id) || []).filter((v) => v.active);
-      const subMap = new Map(state.submissions.filter((s) => s.branchId === branch.id).map((s) => [s.vehicleId, s]));
+      const branchSubs = state.submissions.filter((s) => s.branchId === branch.id);
+      // v1.1.0: 하루 여러 회차 제출이 있어도 현황은 차량별 최신 제출 기준 + 회차별 줄을 함께 표시
+      const subMap = latestSubmissionByVehicle(branchSubs);
+      const subsByVehicle = groupSubmissionsByVehicle(branchSubs);
       const bDone = vehicles.filter((v) => subMap.has(v.id)).length;
       const sched = state.schedules.get(branch.id);
       const c = card();
@@ -193,6 +196,10 @@ async function renderOverviewTab(host, token) {
         ]);
         if (sub) {
           info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${sub.checkedMessageIndices.length}/${sub.safetyMessages.length} 체크 · ${sub.confirmText}` }));
+          const allSubs = subsByVehicle.get(v.id) || [];
+          if (allSubs.length > 1) {
+            info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "회차별 제출 " + allSubs.map((s) => `${s.scheduledTime || "-"} ${formatClock(s.submittedAt)}`).join(" · ") }));
+          }
           const ex = el("div", { class: "row row-wrap mt6" });
           if (sub.weather) ex.appendChild(Pill.blue(sub.weather));
           if (sub.hasPhoto) ex.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));

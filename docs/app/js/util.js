@@ -365,28 +365,66 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
     .sort((a, b) => (branchName.get(a.branchId) || a.branchId).localeCompare(branchName.get(b.branchId) || b.branchId) || String(a.callsign).localeCompare(String(b.callsign)));
   for (const date of dates) {
     const day = dataByDate[date] || { schedules: new Map(), submissions: [], receipts: [] };
-    const subMap = new Map(day.submissions.map((s) => [s.branchId + "_" + s.vehicleId, s]));
+    // v1.1.0: 하루에 여러 회차(주간·야간 등) 제출이 있으면 회차별로 한 줄씩 내보낸다(제출 1건이면 기존과 동일)
+    const byVehicle = new Map();
+    for (const s of day.submissions) {
+      const k = s.branchId + "_" + s.vehicleId;
+      if (!byVehicle.has(k)) byVehicle.set(k, []);
+      byVehicle.get(k).push(s);
+    }
     const recMap = new Map(day.receipts.map((r) => [r.branchId + "_" + r.vehicleId, r]));
     for (const v of activeVehicles) {
       const key = v.branchId + "_" + v.id;
-      const sub = subMap.get(key);
+      const subs = (byVehicle.get(key) || []).slice().sort((a, b) => String(a.scheduledTime || "").localeCompare(String(b.scheduledTime || "")) || (a.submittedAt || 0) - (b.submittedAt || 0));
       const sched = day.schedules instanceof Map ? day.schedules.get(v.branchId) : (day.schedules || {})[v.branchId];
       const rec = recMap.get(key);
       const sent = sched && sched.isSent;
-      const status = sub ? "제출 완료" : rec ? "수신 대기" : sent ? "미수신" : "미발송";
-      const scheduledTime = (sched && sched.time) || (sub && sub.scheduledTime) || "";
-      const receivedAt = rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
-      sb += csvRow([
-        date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-        scheduledTime, receivedAt, rec ? rec.sourceLabel : "", status,
-        sub ? fullDateTime(sub.submittedAt) : "", sub ? sub.workerName : "",
-        sub ? `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}` : "",
-        sub ? sub.confirmText : "", sub ? sub.weather : "", sub ? sub.memo : "",
-        sub && sub.hasPhoto ? "있음" : "없음",
-      ]);
+      if (!subs.length) {
+        const status = rec ? "수신 대기" : sent ? "미수신" : "미발송";
+        const scheduledTime = (sched && sched.time) || "";
+        const receivedAt = rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+        sb += csvRow([
+          date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
+          scheduledTime, receivedAt, rec ? rec.sourceLabel : "", status,
+          "", "", "", "", "", "", "없음",
+        ]);
+        continue;
+      }
+      subs.forEach((sub, idx) => {
+        const scheduledTime = (sub.scheduledTime || "").trim() || (sched && sched.time) || "";
+        const receivedAt = idx === 0 && rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+        sb += csvRow([
+          date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
+          scheduledTime, receivedAt, idx === 0 && rec ? rec.sourceLabel : "", "제출 완료",
+          fullDateTime(sub.submittedAt), sub.workerName,
+          `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}`,
+          sub.confirmText, sub.weather, sub.memo,
+          sub.hasPhoto ? "있음" : "없음",
+        ]);
+      });
     }
   }
   return sb;
+}
+
+/** v1.1.0: 하루 여러 회차 제출이 있어도 현황 요약은 차량별 '가장 최근 제출' 기준 */
+export function latestSubmissionByVehicle(list) {
+  const m = new Map();
+  for (const s of list || []) {
+    const prev = m.get(s.vehicleId);
+    if (!prev || (s.submittedAt || 0) >= (prev.submittedAt || 0)) m.set(s.vehicleId, s);
+  }
+  return m;
+}
+/** 차량별 제출 목록(회차 순) */
+export function groupSubmissionsByVehicle(list) {
+  const m = new Map();
+  for (const s of list || []) {
+    if (!m.has(s.vehicleId)) m.set(s.vehicleId, []);
+    m.get(s.vehicleId).push(s);
+  }
+  for (const arr of m.values()) arr.sort((a, b) => String(a.scheduledTime || "").localeCompare(String(b.scheduledTime || "")) || (a.submittedAt || 0) - (b.submittedAt || 0));
+  return m;
 }
 export function downloadBlob(filename, content, mime = "text/csv;charset=utf-8") {
   const blob = new Blob(["\uFEFF" + content], { type: mime });

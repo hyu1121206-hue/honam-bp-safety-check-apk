@@ -208,3 +208,9 @@ select.input { padding-right: 30px; }
 .kv .v { flex: 1; word-break: break-word; }
 .sub-line { font-size: 12.5px; color: var(--muted); }
 .msg-box { background: var(--surface2); border-radius: 10px; padding: 10px; font-size: 12.5px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+
+/* v1.1.0: 차량 홈 · 회차별 제출 현황 / 안전체크 회차 카드 */
+.round-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.round-row:first-of-type { border-top: 0; }
+.round-row:active { opacity: 0.75; }
+.round-meta { font-size: 12.5px; color: var(--muted); margin-top: 4px; }

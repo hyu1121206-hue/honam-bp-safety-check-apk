@@ -498,7 +498,17 @@ service cloud.firestore {
     }
 
     // ---------------- 제출 결과 ----------------
-    // 문서 ID = {branchId}_{YYYY-MM-DD}_{vehicleId}
+    // 문서 ID = {branchId}_{YYYY-MM-DD}_{vehicleId}             (그날 첫 예약 회차 — 기존 호환)
+    //           {branchId}_{YYYY-MM-DD}_{HHmm}_{vehicleId}      (v1.1.0: 추가 예약 회차 — scheduledTime 'HH:mm' 의 콜론 제거)
+    //   차량 본인은 자기 회차 문서만 생성·수정할 수 있고, 다른 차량·다른 지사 문서는 그대로 차단됩니다.
+    function validVehicleSubmissionId(data, docId) {
+      return docId == data.get('branchId', '') + '_' + data.get('date', '') + '_' + data.get('vehicleId', '')
+        || (data.get('scheduledTime', null) is string
+            && data.get('scheduledTime', '').matches('^[0-9]{2}:[0-9]{2}$')
+            && docId == data.get('branchId', '') + '_' + data.get('date', '') + '_'
+                 + data.get('scheduledTime', '').replace(':', '') + '_' + data.get('vehicleId', ''));
+    }
+
     match /submissions/{docId} {
       allow get: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
         || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
@@ -515,7 +525,7 @@ service cloud.firestore {
             (isActiveVehicle()
               && request.resource.data.get('branchId', '') == branchOf()
               && request.resource.data.get('vehicleId', '') == vehicleOf()
-              && docId == request.resource.data.get('branchId', '') + '_' + request.resource.data.get('date', '') + '_' + request.resource.data.get('vehicleId', ''))
+              && validVehicleSubmissionId(request.resource.data, docId))
             || (isActiveManager() && request.resource.data.get('branchId', '') == branchOf())
             || isActiveMaster() || isActiveHq()
           )
@@ -539,7 +549,8 @@ service cloud.firestore {
               && resource.data.get('branchId', '') == branchOf()
               && resource.data.get('vehicleId', '') == vehicleOf()
               && request.resource.data.get('branchId', '') == branchOf()
-              && request.resource.data.get('vehicleId', '') == vehicleOf())
+              && request.resource.data.get('vehicleId', '') == vehicleOf()
+              && validVehicleSubmissionId(request.resource.data, docId))
             || (isActiveManager()
               && resource.data.get('branchId', '') == branchOf()
               && request.resource.data.get('branchId', '') == branchOf())

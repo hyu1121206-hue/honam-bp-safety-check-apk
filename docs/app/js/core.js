@@ -159,6 +159,7 @@ export function parseSubmission(id, d) {
     checkedMessageIndices: safeIntList(d.checkedMessageIndices),
     safetyMessageChecked: safeBool(d.safetyMessageChecked) || false,
     confirmText: safeStr(d.confirmText) || "", scheduledTime: safeStr(d.scheduledTime),
+    scheduleId: safeStr(d.scheduleId),
     submittedAt: safeLong(d.submittedAt) ?? 0, weather: safeStr(d.weather) || "",
     photoBase64: safeStr(d.photoBase64), workerName: safeStr(d.workerName) || "",
   };
@@ -1055,6 +1056,79 @@ export async function listSubmissionsOnDate(date) {
   return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
 }
 
+/* ---------------- v1.1.0: 알림 회차별 제출 ---------------- */
+/** 그날 첫 예약 문서 ID (기존 하루 1건 제출 문서와 호환) */
+export const legacyScheduleIdOf = (branchId, date) => `${branchId}_${date}`;
+/**
+ * 회차(스케줄 문서)에 대한 제출 문서 ID
+ *  - 그날 첫 예약({branchId}_{date}) → 기존 하루 1건 문서 {branchId}_{date}_{vehicleId}
+ *  - 추가 예약({branchId}_{date}_{HH:mm}) → {branchId}_{date}_{HHmm}_{vehicleId}
+ */
+export function roundSubmissionDocId(branchId, date, vehicleId, schedule) {
+  const legacyId = legacyScheduleIdOf(branchId, date);
+  if (!schedule || !schedule.id || schedule.id === legacyId) return submissionId(branchId, date, vehicleId);
+  return `${branchId}_${date}_${String(schedule.time || "").replace(":", "")}_${vehicleId}`;
+}
+export async function listVehicleSubmissionsOnDate(branchId, vehicleId, date) {
+  const snap = await getDocs(query(collection(db, "submissions"),
+    where("branchId", "==", branchId), where("vehicleId", "==", vehicleId), where("date", "==", date)));
+  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+}
+/** 오늘(그날) 스케줄과 내 제출을 짝지어 회차 목록으로 만든다 (Android buildVehicleRounds 와 동일 규칙) */
+export function buildVehicleRounds(branchId, date, vehicleId, schedules, submissions) {
+  const legacyId = legacyScheduleIdOf(branchId, date);
+  const used = new Set();
+  const out = [];
+  const mk = (schedule, submission, docId, messages, isLegacySlot) => {
+    const time = (schedule && schedule.time) || (submission && submission.scheduledTime) || "";
+    const first = (messages && messages[0]) || "";
+    const extra = (messages ? messages.length : 0) - 1;
+    const isSent = !!(schedule && (schedule.isSent || submission))
+      || !!submission;
+    return {
+      key: docId, docId, schedule, submission, messages, isLegacySlot, time,
+      summary: extra > 0 ? `${first} 외 ${extra}건` : first,
+      isSubmitted: !!submission,
+      isSent: isSent || !!(schedule && (schedule.isSent || schedule.isMissed)),
+      isMissed: !!(schedule && schedule.isMissed && !submission),
+    };
+  };
+  for (const sc of [...(schedules || [])].sort((a, b) => String(a.time).localeCompare(String(b.time)))) {
+    const isLegacy = sc.id === legacyId;
+    const docId = roundSubmissionDocId(branchId, date, vehicleId, sc);
+    let sub = (submissions || []).find((s) => s.id === docId && !used.has(s.id))
+      || (submissions || []).find((s) => s.scheduleId === sc.id && !used.has(s.id));
+    if (!sub && !isLegacy) {
+      // v1.1.0 이전 앱 호환: 하루 1건 문서의 scheduledTime 이 이 회차 시각이면 이 회차 제출로 인정
+      sub = (submissions || []).find((s) => s.id === legacyId && s.scheduledTime === sc.time && !used.has(s.id));
+    }
+    if (sub) used.add(sub.id);
+    const msgs = (sc.safetyMessages && sc.safetyMessages.length) ? sc.safetyMessages
+      : ((sub && sub.safetyMessages && sub.safetyMessages.length) ? sub.safetyMessages : [...DEFAULT_SAFETY_MESSAGES]);
+    out.push(mk(sc, sub || null, docId, msgs, isLegacy));
+  }
+  for (const sub of [...(submissions || [])].filter((s) => !used.has(s.id)).sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0))) {
+    const msgs = (sub.safetyMessages && sub.safetyMessages.length) ? sub.safetyMessages : [...DEFAULT_SAFETY_MESSAGES];
+    out.push(mk(null, sub, sub.id, msgs, sub.id === legacyId));
+  }
+  return out;
+}
+/** 홈 화면 대표 회차: 미제출인 발송분(가장 최근) → 발송분 중 가장 최근 → 가까운 예정 → 첫 회차 */
+export function pickCurrentRound(rounds) {
+  if (!rounds || !rounds.length) return null;
+  const sent = rounds.filter((r) => r.isSent || r.isSubmitted);
+  const unsubmittedSent = sent.filter((r) => !r.isSubmitted)
+    .sort((a, b) => ((b.schedule && b.schedule.sentAt) || 0) - ((a.schedule && a.schedule.sentAt) || 0))[0];
+  if (unsubmittedSent) return unsubmittedSent;
+  if (sent.length) {
+    return [...sent].sort((a, b) => (((b.schedule && b.schedule.sentAt) || (b.submission && b.submission.submittedAt)) || 0) - (((a.schedule && a.schedule.sentAt) || (a.submission && a.submission.submittedAt)) || 0))[0];
+  }
+  const now = nowMinutes();
+  const upcoming = rounds.filter((r) => r.schedule && r.schedule.status === "scheduled" && (parseMinutes(r.schedule.time) ?? 0) >= now)
+    .sort((a, b) => (parseMinutes(a.schedule.time) ?? 0) - (parseMinutes(b.schedule.time) ?? 0))[0];
+  return upcoming || [...rounds].sort((a, b) => String(a.time).localeCompare(String(b.time)))[0];
+}
+
 export async function submitChecklist(session, payload) {
   try {
     const branchId = session.branchId, vehicleId = session.vehicleId;
@@ -1074,12 +1148,22 @@ export async function submitChecklist(session, payload) {
     const photo = payload.photoBase64 && payload.photoBase64.trim() ? payload.photoBase64 : null;
     if (PHOTO_REQUIRED_WEATHERS.includes(weather) && !photo) throw new Error(`${weather} 선택 시 현장 사진을 촬영해 첨부해야 제출할 수 있습니다.`);
     if (photo && photo.length > MAX_PHOTO_BASE64_CHARS) throw new Error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.");
-    const ref = doc(db, "submissions", submissionId(branchId, payload.date, vehicleId));
+    const ref0 = payload.date, legacyId = legacyScheduleIdOf(branchId, ref0);
+    const effectiveScheduleId = (payload.scheduleId && String(payload.scheduleId).trim()) || legacyId;
+    const isSlotRound = effectiveScheduleId !== legacyId;
+    if (isSlotRound && !/^\d{2}:\d{2}$/.test(String(payload.scheduledTime || ""))) {
+      throw new Error("알림 시각 정보가 없어 제출할 수 없습니다. 화면을 새로고침 후 다시 시도하세요.");
+    }
+    const docId = isSlotRound
+      ? `${branchId}_${ref0}_${String(payload.scheduledTime).replace(":", "")}_${vehicleId}`
+      : submissionId(branchId, ref0, vehicleId);
+    const ref = doc(db, "submissions", docId);
     await setDoc(ref, {
       branchId, vehicleId, callsign: payload.callsign, driverName: payload.driverName ?? null, date: payload.date,
       checkedItemIds: payload.checkedItemIds || [], checkedItems: payload.checkedItems || [], memo: String(payload.memo || "").trim(),
       safetyMessages: msgs, checkedMessageIndices: indices, safetyMessageChecked: true, confirmText: CONFIRM_TEXT,
-      scheduledTime: payload.scheduledTime ?? null, submittedAt: Date.now(), weather, photoBase64: photo, workerName: worker,
+      scheduledTime: payload.scheduledTime ?? null, scheduleId: effectiveScheduleId,
+      submittedAt: Date.now(), weather, photoBase64: photo, workerName: worker,
     }, { merge: true });
     await updateDoc(doc(db, "vehicles", vehicleId), { workerName: worker, updatedAt: serverTimestamp() }).catch(() => {});
     return { ok: true };

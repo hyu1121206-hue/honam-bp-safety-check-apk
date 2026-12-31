@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.0.9 (versionCode 10)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.1.0 (versionCode 11)**
 >
 > 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
@@ -302,6 +302,14 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.1.0 (versionCode 11)** — 2026-12-31
+    - **차량 화면 4개 탭 분리(관리자 메뉴 0%)**: **`홈`**(오늘 대표 알림 시각 · 🔔 알림 받기(끄기 불가) · 오늘의 안전 메시지 카드(탭하면 안전체크 탭으로 이동, 미제출 회차가 1건이면 바로 작성창) · 오늘 회차별 제출 현황 요약) / **`안전체크`**(오늘 받은 알림 회차별 카드 목록 — `☀ 주간`·`🌙 야간` 배지 · 발송 시각 · 문구 요약 · 상태 배지. 미제출 카드는 **[▶ 안전체크 작성하기]**, 제출 완료 카드는 **[보기 / 수정]** → 작성·보기·수정 모달) / **`안전뉴스`**(오늘의 안전 뉴스 공식 방송사 영상 2~3건 · `※ 출발 전·정차 중에만 시청해 주세요`) / **`제출기록`**(내 최근 제출 기록).
+    - **알림 회차별 독립 제출**: 그날 첫 예약(`{branchId}_{date}`)은 기존 하루 1건 문서 `{branchId}_{date}_{vehicleId}` 그대로(호환 유지), 추가 예약(`{branchId}_{date}_{HH:mm}`)은 `{branchId}_{date}_{HHmm}_{vehicleId}` 에 제출합니다. 제출 문서에 `scheduleId`·`scheduledTime` 을 저장하며, 새 알림 회차가 오면 `안전체크` 탭에 새 카드가 생기고 `BP근무자`는 다시 빈칸으로 시작합니다.
+    - **`firestore.rules`**: 차량 본인이 회차 문서(`{branchId}_{date}_{HHmm}_{vehicleId}`)를 생성·수정·조회할 수 있게 `validVehicleSubmissionId()` 추가(다른 차량·다른 지사·잘못된 문서 ID는 그대로 차단).
+    - **`scheduler/dispatch_pushes.py`**: 5분 재알림 시 **그 회차**의 제출 문서 존재 여부로 미제출을 판정 — 오전에 제출해도 오후·야간 새 알림은 정상 발송·재알림됩니다. 회차별 `push_logs` ID 접미사(`_{HHmm}`)와 웹 푸시 `tag` 분리.
+    - **현황·CSV**: 하루 여러 회차 제출이 있으면 차량별 최신 제출로 상태를 요약하고 `회차별 제출` 줄을 추가 표시(웹·Android), CSV 는 회차별 한 줄씩 내보내기(제출 1건이면 기존과 동일).
+    - 웹앱 `sw.js` 캐시 `honam-safety-on-pwa-v110-1`, `APP_VERSION = "1.1.0"`.
+    - `system_config/app_release`: `latestVersionCode = 11`, `latestVersionName = "1.1.0"`, `updatedAt` 은 **숫자(epoch millis, integerValue)** 로 기록.
 - **v1.0.9 (versionCode 10)** — 2026-12-31
     - **`오늘의 안전 메시지 (N개)` 카드 클릭 → 체크리스트 이동**: 카드 전체를 클릭 가능하게(커서/리플 + `눌러서 체크리스트로 이동` 안내) 만들고, 누르면 아래 해야 할 체크리스트(`BP근무자` + `① 안전 문구 확인 체크` + `⑤ 확인완료`)로 부드럽게 스크롤하고 잠깐 테두리로 강조합니다(Android `animateScrollTo` / 웹 `scrollIntoView`). 제출 완료 화면에서는 제출 결과 카드로 이동합니다.
     - **소속 팀명 기반 소팀장 호칭**: 차량 화면의 `지사팀장` 문구를 로그인한 차량의 소속 팀명으로 자동 치환합니다. `managerRoleLabel(branchName)` — `남원BP소팀` → `남원BP소팀장`, `남원BP팀` → `남원BP팀장`, `남원` → `남원 소팀장`, 빈 값 → `소팀장` (조사 `이/가`도 받침에 맞게 자동). 예: `남원BP소팀장이 오늘 보낸 안전 문구입니다.`

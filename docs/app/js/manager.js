@@ -5,7 +5,7 @@ import {
   dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
   isValidPhone, isValidDate, isValidTime, parseMinutes, nowMinutes, monthLabel, monthKey,
   plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob, routeError,
-  photoSrc,
+  photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
 } from "./util.js";
 import * as core from "./core.js";
 import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js";
@@ -174,20 +174,22 @@ export async function renderManager(root, { session, onLogout }) {
   /* ================= 탭 1: 오늘 현황 ================= */
   async function renderTodayTab(host, token) {
     const t0 = today();
-    let vehicles = [], subs = [], schedule = null, message = null;
+    let vehicles = [], subs = [], schedule = null, message = null, todaySchedules = [];
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
-      [vehicles, subs, schedule] = await Promise.all([
+      [vehicles, subs, todaySchedules] = await Promise.all([
         core.listVehicles(branchId).catch(() => []),
         core.listSubmissionsOfBranchOnDate(branchId, t0).catch(() => []),
-        core.getSchedule(branchId, t0).catch(() => null),
+        core.listSchedulesOnDate(branchId, t0).catch(() => []),
       ]);
+      schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
     } catch (e) { message = routeError(e); }
     if (token !== tabToken) return;
     vehicles = vehicles.filter((v) => v.active);
     clear(host);
     if (message) host.appendChild(banner(message, "error"));
-    const subMap = new Map(subs.map((s) => [s.vehicleId, s]));
+    const subMap = latestSubmissionByVehicle(subs);
+    const subsByVehicle = groupSubmissionsByVehicle(subs);
     const done = vehicles.filter((v) => subMap.has(v.id)).length;
     host.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 현황" }),
@@ -204,6 +206,13 @@ export async function renderManager(root, { session, onLogout }) {
       tcard.appendChild(el("div", { class: "field-label", text: `오늘의 안전 문구 ${sc.safetyMessages.length}개` }));
       sc.safetyMessages.forEach((m, i) => tcard.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
       tcard.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
+      if (todaySchedules.length > 1) {
+        // v1.1.0: 오늘 여러 회차가 있으면 회차별 발송 상태를 함께 표시
+        const roundLine = [...todaySchedules].sort((a, b) => String(a.time).localeCompare(String(b.time)))
+          .map((s) => `${s.time} ${s.isSent ? "발송" : s.isMissed ? "놓침" : "예정"}`).join(" · ");
+        tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `오늘 ${todaySchedules.length}회차: ${roundLine}` }));
+        tcard.appendChild(el("div", { class: "small muted", text: "회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다." }));
+      }
     }
     host.appendChild(tcard);
 
@@ -277,6 +286,10 @@ export async function renderManager(root, { session, onLogout }) {
         const totalMsgs = sub.safetyMessages.length;
         const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;
         info.appendChild(el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${checked}/${totalMsgs} 체크 · ${sub.confirmText}` }));
+        const allSubs = subsByVehicle.get(v.id) || [];
+        if (allSubs.length > 1) {
+          info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: "회차별 제출 " + allSubs.map((s) => `${s.scheduledTime || "-"} ${formatClock(s.submittedAt)}`).join(" · ") }));
+        }
         const extras = el("div", { class: "row row-wrap mt6" });
         if (sub.weather) extras.appendChild(Pill.blue(sub.weather));
         if (sub.hasPhoto) extras.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));

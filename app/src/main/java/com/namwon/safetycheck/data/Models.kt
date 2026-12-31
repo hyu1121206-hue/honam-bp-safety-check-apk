@@ -420,6 +420,8 @@ data class CheckSubmission(
     /** 반드시 "확인완료" */
     val confirmText: String,
     val scheduledTime: String?,
+    /** v1.1.0: 이 제출이 어느 알림 회차(스케줄 문서 ID)에 대한 것인지. 예: 남원BP소팀_2026-12-31_15:35. 없으면 그날 첫 예약 회차로 호환 처리 */
+    val scheduleId: String? = null,
     val submittedAt: Long,
     /** 제출 시 선택한 날씨·환경 (예: 맑음, 폭설) */
     val weather: String = "",
@@ -456,6 +458,7 @@ data class CheckSubmission(
                 safetyMessageChecked = doc.safeBool("safetyMessageChecked") ?: false,
                 confirmText = doc.safeString("confirmText") ?: "",
                 scheduledTime = doc.safeString("scheduledTime"),
+                scheduleId = doc.safeString("scheduleId"),
                 submittedAt = doc.safeLong("submittedAt") ?: 0L,
                 weather = doc.safeString("weather") ?: "",
                 photoBase64 = doc.safeString("photoBase64"),
@@ -463,6 +466,31 @@ data class CheckSubmission(
             )
         }
     }
+}
+
+/**
+ * v1.1.0: 알림 회차 하나 — 스케줄(알림)과 내 제출을 짝지은 화면용 모델.
+ *  - schedule 이 null 이면: 예약 없이 제출된 기록이거나(유산) 빈 상태
+ *  - docId: 이 회차에 제출할 때 쓰는 문서 ID
+ */
+data class SafetyRound(
+    val schedule: DailySchedule?,
+    val submission: CheckSubmission?,
+    val docId: String,
+    val messages: List<String>,
+    val isLegacySlot: Boolean,
+) {
+    val time: String get() = schedule?.time ?: submission?.scheduledTime.orEmpty()
+    val isSubmitted: Boolean get() = submission != null
+    /** 알림이 실제로 발송된 회차인지(제출 완료 포함) */
+    val isSent: Boolean get() = schedule?.isSent == true || submission != null
+    val summary: String
+        get() {
+            val first = messages.firstOrNull() ?: ""
+            val extra = messages.size - 1
+            return if (extra > 0) "$first 외 ${extra}건" else first
+        }
+    val key: String get() = docId
 }
 
 data class PushLog(

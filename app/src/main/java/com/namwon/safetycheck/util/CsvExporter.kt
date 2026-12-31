@@ -72,43 +72,60 @@ object CsvExporter {
 
         dates.forEach { date ->
             val day = dataByDate[date] ?: CsvDayData(date)
-            val subMap = day.submissions.associateBy { it.branchId + "_" + it.vehicleId }
+            // v1.1.0: 하루에 여러 회차(주간·야간 등) 제출이 있으면 회차별로 한 줄씩 내보낸다(제출이 1건이면 기존과 동일)
+            val subMap = day.submissions.groupBy { it.branchId + "_" + it.vehicleId }
             val receiptMap = day.receipts.associateBy { it.branchId + "_" + it.vehicleId }
-            activeVehicles.forEach { v ->
+            activeVehicles.forEach vehicleLoop@ { v ->
                 val key = v.branchId + "_" + v.id
-                val sub = subMap[key]
+                val subs = (subMap[key] ?: emptyList()).sortedWith(compareBy({ it.scheduledTime ?: "" }, { it.submittedAt }))
                 val sched = day.schedules[v.branchId]
                 val rec = receiptMap[key]
                 val sent = sched?.isSent == true
-                val status = when {
-                    sub != null -> "제출 완료"
-                    rec != null -> "수신 대기"
-                    sent -> "미수신"
-                    else -> "미발송"
-                }
-                val scheduledTime = sched?.time?.takeIf { it.isNotBlank() } ?: sub?.scheduledTime ?: ""
-                val receivedAt = rec?.takeIf { it.receivedAtMs > 0L }?.let { fullDateTime(it.receivedAtMs) } ?: ""
-                sb.append(
-                    csvRow(
-                        listOf(
-                            date,
-                            branchName[v.branchId] ?: v.branchId,
-                            v.displayCallSign,
-                            PhoneUtils.pretty(v.phone),
-                            scheduledTime,
-                            receivedAt,
-                            rec?.sourceLabel ?: "",
-                            status,
-                            sub?.let { fullDateTime(it.submittedAt) } ?: "",
-                            sub?.workerName ?: "",
-                            sub?.let { "${it.checkedMessageIndices.size}/${it.safetyMessages.size}" } ?: "",
-                            sub?.confirmText ?: "",
-                            sub?.weather ?: "",
-                            sub?.memo ?: "",
-                            if (sub?.hasPhoto == true) "있음" else "없음",
+                if (subs.isEmpty()) {
+                    val status = when {
+                        rec != null -> "수신 대기"
+                        sent -> "미수신"
+                        else -> "미발송"
+                    }
+                    val scheduledTime = sched?.time?.takeIf { it.isNotBlank() } ?: ""
+                    val receivedAt = rec?.takeIf { it.receivedAtMs > 0L }?.let { fullDateTime(it.receivedAtMs) } ?: ""
+                    sb.append(
+                        csvRow(
+                            listOf(
+                                date, branchName[v.branchId] ?: v.branchId, v.displayCallSign, PhoneUtils.pretty(v.phone),
+                                scheduledTime, receivedAt, rec?.sourceLabel ?: "", status,
+                                "", "", "", "", "", "", "없음",
+                            )
                         )
                     )
-                )
+                    return@vehicleLoop
+                }
+                subs.forEachIndexed { idx, sub ->
+                    val scheduledTime = sub.scheduledTime?.takeIf { it.isNotBlank() }
+                        ?: sched?.time?.takeIf { it.isNotBlank() } ?: ""
+                    val receivedAt = if (idx == 0) rec?.takeIf { it.receivedAtMs > 0L }?.let { fullDateTime(it.receivedAtMs) } ?: "" else ""
+                    sb.append(
+                        csvRow(
+                            listOf(
+                                date,
+                                branchName[v.branchId] ?: v.branchId,
+                                v.displayCallSign,
+                                PhoneUtils.pretty(v.phone),
+                                scheduledTime,
+                                receivedAt,
+                                if (idx == 0) rec?.sourceLabel ?: "" else "",
+                                "제출 완료",
+                                fullDateTime(sub.submittedAt),
+                                sub.workerName,
+                                "${sub.checkedMessageIndices.size}/${sub.safetyMessages.size}",
+                                sub.confirmText,
+                                sub.weather,
+                                sub.memo,
+                                if (sub.hasPhoto) "있음" else "없음",
+                            )
+                        )
+                    )
+                }
             }
         }
         return sb.toString()

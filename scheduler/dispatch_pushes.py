@@ -21,6 +21,11 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
       · repeatCount = due_round 로 갱신, push_logs 에 `{date}_{branchId}_r{N}` 로그 기록
   - 미제출 차량이 없거나 maxRepeatCount 에 도달하면 재알림 종료
 
+== v1.1.0: 알림 회차별 제출 확인 ==
+  - 그날 첫 예약({branchId}_{date}) → 기존 하루 1건 제출 문서({branchId}_{date}_{vehicleId})로 확인(호환 유지)
+  - 추가 예약({branchId}_{date}_{HH:mm}) → 회차 제출 문서({branchId}_{date}_{HHmm}_{vehicleId})로 확인
+  - 그래서 오전에 이미 제출했어도 오후·야간 새 알림은 정상 발송·재알림됩니다.
+
 푸시 내용:
   제목: "🚨 호남안전ON — 오늘의 안전점검" / "[재알림 N차] ..."
   본문: 지사팀장이 설정한 안전 문구(최대 5개) 중 첫 문구(+ "외 N건") + 확인 안내
@@ -121,16 +126,79 @@ def summarize_messages(messages):
     return f"{messages[0]} 외 {extra}건" if extra > 0 else messages[0]
 
 
-def build_push_text(messages, repeat_round=None):
+def build_push_text(messages, repeat_round=None, time_str=None):
     """푸시 제목/본문을 만든다. 본문 = 첫 문구(+ 외 N건) + 확인 안내."""
     summary = summarize_messages(messages)
+    label = f"{time_str} " if time_str else ""
     if repeat_round:
         title = f"🚨 {APP_NAME} — [재알림 {repeat_round}차] 안전점검 미제출"
-        body = f"아직 오늘 안전체크를 제출하지 않았습니다.\n{summary}\n알림을 눌러 문구를 모두 체크하고 '확인완료'를 입력해 주세요."
+        body = f"아직 {label}안전체크를 제출하지 않았습니다.\n{summary}\n알림을 눌러 문구를 모두 체크하고 '확인완료'를 입력해 주세요."
     else:
         title = f"🚨 {APP_NAME} — 오늘의 안전점검"
         body = f"{summary}\n알림을 눌러 문구를 모두 확인 체크하고 '확인완료'를 입력해 주세요."
     return title, body
+
+
+# ======================= v1.1.0: 알림 회차별 제출 문서 =======================
+def hhmm_of(time_str):
+    """'HH:mm' → 'HHmm' (문서 ID 안전 형식, 콜론 제거)."""
+    return str(time_str or "").replace(":", "").strip()
+
+
+def submission_doc_id(branch_id, date_str, schedule_id, time_str, vehicle_id):
+    """알림 회차(스케줄 문서)별 제출 문서 ID.
+
+    - 그날 첫 예약 문서 `{branchId}_{date}`      → 기존 하루 1건 ID `{branchId}_{date}_{vehicleId}` (호환 유지)
+    - 추가 예약 문서 `{branchId}_{date}_{HH:mm}` → `{branchId}_{date}_{HHmm}_{vehicleId}`
+    """
+    legacy_id = f"{branch_id}_{date_str}"
+    if not schedule_id or schedule_id == legacy_id:
+        return f"{branch_id}_{date_str}_{vehicle_id}"
+    return f"{branch_id}_{date_str}_{hhmm_of(time_str)}_{vehicle_id}"
+
+
+def load_round_submission_state(db, branch_id, date_str, schedule, vehicle_ids):
+    """이 회차(알림)에 이미 제출한 차량 집합을 돌려준다.
+
+    - 첫 예약 회차: 기존 하루 1건 문서(`{branchId}_{date}_{vehicleId}`) 존재 여부
+    - 추가 예약 회차: 회차 문서(`{branchId}_{date}_{HHmm}_{vehicleId}`) 존재 여부
+      + v1.1.0 이전 앱 호환: 하루 1건 문서의 scheduledTime 이 이 회차 시각과 같으면 제출된 것으로 간주
+    """
+    sched_id = schedule.get("_id") or ""
+    time_str = str(schedule.get("time") or "")
+    legacy_id = f"{branch_id}_{date_str}"
+    is_legacy_round = (not sched_id) or sched_id == legacy_id
+    submitted = set()
+    legacy_cache = {}
+
+    def legacy_doc(vid):
+        if vid not in legacy_cache:
+            snap = db.collection("submissions").document(f"{branch_id}_{date_str}_{vid}").get()
+            legacy_cache[vid] = (snap.to_dict() or {}) if snap.exists else None
+        return legacy_cache[vid]
+
+    for vid in vehicle_ids:
+        if is_legacy_round:
+            # 그날 첫 예약 회차: 기존 하루 1건 문서가 있으면 그 회차를 제출한 것
+            if legacy_doc(vid) is not None:
+                submitted.add(vid)
+            continue
+        slot_doc_id = submission_doc_id(branch_id, date_str, sched_id, time_str, vid)
+        if db.collection("submissions").document(slot_doc_id).get().exists:
+            submitted.add(vid)
+            continue
+        # v1.1.0 이전 앱 호환: 하루 1건 문서의 scheduledTime 이 이 회차 시각이면 제출된 것으로 간주
+        legacy = legacy_doc(vid)
+        if legacy is not None and str(legacy.get("scheduledTime") or "") == time_str:
+            submitted.add(vid)
+    return submitted
+
+
+def log_suffix(date_str, branch_id, schedule_id, time_str, repeat_round=None):
+    """push_logs 문서 ID 접미사 — 첫 예약 회차는 기존 형식(`_rN`), 추가 회차는 `_{HHmm}` 를 붙인다."""
+    legacy_id = f"{branch_id}_{date_str}"
+    slot = "" if (not schedule_id or schedule_id == legacy_id) else f"_{hhmm_of(time_str)}"
+    return f"{slot}_r{repeat_round}" if repeat_round else slot
 
 
 def init_firebase():
@@ -369,6 +437,7 @@ def main(argv=None):
                         "targetCount": 0,
                         "note": "시각 형식 오류",
                     },
+                    suffix=log_suffix(date_str, branch_id, snap.id, time_str),
                 )
             continue
 
@@ -405,6 +474,7 @@ def main(argv=None):
                         "targetCount": 0,
                         "note": f"발송 허용 시간 초과({delta}분 지남)",
                     },
+                    suffix=log_suffix(date_str, branch_id, snap.id, time_str),
                 )
             continue
 
@@ -464,12 +534,13 @@ def main(argv=None):
                     "webTargetCount": 0,
                     "note": "활성 차량 없음",
                 },
+                suffix=log_suffix(date_str, branch_id, snap.id, time_str),
             )
             continue
 
         success, failed, invalid_vehicle_ids = send_to_tokens(messaging, targets, title, body, data) if targets else (0, 0, [])
         clear_invalid_tokens(db, invalid_vehicle_ids)
-        web_success, web_failed, web_expired = send_web_pushes(web_subs, title, body, data, tag=f"{date_str}_{branch_id}_1")
+        web_success, web_failed, web_expired = send_web_pushes(web_subs, title, body, data, tag=f"{date_str}_{branch_id}_{hhmm_of(time_str)}_1")
         deactivate_web_push_subscriptions(db, web_expired)
 
         notes = []
@@ -515,6 +586,7 @@ def main(argv=None):
                 "webTargetCount": len(web_subs),
                 "note": note,
             },
+            suffix=log_suffix(date_str, branch_id, snap.id, time_str),
         )
         sent_total += success
         web_sent_total += web_success
@@ -557,11 +629,12 @@ def main(argv=None):
                 continue
 
             vehicles = fetch_active_vehicles(db, branch_id)
-            unsubmitted = []
-            for v in vehicles:
-                sub_id = f"{branch_id}_{date_str}_{v['_id']}"
-                if not db.collection("submissions").document(sub_id).get().exists:
-                    unsubmitted.append(v)
+            # v1.1.0: 이 회차(알림)의 제출 문서가 있는 차량만 제외 — 오전에 제출했어도 오후/야간 새 알림은 정상 발송
+            sched_with_id = dict(sched, _id=snap.id)
+            submitted_ids = load_round_submission_state(
+                db, branch_id, date_str, sched_with_id, [v["_id"] for v in vehicles]
+            )
+            unsubmitted = [v for v in vehicles if v["_id"] not in submitted_ids]
             tokens = [(v["_id"], v.get("fcmToken")) for v in unsubmitted if v.get("fcmToken")]
             web_subs = fetch_web_push_subscribers(db, branch_id, [v["_id"] for v in unsubmitted], include_managers=False)
             messages = extract_safety_messages(sched)
@@ -589,7 +662,7 @@ def main(argv=None):
                 print("  → 재알림 받을 미제출 차량 없음 → 재알림 종료")
                 continue
 
-            title, body = build_push_text(messages, repeat_round=due_round)
+            title, body = build_push_text(messages, repeat_round=due_round, time_str=time_str)
             data = {
                 "type": "daily_check",
                 "date": date_str,
@@ -599,7 +672,7 @@ def main(argv=None):
             }
             success, failed, invalid_vehicle_ids = send_to_tokens(messaging, tokens, title, body, data) if tokens else (0, 0, [])
             clear_invalid_tokens(db, invalid_vehicle_ids)
-            web_success, web_failed, web_expired = send_web_pushes(web_subs, title, body, data, tag=f"{date_str}_{branch_id}_r{due_round}")
+            web_success, web_failed, web_expired = send_web_pushes(web_subs, title, body, data, tag=f"{date_str}_{branch_id}_{hhmm_of(time_str)}_r{due_round}")
             deactivate_web_push_subscriptions(db, web_expired)
 
             note = f"미제출 {len(unsubmitted)}대 중 토큰 {len(tokens)}대 · 웹 푸시 {len(web_subs)}대 · 재알림 {due_round}차"
@@ -631,7 +704,7 @@ def main(argv=None):
                     "webTargetCount": len(web_subs),
                     "note": note,
                 },
-                suffix=f"_r{due_round}",
+                suffix=log_suffix(date_str, branch_id, snap.id, time_str, repeat_round=due_round),
             )
             repeat_total += success
             web_repeat_total += web_success

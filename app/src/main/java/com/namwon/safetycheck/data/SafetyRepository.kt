@@ -67,6 +67,28 @@ class SafetyRepository(private val appContext: Context? = null) {
 
         /** 푸시 수신 기록 문서 ID = {date}_{branchId}_{vehicleId} (FCM 서비스에서도 사용) */
         fun receiptDocId(date: String, branchId: String, vehicleId: String): String = "${date}_${branchId}_${vehicleId}"
+
+        /**
+         * v1.1.0: 알림 회차(스케줄 문서)에 대한 제출 문서 ID.
+         *  - 그날 첫 예약 문서({branchId}_{date}) → 기존 하루 1건 문서 {branchId}_{date}_{vehicleId} (호환 유지)
+         *  - 추가 예약 문서({branchId}_{date}_{HH:mm}) → {branchId}_{date}_{HHmm}_{vehicleId}
+         */
+        fun roundSubmissionDocId(branchId: String, date: String, vehicleId: String, scheduleId: String?, scheduledTime: String?): String {
+            val legacyId = "${branchId}_$date"
+            if (scheduleId.isNullOrBlank() || scheduleId == legacyId) return "${branchId}_${date}_$vehicleId"
+            val hhmm = (scheduledTime ?: "").replace(":", "").trim()
+            return "${branchId}_${date}_${hhmm}_$vehicleId"
+        }
+
+        /** 차량별 가장 최근 제출 하나 (하루에 여러 회차 제출이 있어도 현황·요약은 최신 기준) */
+        fun latestByVehicle(submissions: List<CheckSubmission>): Map<String, CheckSubmission> =
+            submissions.groupBy { it.vehicleId }.mapValues { (_, list) -> list.maxByOrNull { it.submittedAt }!! }
+
+        /** 주간(06:00~17:59) / 야간(18:00~05:59) — 회차 배지 표시용 (v1.1.0) */
+        fun isDaytimeTime(time: String): Boolean {
+            val m = TimeUtils.parseMinutes(time) ?: 0
+            return m in 360..1079
+        }
     }
 
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
@@ -1157,10 +1179,7 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     /** 주간(06:00~17:59) / 야간(18:00~05:59) 구분 — 표시용 배지 */
-    fun isDaytime(time: String): Boolean {
-        val m = TimeUtils.parseMinutes(time) ?: 0
-        return m in 360..1079
-    }
+    fun isDaytime(time: String): Boolean = isDaytimeTime(time)
 
     /**
      * 하루에 예약이 여러 건(주간·야간 등)일 때 지금 보여 줄 예약 하나.
@@ -1396,6 +1415,63 @@ class SafetyRepository(private val appContext: Context? = null) {
             .sortedByDescending { it.date }
             .take(limit)
 
+    /** v1.1.0: 그날 내 제출 문서 전체(알림 회차별로 여러 건일 수 있음) */
+    suspend fun listVehicleSubmissionsOnDate(branchId: String, vehicleId: String, date: String): List<CheckSubmission> =
+        col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId).whereEqualTo("date", date)
+            .get().await()
+            .documents.mapNotNull { CheckSubmission.fromDoc(it) }
+
+    /** v1.1.0: 오늘(그날) 알림 회차별 스케줄·제출을 짝지어 화면용 목록으로 반환 */
+    fun buildVehicleRounds(
+        branchId: String,
+        date: String,
+        vehicleId: String,
+        schedules: List<DailySchedule>,
+        submissions: List<CheckSubmission>,
+    ): List<SafetyRound> {
+        val legacyId = "${branchId}_$date"
+        val used = mutableSetOf<String>()
+        val rounds = mutableListOf<SafetyRound>()
+        schedules.sortedBy { it.time }.forEach { sc ->
+            val isLegacy = sc.id == legacyId
+            val docId = roundSubmissionDocId(branchId, date, vehicleId, sc.id, sc.time)
+            val sub = submissions.firstOrNull { it.id == docId && it.id !in used }
+                ?: submissions.firstOrNull { it.scheduleId == sc.id && it.id !in used }
+                ?: if (!isLegacy) submissions.firstOrNull { it.id == legacyId && it.scheduledTime == sc.time && it.id !in used } else null
+            if (sub != null) used.add(sub.id)
+            val msgs = sc.safetyMessages.takeIf { it.isNotEmpty() }
+                ?: sub?.safetyMessages?.takeIf { it.isNotEmpty() }
+                ?: DEFAULT_SAFETY_MESSAGES
+            rounds += SafetyRound(schedule = sc, submission = sub, docId = docId, messages = msgs, isLegacySlot = isLegacy)
+        }
+        // 어떤 스케줄과도 짝이 안 된 제출(예: 예약 없이 제출, 이전 앱의 하루 1건 문서)도 별도 카드로 보여 준다
+        submissions.filter { it.id !in used }.sortedBy { it.submittedAt }.forEach { sub ->
+            rounds += SafetyRound(
+                schedule = null, submission = sub, docId = sub.id,
+                messages = sub.safetyMessages.takeIf { it.isNotEmpty() } ?: DEFAULT_SAFETY_MESSAGES,
+                isLegacySlot = sub.id == legacyId,
+            )
+        }
+        return rounds
+    }
+
+    /** 홈 화면 대표 회차: 미제출인 발송분(가장 최근) → 발송분 중 가장 최근 → 가까운 예정 → 첫 회차 */
+    fun pickCurrentRound(rounds: List<SafetyRound>): SafetyRound? {
+        if (rounds.isEmpty()) return null
+        val sentRounds = rounds.filter { it.schedule?.isSent == true || it.submission != null }
+        val unsubmittedSent = sentRounds.filter { it.submission == null }
+            .maxByOrNull { it.schedule?.sentAt ?: 0L }
+        if (unsubmittedSent != null) return unsubmittedSent
+        val latestSent = sentRounds.maxByOrNull { it.schedule?.sentAt ?: it.submission?.submittedAt ?: 0L }
+        if (latestSent != null) return latestSent
+        val now = TimeUtils.nowMinutes()
+        val upcoming = rounds.filter {
+            it.schedule != null && it.schedule.status == "scheduled" &&
+                (TimeUtils.parseMinutes(it.schedule.time) ?: 0) >= now
+        }.minByOrNull { TimeUtils.parseMinutes(it.schedule?.time ?: "") ?: 0 }
+        return upcoming ?: rounds.minByOrNull { it.time }
+    }
+
     suspend fun listSubmissionsOfBranchOnDate(branchId: String, date: String): List<CheckSubmission> =
         col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
@@ -1425,6 +1501,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         weather: String,
         photoBase64: String?,
         workerName: String,
+        scheduleId: String? = null,
     ): Result<Unit> = runCatching {
         val branchId = session.branchId ?: error("소속 지사 정보가 없습니다.")
         val vehicleId = session.vehicleId ?: error("차량 정보가 없습니다.")
@@ -1446,7 +1523,14 @@ class SafetyRepository(private val appContext: Context? = null) {
         if (photo != null && photo.length > MAX_PHOTO_BASE64_CHARS) {
             error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.")
         }
-        val ref = col("submissions").document(submissionId(branchId, date, vehicleId))
+        val legacyScheduleId = "${branchId}_$date"
+        val effectiveScheduleId = scheduleId?.takeIf { it.isNotBlank() } ?: legacyScheduleId
+        val isSlotRound = effectiveScheduleId != legacyScheduleId
+        if (isSlotRound && !Regex("^[0-9]{2}:[0-9]{2}$").matches(scheduledTime ?: "")) {
+            error("알림 시각 정보가 없어 제출할 수 없습니다. 화면을 새로고침 후 다시 시도하세요.")
+        }
+        val docId = roundSubmissionDocId(branchId, date, vehicleId, effectiveScheduleId, scheduledTime)
+        val ref = col("submissions").document(docId)
         ref.set(
             hashMapOf(
                 "branchId" to branchId,
@@ -1462,6 +1546,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "safetyMessageChecked" to true,
                 "confirmText" to CONFIRM_TEXT,
                 "scheduledTime" to scheduledTime,
+                "scheduleId" to effectiveScheduleId,
                 "submittedAt" to System.currentTimeMillis(),
                 "weather" to weatherValue,
                 "photoBase64" to photo,

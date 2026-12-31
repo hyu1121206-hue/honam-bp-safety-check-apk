@@ -504,7 +504,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         loading = false
     }
 
-    val subMap = submissions.associateBy { it.vehicleId }
+    val subsByVehicle = submissions.groupBy { it.vehicleId }
+    val subMap = SafetyRepository.latestByVehicle(submissions)
     val done = vehicles.count { it.id in subMap }
     val scs = schedules
     val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
@@ -690,6 +691,15 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                                 color = PillGreenFg,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            // v1.1.0: 하루 여러 회차 제출이면 회차별로 모두 표시
+                            val allSubs = (subsByVehicle[v.id] ?: emptyList()).sortedBy { (it.scheduledTime ?: "") + "_" + it.submittedAt }
+                            if (allSubs.size > 1) {
+                                Text(
+                                    "회차별 제출 ${allSubs.joinToString(" · ") { s -> (s.scheduledTime?.takeIf { it.isNotBlank() } ?: "-") + " " + TimeUtils.formatClock(s.submittedAt) }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PillGreenFg,
+                                )
+                            }
                             if (sub.weather.isNotBlank() || sub.hasPhoto) {
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
