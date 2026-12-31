@@ -214,3 +214,13 @@ select.input { padding-right: 30px; }
 .round-row:first-of-type { border-top: 0; }
 .round-row:active { opacity: 0.75; }
 .round-meta { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+
+/* v1.2.0: 정기점검 (블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검) */
+.photo-thumb-lg { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; }
+.item-line { display: flex; gap: 8px; padding: 3px 0; font-size: 12.5px; border-top: 1px dashed var(--line); }
+.item-line:first-child { border-top: 0; }
+.item-line .k2 { flex: 1; color: var(--muted); }
+.item-line .v2 { flex: none; font-weight: 700; text-align: right; }
+.item-line .v2.bad { color: var(--red); font-weight: 800; }
+/* 탭 7개(차량 화면) — 가로 스크롤 탭 바는 .tabs 의 overflow-x:auto · white-space:nowrap 그대로 */
+.tab { flex: none; }

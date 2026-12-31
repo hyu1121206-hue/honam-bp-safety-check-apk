@@ -1,6 +1,8 @@
 // 공용 유틸 — DOM 생성(항상 textContent 사용), 시간·전화번호·해시·CSV·사진 압축
 import {
   SALT, MAX_SAFETY_MESSAGES, CONFIRM_TEXT, DEFAULT_SAFETY_MESSAGES, NEWS_VIEW_TARGET,
+  INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTO_BASE64_CHARS, INSPECTION_PHOTO_MAX_SIDE_PX,
+  EXTINGUISHER_MONTHS,
 } from "./config.js";
 
 /* ---------------- DOM (사용자 데이터는 textContent 로만 렌더) ---------------- */
@@ -308,7 +310,7 @@ export function photoSrc(b64) {
   return b64.startsWith("data:") ? b64 : `data:image/jpeg;base64,${b64}`;
 }
 
-export function compressImage(file, maxSide = 800) {
+export function compressImageToLimit(file, { maxSide = 800, maxChars = 600000, startQuality = 0.82 } = {}) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("사진을 읽지 못했습니다."));
@@ -317,28 +319,37 @@ export function compressImage(file, maxSide = 800) {
       img.onerror = () => reject(new Error("사진 형식을 읽지 못했습니다."));
       img.onload = () => {
         try {
-          let w = img.naturalWidth, h = img.naturalHeight;
-          const scale = Math.min(1, maxSide / Math.max(w, h));
-          w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale));
-          const canvas = document.createElement("canvas");
-          canvas.width = w; canvas.height = h;
-          canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-          let quality = 0.82;
-          let dataUrl = canvas.toDataURL("image/jpeg", quality);
-          // Firestore 문서 한도(1MB) 안전 범위: Base64 600,000자 이하로 맞춤
-          let tries = 0;
-          while (dataUrl.length - "data:image/jpeg;base64,".length > 600000 && tries < 6) {
+          let side = maxSide, quality = startQuality, b64 = "";
+          for (let attempt = 0; attempt < 12; attempt++) {
+            const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+            const w = Math.max(1, Math.round(img.naturalWidth * scale)), h = Math.max(1, Math.round(img.naturalHeight * scale));
+            const canvas = document.createElement("canvas");
+            canvas.width = w; canvas.height = h;
+            canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+            b64 = (canvas.toDataURL("image/jpeg", quality).split(",")[1] || "");
+            if (b64.length <= maxChars) break;
             quality -= 0.12;
-            dataUrl = canvas.toDataURL("image/jpeg", Math.max(0.35, quality));
-            tries++;
+            if (quality < 0.34) { quality = 0.5; side = Math.max(320, Math.round(side * 0.8)); }
           }
-          resolve(dataUrl.split(",")[1] || "");
+          if (!b64) throw new Error("empty");
+          if (b64.length > maxChars) throw new Error("too large");
+          resolve(b64);
         } catch (e) { reject(new Error("사진을 압축하지 못했습니다.")); }
       };
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
   });
+}
+
+/** 현장 사진(안전체크) — 긴 변 800px · Base64 600,000자 이하 */
+export function compressImage(file, maxSide = 800) {
+  return compressImageToLimit(file, { maxSide, maxChars: 600000, startQuality: 0.82 });
+}
+
+/** v1.2.0 정기점검 사진 — 긴 변 800px · 장당 Base64 300,000자(≈225KB) 이하 (최대 2장 → 1MB 문서 한도 안전) */
+export function compressInspectionImage(file) {
+  return compressImageToLimit(file, { maxSide: INSPECTION_PHOTO_MAX_SIDE_PX, maxChars: MAX_INSPECTION_PHOTO_BASE64_CHARS, startQuality: 0.72 });
 }
 
 /* ---------------- CSV (Android CsvExporter 와 동일 열 구성 · UTF-8 BOM) ---------------- */
@@ -466,6 +477,143 @@ export function downloadBlob(filename, content, mime = "text/csv;charset=utf-8")
   const a = el("a", { href: url, download: filename, style: { display: "none" } });
   document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+}
+
+/* ---------------- v1.2.0: 정기점검(블랙박스·사다리) 공용 도우미 ---------------- */
+export function base64ToBlob(b64, mime = "image/jpeg") {
+  const binary = atob(b64 || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+/** 사진을 내 기기에 저장 (웹 a[download]) */
+export function downloadPhotoBase64(b64, filename) {
+  try {
+    const url = URL.createObjectURL(base64ToBlob(b64));
+    const a = el("a", { href: url, download: filename, style: { display: "none" } });
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+    return true;
+  } catch { toast("사진을 저장하지 못했습니다.", "error"); return false; }
+}
+/** 사진 공유 (navigator.share 파일 공유 → 안 되면 다운로드로 대체) */
+export async function sharePhotoBase64(b64, filename, title = "정기점검 사진") {
+  try {
+    const file = new File([base64ToBlob(b64)], filename, { type: "image/jpeg" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title });
+      return true;
+    }
+  } catch (e) { if (e && e.name === "AbortError") return true; }
+  downloadPhotoBase64(b64, filename);
+  toast("공유 기능을 쓸 수 없어 사진으로 저장했습니다.", "info");
+  return false;
+}
+
+export function inspectionType(key) {
+  return INSPECTION_TYPES.find((t) => t.key === key) || INSPECTION_TYPES[0];
+}
+export function inspectionLabel(key) {
+  const t = inspectionType(key);
+  return `${t.icon} ${t.label}`;
+}
+/** 불량·미완료 항목 목록 [{key,label,value}] */
+export function inspectionIssues(insp) {
+  if (!insp) return [];
+  const schema = inspectionType(insp.type);
+  const items = insp.items || {};
+  const out = [];
+  for (const it of schema.items) {
+    const v = String(items[it.key] == null ? "" : items[it.key]).trim();
+    if (INSPECTION_BAD_VALUES.includes(v)) out.push({ key: it.key, label: it.label, value: v });
+  }
+  return out;
+}
+/** 항목별 결과 한 줄 (관리자 상세 표시용) */
+export function inspectionItemLines(insp) {
+  const schema = inspectionType(insp.type);
+  const items = (insp && insp.items) || {};
+  return schema.items.map((it) => ({ key: it.key, label: it.label, value: String(items[it.key] == null ? "" : items[it.key]) }));
+}
+export function inspectionBadge(insp) {
+  const issues = inspectionIssues(insp);
+  if (issues.length) return Pill.red(`이상 ${issues.length}건`);
+  return Pill.green("양호");
+}
+/** 사진 파일명: 정기점검_{type}_{호출부}_{YYYYMMDD}_{n}.jpg */
+export function inspectionPhotoFileName(insp, index) {
+  const key = sanitizeFileName(`${insp && insp.callsign ? insp.callsign : "차량"}_${String((insp && insp.date) || "").replace(/-/g, "")}_${insp ? insp.type : ""}_${index + 1}`);
+  return `정기점검_${key}.jpg`;
+}
+/* ---------------- v1.2.0: 소화기 분기 점검 기간 (KST 1·4·7·10월 1~2일) ---------------- */
+/** KST(UTC+9) 기준 연·월·일 — 기기 시간대와 무관하게 한국 시간으로 판단 */
+export function kstParts(d = new Date()) {
+  const t = new Date(d.getTime() + 9 * 3600 * 1000);
+  return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+}
+export function kstDateStr(d = new Date()) { const p = kstParts(d); return `${p.y}-${pad2(p.m)}-${pad2(p.d)}`; }
+/** 소화기 분기 점검 활성 기간: 1·4·7·10월의 1일~2일(KST) */
+export function isExtinguisherActive(d = new Date()) {
+  const p = kstParts(d);
+  return EXTINGUISHER_MONTHS.includes(p.m) && (p.d === 1 || p.d === 2);
+}
+/** 날짜 문자열("YYYY-MM-DD") → 분기 키 "YYYY-Q1" */
+export function quarterOfDateStr(dateStr) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(dateStr || ""));
+  if (!m) return "";
+  const q = Math.floor((Number(m[2]) - 1) / 3) + 1;
+  return `${m[1]}-Q${q}`;
+}
+export function currentQuarter(d = new Date()) { const p = kstParts(d); return `${p.y}-Q${Math.floor((p.m - 1) / 3) + 1}`; }
+export function quarterLabel(q) {
+  const m = /^(\d{4})-Q([1-4])$/.exec(String(q || ""));
+  return m ? `${m[1]}년 ${m[2]}분기` : String(q || "");
+}
+export function plusQuarters(q, n) {
+  const m = /^(\d{4})-Q([1-4])$/.exec(String(q || ""));
+  if (!m) return q;
+  const idx = Number(m[1]) * 4 + (Number(m[2]) - 1) + n;
+  return `${Math.floor(idx / 4)}-Q${(idx % 4) + 1}`;
+}
+/** 다음 분기 점검 기간 안내 (예: "1월 1~2일" / "2027년 1월 1~2일") */
+export function nextExtinguisherPeriodLabel(d = new Date()) {
+  const p = kstParts(d);
+  if (isExtinguisherActive(d)) return `${p.m}월 ${p.d}일 (진행 중)`;
+  for (let i = 1; i <= 12; i++) {
+    const t = new Date(Date.UTC(p.y, p.m - 1 + i, 1));
+    const mm = t.getUTCMonth() + 1, yy = t.getUTCFullYear();
+    if (EXTINGUISHER_MONTHS.includes(mm)) return `${yy === p.y ? "" : yy + "년 "}${mm}월 1~2일`;
+  }
+  return "";
+}
+
+/** 월별(분기별) 정기점검 CSV (UTF-8 BOM · BP소팀 열 · 항목별 결과 · 사진 장수 · 이상 유무) */
+export function buildInspectionCsv(inspections, { type, month, branchNames = {} }) {
+  const schema = inspectionType(type);
+  const headers = ["점검일", "BP소팀", "호출부호 [담당지역]", "점검 종류", ...schema.items.map((it) => it.label), "기타(특이사항)", "사진 첨부(장수)", "이상 유무"];
+  let sb = "";
+  sb += csvRow(["호남안전ON 정기점검 결과", `점검 종류: ${schema.label}`, `기간: ${month}`]);
+  sb += csvRow(headers);
+  const rows = [...(inspections || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)) || (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  for (const insp of rows) {
+    const items = insp.items || {};
+    const issues = inspectionIssues(insp);
+    sb += csvRow([
+      insp.date || "", branchNames[insp.branchId] || insp.branchName || insp.branchId || "",
+      insp.area ? `${formatCallSign(insp.callsign)} [${insp.area}]` : formatCallSign(insp.callsign),
+      schema.label,
+      ...schema.items.map((it) => String(items[it.key] == null ? "" : items[it.key])),
+      insp.notes || "",
+      `${Array.isArray(insp.photos) ? insp.photos.length : 0}장`,
+      issues.length ? `이상 ${issues.length}건 (${issues.map((x) => `${x.label}=${x.value}`).join(", ")})` : "양호",
+    ]);
+  }
+  return sb;
+}
+export function inspectionCsvFileName(branch, month, type) {
+  const schema = inspectionType(type);
+  const scope = branch ? sanitizeFileName(branch.displayTeamName) + "_" : "";
+  return `호남안전ON_정기점검_${schema.label}_${scope}${month}.csv`;
 }
 
 export async function shareText(title, body) {

@@ -1,0 +1,363 @@
+// v1.2.0 정기점검 관리자 화면 — [블랙박스 점검] · [사다리 점검] · [차량용 소화기 점검] 각각 별도 메뉴(소팀장 · 본부 · 마스터 공용)
+//  - 본부/마스터: 상단 소팀 필터 칩(전체 + 각 소팀명) · 전체 선택 시에도 소팀별 섹션으로 구분
+//  - 각 소팀 헤더 요약: 남원BP소팀 · 대상 N대 · 완료 X · 불량 Y · 미제출 Z
+//  - 블랙박스/사다리: 월 선택(이전/다음 달) · 소화기: 분기 선택(이전/다음 분기)
+//  - 점검 카드(또는 현황 탭 차량 배지) 클릭 → 상세 모달(전체 항목 · 기타 메모 · 사진 확대/다운로드/공유)
+//  - 월별/분기별 엑셀(CSV) 다운로드 (UTF-8 BOM · BP소팀 열 · 선택한 소팀 필터 반영)
+import {
+  INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS,
+} from "./config.js";
+import {
+  el, clear, card, banner, button, Pill, toast, showModal, monthKey, monthLabel, plusMonths,
+  photoSrc, downloadBlob, formatClock, formatCallSign,
+  inspectionType, inspectionIssues, inspectionItemLines, inspectionBadge,
+  inspectionPhotoFileName, buildInspectionCsv, inspectionCsvFileName,
+  downloadPhotoBase64, sharePhotoBase64,
+  currentQuarter, quarterLabel, plusQuarters, kstParts, kstDateStr,
+} from "./util.js";
+import * as core from "./core.js";
+
+/** 현재 월("YYYY-MM") — KST 기준 */
+export function currentMonthKst() {
+  const p = kstParts();
+  return `${p.y}-${String(p.m).padStart(2, "0")}`;
+}
+
+/** 점검 사진 확대 모달 — 다운로드(저장) · 공유 */
+export function openInspectionPhotoModal(insp, index) {
+  const b64 = (insp.photos || [])[index];
+  if (!b64) return;
+  const fileName = inspectionPhotoFileName(insp, index);
+  const body = el("div", {}, [
+    el("img", { class: "photo-zoom", src: photoSrc(b64), alt: "정기점검 사진" }),
+    el("div", { class: "small muted mt6", text: `${formatCallSign(insp.callsign)}${insp.area ? ` [${insp.area}]` : ""} · ${insp.date} · ${inspectionType(insp.type).label} 사진 ${index + 1}/${insp.photos.length}` }),
+    el("div", { class: "row mt10" }, [
+      button("⬇ 사진 다운로드(저장)", () => { downloadPhotoBase64(b64, fileName); toast("사진을 저장했습니다.", "ok"); }, "primary", { class: "btn btn-primary grow" }),
+      button("📤 공유", () => sharePhotoBase64(b64, fileName, `${inspectionType(insp.type).menuLabel} 사진`), "outline", { class: "btn btn-outline grow" }),
+    ]),
+    el("div", { class: "small muted mt6", text: "공유는 카카오톡·드라이브 등 이 기기의 공유 기능을 사용합니다. 공유 기능이 없는 브라우저에서는 사진으로 저장됩니다." }),
+  ]);
+  showModal({ title: `${inspectionType(insp.type).menuLabel} 사진`, body, actions: [{ label: "닫기", kind: "outline" }] });
+}
+
+/** 소팀 필터 칩 — "전체" + 각 소팀명. selected = "all" | branchId */
+export function buildBranchFilterChips(branches, selected, onSelect) {
+  const row = el("div", { class: "row row-wrap", style: { marginBottom: "8px" } });
+  row.appendChild(el("button", { type: "button", class: `chip${selected === "all" ? " selected" : ""}`, text: "전체", on: { click: () => onSelect("all") } }));
+  for (const b of branches) {
+    row.appendChild(el("button", { type: "button", class: `chip${selected === b.id ? " selected" : ""}`, text: b.displayTeamName, on: { click: () => onSelect(b.id) } }));
+  }
+  return row;
+}
+
+/**
+ * 소팀별 점검 요약(파티션): 대상 N대 = 완료 + 불량 + 미제출
+ *  vehicles: 그 소팀 차량들 · inspectionsByVehicle: vehicleId → 그 기간/종류 점검 목록
+ */
+export function summarizeInspectionStatus(vehicles, inspectionsByVehicle) {
+  let done = 0, issue = 0, none = 0;
+  for (const v of vehicles) {
+    const list = inspectionsByVehicle.get(v.id) || [];
+    if (!list.length) none++;
+    else if (list.some((i) => inspectionIssues(i).length > 0)) issue++;
+    else done++;
+  }
+  return { target: vehicles.length, done, issue, none };
+}
+
+/**
+ * 관리자 정기점검 탭 렌더러 (점검 종류별 별도 메뉴).
+ * @param host 내용을 그릴 컨테이너
+ * @param opts { token, isAlive, type: "blackbox"|"ladder"|"extinguisher", onlyBranchId (소팀장이면 지사 ID, 본부/마스터는 null), branch (소팀장 지사 객체), branches (전체 지사 목록, 선택) }
+ */
+export async function renderInspectionAdminTab(host, opts = {}) {
+  const { token = 0, isAlive = () => true, onlyBranchId = null, type = INSPECTION_TYPES[0].key } = opts;
+  const schema = inspectionType(type);
+  const isQuarter = schema.period === "quarter";
+  const state = {
+    period: isQuarter ? currentQuarter() : currentMonthKst(),
+    branchFilter: onlyBranchId || "all", // 소팀장은 자기 지사 고정 · 본부/마스터는 '전체' 또는 지사 ID
+    loading: true, message: null, branches: [], vehicles: [], inspections: [],
+  };
+  const rootEl = el("div", {});
+  host.appendChild(rootEl);
+
+  // ---- 지사·차량 목록 (대상 차량 수 계산용) ----
+  let branches = opts.branches || [];
+  if (!branches.length) {
+    try {
+      if (onlyBranchId && opts.branch) branches = [opts.branch];
+      else branches = (await core.listBranches()).filter((b) => b.active);
+    } catch { branches = []; }
+  }
+  if (onlyBranchId) branches = branches.filter((b) => b.id === onlyBranchId);
+  const vehicles = [];
+  for (const b of branches) {
+    const list = await core.listVehicles(b.id).catch(() => []);
+    for (const v of list.filter((x) => x.active)) vehicles.push({ ...v, branchName: b.displayTeamName });
+  }
+  state.branches = branches; state.vehicles = vehicles;
+  const branchNameById = Object.fromEntries(branches.map((b) => [b.id, b.displayTeamName]));
+  const myBranch = onlyBranchId ? (branches[0] || opts.branch || null) : null;
+  const multiBranch = !onlyBranchId && branches.length > 1;
+
+  async function load() {
+    state.loading = true; state.message = null;
+    state.inspections = isQuarter
+      ? await core.listInspectionsByQuarter(state.period, type, onlyBranchId).catch(() => [])
+      : await core.listInspectionsByMonth(state.period, type, onlyBranchId).catch(() => []);
+    state.loading = false;
+    render();
+  }
+
+  function render() {
+    if (!isAlive()) return;
+    clear(rootEl);
+
+    // ---- 소팀 필터 칩 (본부·마스터) ----
+    if (multiBranch) {
+      rootEl.appendChild(buildBranchFilterChips(branches, state.branchFilter, (id) => { state.branchFilter = id; render(); }));
+    }
+
+    const periodText = isQuarter ? quarterLabel(state.period) : monthLabel(`${state.period}-01`);
+    const periodUnit = isQuarter ? "분기" : "달";
+    // ---- 월/분기 선택 ----
+    rootEl.appendChild(el("div", { class: "row" }, [
+      button(`◀ 이전 ${periodUnit}`, () => {
+        state.period = isQuarter ? plusQuarters(state.period, -1) : monthKey(plusMonths(`${state.period}-01`, -1));
+        load();
+      }, "outline", { class: "btn btn-outline btn-sm" }),
+      el("strong", { class: "grow", style: { textAlign: "center" }, text: `${periodText} · ${schema.menuLabel || schema.label}` }),
+      button(`다음 ${periodUnit} ▶`, () => {
+        state.period = isQuarter ? plusQuarters(state.period, 1) : monthKey(plusMonths(`${state.period}-01`, 1));
+        load();
+      }, "outline", { class: "btn btn-outline btn-sm" }),
+    ]));
+
+    if (state.message) rootEl.appendChild(banner(state.message, "error"));
+    if (state.loading) {
+      rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"]));
+      return;
+    }
+
+    // ---- 필터 적용 범위 ----
+    const filterId = onlyBranchId || state.branchFilter;
+    const scopeBranches = filterId === "all" ? branches : branches.filter((b) => b.id === filterId);
+    const scopeBranchIds = new Set(scopeBranches.map((b) => b.id));
+    const scopeVehicles = vehicles.filter((v) => scopeBranchIds.has(v.branchId));
+    const insps = (state.inspections || []).filter((i) => scopeBranchIds.has(i.branchId));
+
+    // 차량별 점검 목록
+    const inspByVehicle = new Map();
+    for (const insp of insps) {
+      if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
+      inspByVehicle.get(insp.vehicleId).push(insp);
+    }
+
+    // ---- 요약 카운트 (선택한 소팀 범위) ----
+    const totalSum = summarizeInspectionStatus(scopeVehicles, inspByVehicle);
+    const scopeName = filterId === "all" ? "전체" : (branchNameById[filterId] || "");
+    const sumCard = card(
+      el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: `${schema.icon} ${schema.menuLabel || schema.label} 현황${filterId === "all" ? "" : " · " + scopeName}` }),
+        button("새로고침", () => load(), "outline", { class: "btn btn-outline btn-sm" }),
+      ]),
+      el("div", { class: "small mt6", style: { fontWeight: "800", color: "var(--royal)" }, text: `대상 ${totalSum.target}대 · 완료 ${totalSum.done}대 · 불량 ${totalSum.issue}대 · 미제출 ${totalSum.none}대` }),
+      el("div", { class: "small muted", text: isQuarter
+        ? "분기 1회 정기점검(1·4·7·10월 1~2일 작성) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
+        : "월 1회 정기점검 기준 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다." }),
+    );
+    // ---- 월별/분기별 엑셀(CSV) — 현재 소팀 필터 반영 ----
+    sumCard.appendChild(el("div", { class: "mt10" }, [button(
+      `${periodText} ${schema.menuLabel || schema.label} 엑셀(CSV) 다운로드 · ${scopeName}`,
+      () => {
+        if (!insps.length) { toast(`${periodText}에 내려받을 정기점검 기록이 없습니다.`, "info"); return; }
+        const csv = buildInspectionCsv(insps, { type, month: state.period, branchNames: branchNameById });
+        const targetBranch = filterId === "all" ? null : scopeBranches[0] || null;
+        downloadBlob(inspectionCsvFileName(targetBranch, state.period, type), csv);
+        toast("엑셀(CSV) 파일을 만들었습니다.", "ok");
+      },
+      "outline", { class: "btn btn-outline btn-block" },
+    )]));
+    rootEl.appendChild(sumCard);
+
+    if (!scopeBranches.length) {
+      rootEl.appendChild(el("div", { class: "empty", text: "등록된 소팀이 없습니다." }));
+      return;
+    }
+
+    // ---- 소팀별 섹션 (전체 선택 시에도 소팀별로 구분) ----
+    for (const branch of scopeBranches) {
+      const bVehicles = scopeVehicles.filter((v) => v.branchId === branch.id);
+      const sum = summarizeInspectionStatus(bVehicles, inspByVehicle);
+      const header = el("div", { class: "section-title", style: { marginTop: "14px" }, text: `${branch.displayTeamName} · 대상 ${sum.target}대 · 완료 ${sum.done} · 불량 ${sum.issue} · 미제출 ${sum.none}` });
+      rootEl.appendChild(header);
+
+      const bInsps = insps.filter((i) => i.branchId === branch.id)
+        .sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)) || (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      const unsubmitted = bVehicles.filter((v) => !inspByVehicle.has(v.id));
+      if (unsubmitted.length) {
+        const names = unsubmitted.slice(0, 12).map((v) => v.displayCallSign).join(", ") + (unsubmitted.length > 12 ? ` 외 ${unsubmitted.length - 12}대` : "");
+        rootEl.appendChild(el("div", { class: "small", style: { color: "var(--red)", fontWeight: "700", padding: "0 2px 8px" }, text: `${isQuarter ? "이번 분기" : "이번 달"} 미제출(${unsubmitted.length}대): ${names}` }));
+      }
+      if (!bInsps.length) {
+        rootEl.appendChild(el("div", { class: "empty", text: `${branch.displayTeamName}에 제출된 ${schema.menuLabel || schema.label} 기록이 없습니다.` }));
+        continue;
+      }
+
+      for (const insp of bInsps) {
+        const issues = inspectionIssues(insp);
+        const vehicle = bVehicles.find((v) => v.id === insp.vehicleId) || { id: insp.vehicleId, callsign: insp.callsign, area: insp.area, driverName: "" };
+        const openDetail = () => openVehicleInspectionDetailModal(vehicle, inspByVehicle.get(insp.vehicleId) || [insp], { branchName: branch.displayTeamName, type });
+        const c = card(
+          el("div", {
+            class: "row row-between", role: "button", tabindex: "0", style: { cursor: "pointer" },
+            on: { click: openDetail, keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDetail(); } } },
+          }, [
+            el("div", { class: "grow" }, [
+              el("strong", { class: "title", style: { margin: 0 }, text: `${formatCallSign(insp.callsign)}${insp.area ? ` [${insp.area}]` : ""}` }),
+              el("div", { class: "small muted", text: `${branch.displayTeamName} · ${insp.date} ${formatClock(insp.createdAtMs)}` }),
+            ]),
+            inspectionBadge(insp),
+          ]),
+        );
+        if (insp.type === "blackbox") {
+          c.appendChild(el("div", { class: "row row-wrap mt6" }, [
+            Pill.blue(`종류 ${insp.blackboxType || "-"}`),
+            Pill.gray(`버전 일자 ${insp.versionDate || "-"}`),
+          ]));
+        }
+        if (insp.type === "extinguisher" && insp.items && insp.items.spares) {
+          c.appendChild(el("div", { class: "row row-wrap mt6" }, [Pill.blue(`예비 차량용 소화기 ${insp.items.spares}대`)]));
+        }
+        if (issues.length) {
+          c.appendChild(el("div", { class: "mt6" }, [
+            el("div", { class: "small", style: { color: "var(--red)", fontWeight: "800" }, text: "이상 항목" }),
+            ...issues.map((x) => el("div", { class: "small", style: { color: "var(--red)" }, text: `• ${x.label} → ${x.value}` })),
+          ]));
+        }
+        if (insp.notes) c.appendChild(el("div", { class: "small mt6", text: "기타: " + insp.notes }));
+        const photos = insp.photos || [];
+        if (photos.length) {
+          c.appendChild(el("div", { class: "row row-wrap mt6" }, photos.slice(0, MAX_INSPECTION_PHOTOS).map((b64, idx) => el("img", {
+            class: "photo-thumb-lg", src: photoSrc(b64), alt: `정기점검 사진 ${idx + 1}`,
+            on: { click: (e) => { e.stopPropagation(); openInspectionPhotoModal(insp, idx); } },
+          }))));
+          c.appendChild(el("div", { class: "small muted mt6", text: `사진 ${photos.length}장 · 카드를 누르면 전체 항목·사진 다운로드/공유` }));
+        } else {
+          c.appendChild(el("div", { class: "small muted mt6", text: "카드를 누르면 전체 항목·상세 보기" }));
+        }
+        rootEl.appendChild(c);
+      }
+    }
+  }
+
+  await load();
+  return () => {};
+}
+
+/* ======================= v1.2.0: 현황 탭 — 차량별 3종 점검 배지 + 상세 모달 ======================= */
+/** 이번 기간(월/분기)의 해당 종류 점검 목록 (최신순) */
+export function inspectionsInCurrentPeriod(inspections, type, now = new Date()) {
+  const period = type === "extinguisher" ? currentQuarter(now) : kstDateStr(now).slice(0, 7);
+  return (inspections || []).filter((i) => i.type === type && (type === "extinguisher" ? i.quarter === period : i.month === period))
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+/** 차량의 3종 점검 상태: { type, label, status: "done"|"issue"|"none", latest, list } */
+export function vehicleInspectionStatuses(vehicleInspections, now = new Date()) {
+  return INSPECTION_TYPES.map((t) => {
+    const list = inspectionsInCurrentPeriod(vehicleInspections, t.key, now);
+    const latest = list[0] || null;
+    const hasIssue = list.some((i) => inspectionIssues(i).length > 0);
+    return { type: t.key, label: t.label, schema: t, status: latest ? (hasIssue ? "issue" : "done") : "none", latest, list };
+  });
+}
+/**
+ * 현황 탭 차량 카드 — 3종 점검 완료 여부 배지 (블랙박스: 완료/불량/미제출 · 사다리: … · 소화기: …)
+ * 배지를 누르면 해당 차량의 점검 상세 모달(전체 항목 · 사진 확대/다운로드/공유)이 열립니다.
+ */
+export function buildVehicleInspectionBadges(vehicle, vehicleInspections, { branchName = "", now = new Date() } = {}) {
+  const statuses = vehicleInspectionStatuses(vehicleInspections, now);
+  const row = el("div", { class: "row row-wrap mt6" });
+  for (const st of statuses) {
+    const text = `${st.label}: ${st.status === "done" ? "완료" : st.status === "issue" ? "불량" : "미제출"}`;
+    const cls = st.status === "done" ? "pill-green" : st.status === "issue" ? "pill-red" : "pill-gray";
+    row.appendChild(el("button", {
+      type: "button", class: `pill ${cls}`, text, "aria-label": `눌러서 ${st.schema.menuLabel} 상세 보기`,
+      style: { border: 0, cursor: "pointer", fontFamily: "inherit" },
+      on: { click: () => openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName, type: st.type }) },
+    }));
+  }
+  return row;
+}
+
+/** 차량 점검 상세 모달 — 전체 항목별 결과 · 기타 메모 · 사진 확대/다운로드/공유 */
+export function openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName = "", type = null, branchId = "" } = {}) {
+  const now = new Date();
+  const cs = formatCallSign((vehicle && vehicle.callsign) || "") + (vehicle && vehicle.area ? ` [${vehicle.area}]` : "");
+  const body = el("div", {});
+  body.appendChild(el("div", { class: "small muted mb6", text: `${branchName ? branchName + " · " : ""}${cs}${vehicle && vehicle.driverName ? " · " + vehicle.driverName : ""}` }));
+  const types = type ? INSPECTION_TYPES.filter((t) => t.key === type) : INSPECTION_TYPES;
+  let anyRecord = false;
+  for (const schema of types) {
+    const isQ = schema.period === "quarter";
+    const inPeriod = inspectionsInCurrentPeriod(vehicleInspections, schema.key, now);
+    const allOfType = (vehicleInspections || []).filter((i) => i.type === schema.key).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    const list = inPeriod.length ? inPeriod : allOfType.slice(0, 1);
+    const periodText = isQ ? quarterLabel(currentQuarter(now)) : monthLabel(`${kstDateStr(now).slice(0, 7)}-01`);
+    const sec = card(
+      el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: `${schema.icon} ${schema.menuLabel}` }),
+        inPeriod.length
+          ? (inPeriod.some((i) => inspectionIssues(i).length > 0) ? Pill.red("불량") : Pill.green("완료"))
+          : Pill.gray("미제출"),
+      ]),
+      el("div", { class: "small muted", text: `${periodText} 기준 · ${inPeriod.length ? `제출 ${inPeriod.length}건` : (allOfType.length ? "이번 기간 미제출 · 최근 기록 표시" : "제출 기록 없음")}` }),
+    );
+    if (!list.length) {
+      sec.appendChild(el("div", { class: "small muted mt6", text: "아직 점검 기록이 없습니다." }));
+    } else {
+      anyRecord = true;
+      for (const insp of list) {
+        const issues = inspectionIssues(insp);
+        const block = el("div", { class: "item mt10" }, [
+          el("div", { class: "row row-between" }, [
+            el("strong", { text: `${insp.date} ${formatClock(insp.createdAtMs)}` }),
+            inspectionBadge(insp),
+          ]),
+        ]);
+        if (insp.type === "blackbox") {
+          block.appendChild(el("div", { class: "row row-wrap mt6" }, [
+            Pill.blue(`블랙박스 종류 ${insp.blackboxType || "-"}`), Pill.gray(`버전 일자 ${insp.versionDate || "-"}`),
+          ]));
+        }
+        const box = el("div", { class: "msg-box mt6" });
+        inspectionItemLines(insp).forEach((l) => box.appendChild(el("div", { class: "item-line" }, [
+          el("span", { class: "k2", text: l.label }),
+          el("span", { class: `v2${INSPECTION_BAD_VALUES.includes(l.value) ? " bad" : ""}`, text: l.value || "-" }),
+        ])));
+        block.appendChild(box);
+        if (issues.length) block.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "800" }, text: `이상 ${issues.length}건: ` + issues.map((x) => `${x.label}=${x.value}`).join(" · ") }));
+        if (insp.notes) block.appendChild(el("div", { class: "small mt6", text: "기타: " + insp.notes }));
+        const photos = insp.photos || [];
+        if (photos.length) {
+          block.appendChild(el("div", { class: "field-label mt6", text: `첨부 사진 ${photos.length}장 (눌러서 확대)` }));
+          block.appendChild(el("div", { class: "row row-wrap mt6" }, photos.map((b64, idx) => el("img", {
+            class: "photo-thumb-lg", src: photoSrc(b64), alt: `점검 사진 ${idx + 1}`, on: { click: () => openInspectionPhotoModal(insp, idx) },
+          }))));
+          photos.forEach((b64, idx) => {
+            const fileName = inspectionPhotoFileName(insp, idx);
+            block.appendChild(el("div", { class: "row mt6" }, [
+              button(`⬇ 사진${idx + 1} 다운로드`, () => { downloadPhotoBase64(b64, fileName); toast("사진을 저장했습니다.", "ok"); }, "primary", { class: "btn btn-primary btn-sm grow" }),
+              button(`📤 사진${idx + 1} 공유`, () => sharePhotoBase64(b64, fileName, `${schema.menuLabel} 사진`), "outline", { class: "btn btn-outline btn-sm grow" }),
+            ]));
+          });
+        }
+        sec.appendChild(block);
+      }
+    }
+    body.appendChild(sec);
+  }
+  if (!anyRecord) body.appendChild(el("div", { class: "small muted mt6", text: "아직 제출된 정기점검이 없습니다." }));
+  showModal({ title: `${cs} · 점검 상세`, body, actions: [{ label: "닫기", kind: "outline" }] });
+}

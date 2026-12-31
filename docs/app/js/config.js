@@ -9,7 +9,77 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.1.1";
+export const APP_VERSION = "1.2.0";
+
+// v1.2.0: 차량·관리자 '정기점검' 메뉴 (월 1회 · 블랙박스/사다리 공통 구조)
+//  - 사진 필수(최소 1장 · 최대 2장) · 장당 Base64 300,000자(≈225KB) 이하로 압축 → Firestore 1MB 문서 한도 안전
+//  - 새 점검표를 추가할 때는 INSPECTION_TYPES 배열에 항목만 추가하면 됩니다(웹·Android 동일 구조).
+export const MAX_INSPECTION_PHOTOS = 2;
+export const MAX_INSPECTION_PHOTO_BASE64_CHARS = 300000;
+export const INSPECTION_PHOTO_MAX_SIDE_PX = 800;
+export const INSPECTION_BAD_VALUES = ["불량", "미완료", "이상"];
+
+// 점검표 항목 (사진·비상연락 원문 그대로)
+//  kind: "text" = 직접 입력, "choice" = 선택(옵션)
+export const INSPECTION_TYPES = [
+  {
+    key: "blackbox",
+    label: "블랙박스",
+    menuLabel: "블랙박스 점검",
+    icon: "📹",
+    items: [
+      { key: "type", kind: "text", label: "블랙박스 종류는 무엇인가?", placeholder: "예: 스마트카로졸음", defaultValue: "스마트카로졸음" },
+      { key: "power", kind: "choice", label: "블랙박스 작동 상태는 양호한가?", options: ["양호", "불량"] },
+      { key: "exterior", kind: "choice", label: "블랙박스 외관상태는 양호한가?", options: ["양호", "불량"] },
+      { key: "install", kind: "choice", label: "블랙박스 설치상태는 양호한가?", options: ["양호", "불량"] },
+      { key: "attach", kind: "choice", label: "블랙박스 부착상태는 양호한가?", options: ["양호", "불량"] },
+      { key: "innercam", kind: "choice", label: "블랙박스 내부카메라 부착상태는 양호한가?", options: ["양호", "불량"] },
+      { key: "cushion", kind: "choice", label: "졸음예방 진동방석은 정상 작동하는가?", options: ["양호", "불량"] },
+      { key: "uds", kind: "choice", label: "졸음예방 UDS(눈감지기)는 정상 작동하는가?", options: ["양호", "불량"] },
+      { key: "sd", kind: "choice", label: "예비 SD카드는 구비되어 있는가?", options: ["양호", "불량"] },
+      { key: "update", kind: "choice", label: "안전운전도우미 업데이트는 하였는가?", options: ["완료", "미완료"] },
+      { key: "version", kind: "text", label: "안전운전도우미 버전 일자 작성", placeholder: "예: 12월 14일" },
+    ],
+  },
+  {
+    key: "ladder",
+    label: "사다리",
+    menuLabel: "사다리 점검",
+    icon: "🪜",
+    items: [
+      { key: "bolts", kind: "choice", label: "사다리를 구성하는 볼트, 고정나사는 양호한가?", options: ["양호", "불량"] },
+      { key: "frame", kind: "choice", label: "사다리 프레임, 발판은 닳거나 깨지지 않았는가?", options: ["양호", "불량"] },
+      { key: "slip", kind: "choice", label: "발판 미끄럼방지 부분은 양호한가?", options: ["양호", "불량"] },
+      { key: "bent", kind: "choice", label: "사다리 프레임이나 발판은 구부러지지 않았는가?", options: ["양호", "불량"] },
+      { key: "hinge", kind: "choice", label: "사다리 안전장치(힌지/안전고리)는 잘 작동되는가?", options: ["양호", "불량"] },
+      { key: "loose", kind: "choice", label: "전체 부품이 느슨하고 흔들리지 않는가?", options: ["양호", "불량"] },
+      { key: "hingejoint", kind: "choice", label: "경첩 이음쇠는 양호한가?", options: ["양호", "불량"] },
+      { key: "boardwear", kind: "choice", label: "발판은 깨지거나 닳지 않았는가?", options: ["양호", "불량"] },
+    ],
+  },
+  {
+    key: "extinguisher",
+    label: "소화기",
+    menuLabel: "차량용 소화기 점검",
+    icon: "🧯",
+    period: "quarter", // 분기 1회 (1·4·7·10월 1~2일 KST 활성)
+    items: [
+      { key: "lost", kind: "choice", label: "소화기는 분실되지 않았는가?", options: ["양호", "불량"] },
+      { key: "pin", kind: "choice", label: "소화기 안전핀은 빠지지 않고 고정되어 있는가?", options: ["양호", "불량"] },
+      { key: "gauge", kind: "choice", label: "소화기 게이지는 초록색에 위치해 있는가?", options: ["양호", "불량"] },
+      { key: "age", kind: "choice", label: "소화기 내구년한 이내에 있는가?", options: ["양호", "불량"] },
+      { key: "use", kind: "choice", label: "소화기 사용에 문제가 없는가?", options: ["양호", "불량"] },
+      { key: "spares", kind: "text", label: "지사 보유 예비 차량용 소화기는 몇대인가?", placeholder: "예: 2" },
+    ],
+  },
+];
+
+// 소화기 분기 점검 활성 기간 (KST 기준 1·4·7·10월 1~2일)
+export const EXTINGUISHER_MONTHS = [1, 4, 7, 10];
+
+export function inspectionTypeOf(key) {
+  return INSPECTION_TYPES.find((t) => t.key === key) || INSPECTION_TYPES[0];
+}
 
 // v1.1.1: 주행 중 안전 뉴스 영상 시청 자동 차단 기준(GPS 속도 km/h) · 하루 안전 뉴스 목표 건수
 //  - GPS 속도가 확인되어 이 값 이상이면 재생 차단, 미만이면 바로 재생

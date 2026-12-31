@@ -8,8 +8,10 @@
            첫 설치(기존 서비스워커 없음)일 때만 바로 활성화합니다.
    v110-1: v1.1.0 — 차량 화면 4개 탭(홈·안전체크·안전뉴스·제출기록) 분리 · 알림 회차별 독립 제출·카드 목록 작성 모달.
    v111-1: v1.1.1 — 안전 뉴스 시청 횟수 기록(news_views) · 관리자 현황 ‘안전뉴스 X/3건 (Y회)’ 배지 · CSV 열 추가 ·
-           주행 중(GPS 15km/h 이상) 영상 시청 자동 차단 + 정차 확인 체크 폴백. */
-const CACHE = 'honam-safety-on-pwa-v111-1';
+           주행 중(GPS 15km/h 이상) 영상 시청 자동 차단 + 정차 확인 체크 폴백.
+   v120-1: v1.2.0 — 차량·관리자 3종 점검 메뉴(블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검 · monthly_inspections) ·
+           사진 필수 최대 2장·다운로드/공유·재점검 생성 · 소화기 분기(1·4·7·10월 1~2일) 자동 팝업 · 관리자 현황 3종 배지·소팀 필터. */
+const CACHE = 'honam-safety-on-pwa-v120-1';
 const SHELL = [
   './',
   './index.html',
@@ -21,6 +23,7 @@ const SHELL = [
   './js/messages.js',
   './js/webpush.js',
   './js/vehicle.js',
+  './js/inspection.js',
   './js/manager.js',
   './js/admin.js',
   './js/app.js',

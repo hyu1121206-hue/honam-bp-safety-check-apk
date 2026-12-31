@@ -11,6 +11,7 @@ import {
   firebaseConfig, DEFAULT_SAFETY_MESSAGES, MAX_SAFETY_MESSAGES, CONFIRM_TEXT,
   PHOTO_REQUIRED_WEATHERS, MAX_PHOTO_BASE64_CHARS, DEFAULT_APK_DOWNLOAD_URL,
   BUILT_IN_SAFETY_TEMPLATES, DEFAULT_CHECKLIST,
+  INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS, MAX_INSPECTION_PHOTO_BASE64_CHARS,
 } from "./config.js";
 import {
   safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
@@ -283,6 +284,134 @@ export function parseNewsView(id, d) {
     lastViewedAtMs: safeLong(d.lastViewedAtMs) ?? 0,
     lastVideoTitle: safeStr(d.lastVideoTitle) || "",
   };
+}
+
+/* ---------------- v1.2.0: 정기점검 (monthly_inspections/{branchId}_{type}_{YYYY-MM}_{vehicleId}_{createdAtMs}) ---------------- */
+export function parseInspection(id, d) {
+  if (!d) return null;
+  const type = safeStr(d.type), branchId = safeStr(d.branchId), vehicleId = safeStr(d.vehicleId);
+  if (!type || !branchId || !vehicleId) return null;
+  const items = {};
+  const rawItems = d.items;
+  if (rawItems && typeof rawItems === "object" && !Array.isArray(rawItems)) {
+    for (const [k, v] of Object.entries(rawItems)) if (typeof v === "string") items[k] = v;
+  }
+  return {
+    id, type, branchId, branchName: safeStr(d.branchName) || "", vehicleId,
+    callsign: safeStr(d.callsign) || "", area: safeStr(d.area) || "",
+    month: safeStr(d.month) || "", date: safeStr(d.date) || "",
+    createdAtMs: safeLong(d.createdAtMs) ?? 0,
+    blackboxType: safeStr(d.blackboxType) || "", items,
+    versionDate: safeStr(d.versionDate) || "", notes: safeStr(d.notes) || "",
+    hasIssue: safeBool(d.hasIssue) || false,
+    quarter: safeStr(d.quarter) || "",
+    photos: safeStrList(d.photos).slice(0, MAX_INSPECTION_PHOTOS),
+    inspectorName: safeStr(d.inspectorName) || "",
+  };
+}
+
+export const inspectionDocId = (branchId, type, month, vehicleId, ts) => `${branchId}_${type}_${month}_${vehicleId}_${ts}`;
+
+/** 내 차량의 정기점검 기록 (최신순) */
+export async function listVehicleInspections(branchId, vehicleId, type = null) {
+  try {
+    const base = collection(db, "monthly_inspections");
+    const qy = type
+      ? query(base, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId), where("type", "==", type))
+      : query(base, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId));
+    const snap = await getDocs(qy);
+    return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  } catch { return []; }
+}
+
+/** 해당 월·종류의 정기점검 기록 (소팀장은 자기 지사만 · 본부/마스터는 전체) */
+export async function listInspectionsByMonth(month, type, onlyBranchId = null) {
+  try {
+    const base = collection(db, "monthly_inspections");
+    const qy = onlyBranchId
+      ? query(base, where("month", "==", month), where("type", "==", type), where("branchId", "==", onlyBranchId))
+      : query(base, where("month", "==", month), where("type", "==", type));
+    const snap = await getDocs(qy);
+    return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+      .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  } catch { return []; }
+}
+
+/** 해당 분기·종류의 정기점검 기록 (소화기: 분기 1회 · 소팀장은 자기 지사만 · 본부/마스터는 전체) */
+export async function listInspectionsByQuarter(quarter, type, onlyBranchId = null) {
+  try {
+    const base = collection(db, "monthly_inspections");
+    const qy = onlyBranchId
+      ? query(base, where("quarter", "==", quarter), where("type", "==", type), where("branchId", "==", onlyBranchId))
+      : query(base, where("quarter", "==", quarter), where("type", "==", type));
+    const snap = await getDocs(qy);
+    return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+      .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  } catch { return []; }
+}
+
+/** v1.2.0 현황 탭용: 이번 달(블랙박스·사다리) + 이번 분기(소화기) 정기점검 기록 통합 조회 */
+export async function listInspectionsForOverview(onlyBranchId = null) {
+  const now = new Date();
+  const t = new Date(now.getTime() + 9 * 3600 * 1000);
+  const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1;
+  const month = `${y}-${String(m).padStart(2, "0")}`;
+  const quarter = `${y}-Q${Math.floor((m - 1) / 3) + 1}`;
+  const [bb, ld, ext] = await Promise.all([
+    listInspectionsByMonth(month, "blackbox", onlyBranchId),
+    listInspectionsByMonth(month, "ladder", onlyBranchId),
+    listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId),
+  ]);
+  return [...bb, ...ld, ...ext];
+}
+
+/**
+ * 차량이 정기점검을 제출합니다. (블랙박스·사다리 월 1회 · 소화기 분기 1회)
+ *  - 사진 필수: 최소 1장 · 최대 2장 · 장당 Base64 300,000자 이하 (Firestore 1MB 문서 한도 안전)
+ *  - 항목은 점검표 원문 그대로 모두 응답해야 함 (직접 입력 항목 포함)
+ */
+export async function submitInspection(session, payload) {
+  try {
+    if (!session || session.role !== "vehicle" || !session.branchId || !session.vehicleId) {
+      throw new Error("차량 계정만 정기점검을 제출할 수 있습니다.");
+    }
+    const type = String(payload.type || "").trim();
+    const schema = INSPECTION_TYPES.find((t) => t.key === type);
+    if (!schema) throw new Error("점검 종류가 올바르지 않습니다.");
+    if (!isValidDate(payload.date)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    const month = String(payload.date).slice(0, 7);
+    const itemsIn = payload.items || {};
+    const items = {};
+    for (const it of schema.items) {
+      const v = String(itemsIn[it.key] == null ? "" : itemsIn[it.key]).trim().slice(0, 120);
+      if (!v) throw new Error(`'${it.label}' 항목에 답해 주세요.`);
+      if (it.kind === "choice" && !it.options.includes(v)) throw new Error(`'${it.label}' 항목 값이 올바르지 않습니다.`);
+      items[it.key] = v;
+    }
+    const photos = (payload.photos || []).filter((p) => typeof p === "string" && p.trim());
+    if (photos.length < 1) throw new Error("사진을 최소 1장 이상 첨부해 주세요");
+    if (photos.length > MAX_INSPECTION_PHOTOS) throw new Error(`사진은 최대 ${MAX_INSPECTION_PHOTOS}장까지 첨부할 수 있습니다.`);
+    for (const p of photos) {
+      if (p.length > MAX_INSPECTION_PHOTO_BASE64_CHARS) throw new Error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.");
+    }
+    const notes = String(payload.notes || "").trim().slice(0, 1000);
+    const now = Date.now();
+    const docId = inspectionDocId(session.branchId, type, month, session.vehicleId, now);
+    const hasIssue = schema.items.some((it) => INSPECTION_BAD_VALUES.includes(items[it.key]));
+    const q = Math.floor((Number(String(payload.date).slice(5, 7)) - 1) / 3) + 1;
+    const quarter = `${String(payload.date).slice(0, 4)}-Q${q}`;
+    const data = {
+      type, branchId: session.branchId, branchName: String(payload.branchName || "").trim().slice(0, 60),
+      vehicleId: session.vehicleId, callsign: String(payload.callsign || session.name || "").trim().slice(0, 40),
+      area: String(payload.area || "").trim().slice(0, 30),
+      month, quarter, date: payload.date, createdAtMs: now, blackboxType: items.type || "",
+      items, versionDate: items.version || "", notes, hasIssue, photos,
+      inspectorName: String(payload.callsign || session.name || "").trim().slice(0, 40),
+    };
+    await setDoc(doc(db, "monthly_inspections", docId), data);
+    return { ok: true, inspection: parseInspection(docId, data) };
+  } catch (e) { return { ok: false, message: routeError(e, "정기점검을 제출하지 못했습니다.") }; }
 }
 
 /* ---------------- 인증 ---------------- */

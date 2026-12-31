@@ -13,6 +13,7 @@ import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js"
 import { renderSecurityBlocksTab } from "./security.js";
 import { openSendLinkModal, buildVehicleMessage, VEHICLE_LINK_KINDS } from "./messages.js";
 import { buildWebPushCard } from "./webpush.js";
+import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
 
 function vehicleJoinPill(v) {
   if (v.joinCompleted) return Pill.green("가입 완료 · 앱 연결됨");
@@ -37,7 +38,8 @@ export async function renderManager(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
-  const TABS = ["오늘 현황", "알림 시간표", "차량 관리", "체크리스트", "보안 잠금"];
+  const TABS = ["오늘 현황", "알림 시간표", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "체크리스트", "보안 잠금"];
+  const INSPECT_TYPES = [null, null, null, "blackbox", "ladder", "extinguisher"];
 
   if (!branchId) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
@@ -55,7 +57,8 @@ export async function renderManager(root, { session, onLogout }) {
     if (tab === 0) await renderTodayTab(contentEl, token);
     else if (tab === 1) await renderScheduleTab(contentEl, token);
     else if (tab === 2) await renderVehiclesTab(contentEl, token);
-    else if (tab === 3) await renderChecklistEditor(contentEl, { session, onlyBranchId: branchId, branch });
+    else if (tab >= 3 && tab <= 5) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
+    else if (tab === 6) await renderChecklistEditor(contentEl, { session, onlyBranchId: branchId, branch });
     else await renderSecurityBlocksTab(contentEl, { session });
   }
 
@@ -175,14 +178,15 @@ export async function renderManager(root, { session, onLogout }) {
   /* ================= 탭 1: 오늘 현황 ================= */
   async function renderTodayTab(host, token) {
     const t0 = today();
-    let vehicles = [], subs = [], schedule = null, message = null, todaySchedules = [], newsViews = [];
+    let vehicles = [], subs = [], schedule = null, message = null, todaySchedules = [], newsViews = [], inspections = [];
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
-      [vehicles, subs, todaySchedules, newsViews] = await Promise.all([
+      [vehicles, subs, todaySchedules, newsViews, inspections] = await Promise.all([
         core.listVehicles(branchId).catch(() => []),
         core.listSubmissionsOfBranchOnDate(branchId, t0).catch(() => []),
         core.listSchedulesOnDate(branchId, t0).catch(() => []),
         core.listNewsViewsOnDate(t0, branchId).catch(() => []),
+        core.listInspectionsForOverview(branchId).catch(() => []),
       ]);
       schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
     } catch (e) { message = routeError(e); }
@@ -193,6 +197,11 @@ export async function renderManager(root, { session, onLogout }) {
     const subMap = latestSubmissionByVehicle(subs);
     const subsByVehicle = groupSubmissionsByVehicle(subs);
     const newsViewMap = new Map((newsViews || []).map((n) => [n.vehicleId, n]));
+    const inspByVehicle = new Map();
+    for (const insp of inspections || []) {
+      if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
+      inspByVehicle.get(insp.vehicleId).push(insp);
+    }
     const done = vehicles.filter((v) => subMap.has(v.id)).length;
     host.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 현황" }),
@@ -288,6 +297,8 @@ export async function renderManager(root, { session, onLogout }) {
       ]);
       const newsRecent = newsViewRecentLine(nv);
       if (newsRecent) info.appendChild(el("div", { class: "small muted mt6", text: newsRecent }));
+      // v1.2.0: 이번 달(소화기는 이번 분기) 3종 정기점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(항목·사진 다운로드/공유)
+      info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch ? branch.displayTeamName : "" }));
       if (sub) {
         const totalMsgs = sub.safetyMessages.length;
         const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;

@@ -11,6 +11,9 @@ import * as core from "./core.js";
 import { renderChecklistEditor } from "./checklist.js";
 import { renderSecurityBlocksTab, renderSecurityAdminTab } from "./security.js";
 import { openSendLinkModal, buildManagerMessage, buildHqMessage } from "./messages.js";
+import {
+  renderInspectionAdminTab, buildVehicleInspectionBadges, vehicleInspectionStatuses, buildBranchFilterChips,
+} from "./inspection.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
@@ -27,9 +30,10 @@ export async function renderAdmin(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
+  const INSPECT_TYPES = [null, null, null, null, "blackbox", "ladder", "extinguisher"];
   const TABS = isMaster
-    ? ["현황", "지사·소팀장", "본부 관리자", "체크리스트", "발송 로그", "배포 관리", "보안 관리"]
-    : ["현황", "지사·소팀장", "본부 관리자", "체크리스트", "보안 잠금"];
+    ? ["현황", "지사·소팀장", "본부 관리자", "체크리스트", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
+    : ["현황", "지사·소팀장", "본부 관리자", "체크리스트", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
 
   function renderTabs() {
     clear(tabsEl);
@@ -45,9 +49,10 @@ export async function renderAdmin(root, { session, onLogout }) {
     else if (tab === 1) cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
     else if (tab === 2) cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
     else if (tab === 3) await renderChecklistEditor(contentEl, { session, onlyBranchId: null });
+    else if (tab >= 4 && tab <= 6) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
     else if (isMaster) {
-      if (tab === 4) cleanup = await renderPushLogsTab(contentEl);
-      else if (tab === 5) await renderAppReleaseTab(contentEl);
+      if (tab === 7) cleanup = await renderPushLogsTab(contentEl);
+      else if (tab === 8) await renderAppReleaseTab(contentEl);
       else await renderSecurityAdminTab(contentEl, { session });
     } else {
       await renderSecurityBlocksTab(contentEl, { session });
@@ -62,7 +67,7 @@ export async function renderAdmin(root, { session, onLogout }) {
 
 /* ================= 현황 (마스터·본부 공용) ================= */
 async function renderOverviewTab(host, token) {
-  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], csvMode: "daily", csvBusy: false, csvError: null };
+  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null };
 
   const load = async () => {
     state.loading = true; state.message = null;
@@ -75,7 +80,8 @@ async function renderOverviewTab(host, token) {
       for (const b of bs.filter((x) => x.active)) schedMap.set(b.id, await core.getSchedule(b.id, state.date).catch(() => null));
       const recs = await core.listPushReceiptsOnDate(state.date).catch(() => []);
       const nvs = await core.listNewsViewsOnDate(state.date).catch(() => []);
-      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs;
+      const insps = await core.listInspectionsForOverview(null).catch(() => []);
+      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs; state.inspections = insps;
     } catch (e) { state.message = routeError(e); }
     state.loading = false; render();
   };
@@ -131,9 +137,21 @@ async function renderOverviewTab(host, token) {
     if (state.message) rootEl.appendChild(banner(state.message, "error"));
     if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
 
-    const activeBranches = state.branches.filter((b) => b.active);
+    const allActiveBranches = state.branches.filter((b) => b.active);
+    if (state.branchFilter !== "all" && !allActiveBranches.some((b) => b.id === state.branchFilter)) state.branchFilter = "all";
+    // v1.2.0: 본부·마스터 — 소팀 필터 칩 (전체 + 각 소팀명) · 전체 선택 시에도 소팀별 섹션으로 구분
+    if (allActiveBranches.length > 1) {
+      rootEl.appendChild(buildBranchFilterChips(allActiveBranches, state.branchFilter, (id) => { state.branchFilter = id; state.csvError = null; state.message = null; render(); }));
+    }
+    const activeBranches = state.branchFilter === "all" ? allActiveBranches : allActiveBranches.filter((b) => b.id === state.branchFilter);
     const activeVehicles = activeBranches.flatMap((b) => (state.vehiclesByBranch.get(b.id) || []).filter((v) => v.active));
     const activeIds = new Set(activeVehicles.map((v) => v.id));
+    const inspByVehicle = new Map();
+    for (const insp of (state.inspections || [])) {
+      if (!activeIds.has(insp.vehicleId)) continue;
+      if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
+      inspByVehicle.get(insp.vehicleId).push(insp);
+    }
     const submittedIds = new Set(state.submissions.map((s) => s.vehicleId).filter((id) => activeIds.has(id)));
     const receiptByVehicle = new Map(state.receipts.map((r) => [r.vehicleId, r]));
     const newsViewByVehicle = new Map((state.newsViews || []).map((n) => [n.vehicleId, n]));
@@ -176,6 +194,19 @@ async function renderOverviewTab(host, token) {
         (bDone === vehicles.length && vehicles.length) ? Pill.green("전원 제출") : Pill.blue(`${bDone}/${vehicles.length} 제출`),
       ]));
       const schedText = !sched ? "알림 일정 없음 (미발송)" : sched.isSent ? `알림 ${sched.time} 발송 완료` + (sched.sentAt ? " " + formatClock(sched.sentAt) : "") : sched.isMissed ? `알림 ${sched.time} 놓침` : `알림 ${sched.time} 예정 (아직 발송 전)`;
+      // v1.2.0: 소팀별 정기점검 요약 — 남원BP소팀 · 대상 N대 · 완료 X · 불량 Y · 미제출 Z
+      let iDone = 0, iIssue = 0, iNone = 0;
+      for (const v of vehicles) {
+        const sts = vehicleInspectionStatuses(inspByVehicle.get(v.id) || []);
+        if (sts.some((s) => s.status === "issue")) iIssue++;
+        else if (sts.every((s) => s.status === "done")) iDone++;
+        else iNone++;
+      }
+      c.appendChild(el("div", { class: "row row-wrap mt6" }, [
+        el("strong", { style: { fontSize: "14px" }, text: branch.displayTeamName }),
+        el("span", { class: "small", style: { fontWeight: "700", color: "var(--royal)" }, text: ` · 대상 ${vehicles.length}대 · 완료 ${iDone} · 불량 ${iIssue} · 미제출 ${iNone}` }),
+      ]));
+      c.appendChild(el("div", { class: "small muted", text: "정기점검(블랙박스·사다리 이번 달 · 소화기 이번 분기) 3종 모두 제출 시 '완료', 불량 1건 이상은 '불량'" }));
       c.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: sched && sched.isSent ? "var(--green)" : sched && sched.isMissed ? "var(--red)" : "var(--muted)" }, text: schedText }));
       c.appendChild(el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: (vehicles.length ? Math.round((bDone / vehicles.length) * 100) : 0) + "%" } }) ]));
       if (!vehicles.length) c.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다." }));
@@ -203,6 +234,8 @@ async function renderOverviewTab(host, token) {
           newsViewBadge(nv),
           newsRecent ? el("span", { class: "small muted", text: newsRecent }) : null,
         ]));
+        // v1.2.0: 이번 달(소화기는 이번 분기) 3종 점검 완료 여부 배지 — 누르면 차량 점검 상세 모달(전체 항목·사진 다운로드/공유)
+        info.appendChild(buildVehicleInspectionBadges(v, inspByVehicle.get(v.id) || [], { branchName: branch.displayTeamName }));
         if (sub) {
           info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${sub.checkedMessageIndices.length}/${sub.safetyMessages.length} 체크 · ${sub.confirmText}` }));
           const allSubs = subsByVehicle.get(v.id) || [];

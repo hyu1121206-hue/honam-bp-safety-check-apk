@@ -666,6 +666,60 @@ service cloud.firestore {
       allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 
+    // ---------------- v1.2.0: 정기점검 (monthly_inspections/{branchId}_{type}_{YYYY-MM}_{vehicleId}_{createdAtMs}) ----------------
+    // type: blackbox(블랙박스 11항목) | ladder(사다리 8항목) | extinguisher(차량용 소화기 6항목 · 분기 1·4·7·10월 1~2일)
+    //  - 차량 본인: 자기 branchId·vehicleId 문서만 get / list / create (타 차량·타 지사 403)
+    //  - 소팀장: 자기 지사만 get / list · 본부·마스터: 전체 get / list / delete
+    //  - 사진 필수: 최소 1장 · 최대 2장 (합계 600,000자 이하 → Firestore 1MB 문서 한도 안전)
+    //  - 수정 불가(스냅샷 기록) · 재점검은 '+ 새 점검 생성'으로 새 문서를 만듭니다.
+    function validInspectionData(data, docId) {
+      return data.keys().hasAll(['type', 'branchId', 'branchName', 'vehicleId', 'callsign', 'area', 'month', 'quarter', 'date', 'createdAtMs', 'blackboxType', 'items', 'versionDate', 'notes', 'hasIssue', 'photos', 'inspectorName'])
+        && data.type in ['blackbox', 'ladder', 'extinguisher']
+        && data.get('branchId', '') is string && data.get('branchId', '') != ''
+        && data.get('vehicleId', '') is string && data.get('vehicleId', '') != ''
+        && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.quarter is string && data.quarter.matches('^[0-9]{4}-Q[1-4]$')
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.callsign is string && data.callsign.size() <= 40
+        && data.branchName is string && data.branchName.size() <= 60
+        && data.area is string && data.area.size() <= 30
+        && data.blackboxType is string && data.blackboxType.size() <= 60
+        && data.versionDate is string && data.versionDate.size() <= 60
+        && data.notes is string && data.notes.size() <= 1000
+        && data.hasIssue is bool
+        && data.inspectorName is string && data.inspectorName.size() <= 40
+        && data.items is map && data.items.size() >= 1 && data.items.size() <= 12
+        && (data.type != 'blackbox' || data.items.size() == 11)
+        && (data.type != 'ladder' || data.items.size() == 8)
+        && (data.type != 'extinguisher' || data.items.size() == 6)
+        && data.photos is list && data.photos.size() >= 1 && data.photos.size() <= 2
+        && data.photos.join('').size() <= 600000
+        && docId.matches('^' + data.branchId + '_' + data.type + '_' + data.month + '_' + data.vehicleId + '_[0-9]+$');
+    }
+
+    match /monthly_inspections/{docId} {
+      allow get: if dataAccessAllowed() && (
+        isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('vehicleId', '') == vehicleOf()));
+
+      allow list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') != ''
+            && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('vehicleId', '') == vehicleOf()));
+
+      allow create: if dataAccessAllowed() && isActiveVehicle()
+        && validInspectionData(request.resource.data, docId)
+        && request.resource.data.branchId == branchOf()
+        && request.resource.data.vehicleId == vehicleOf();
+
+      allow update: if false;
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
+    }
+
     // ---------------- 웹 푸시 구독 (PWA · Web Push · VAPID) ----------------
     // v1.0.7: 문서 ID = 익명 인증 uid. 본인 기기의 구독만 생성·수정·삭제할 수 있고,
     //   읽기는 본인(또는 마스터)만. 스케줄러(GitHub Actions · Admin SDK)는 규칙을 우회해 전체 발송합니다.
