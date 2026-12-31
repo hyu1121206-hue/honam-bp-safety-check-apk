@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#092049">
+  <title>호남안전ON</title>
+  <meta name="description" content="호남안전ON 웹앱 — 매일 다른 시간 · 안전 문구 확인 · 체크리스트 제출">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="../assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <!-- 아이폰 홈 화면 추가(standalone) 지원 -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="호남안전ON">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="iosBannerHost"></div>
+  <div id="app"></div>
+  <div id="modalRoot"></div>
+  <div id="toastHost" hidden></div>
+  <noscript>
+    <div style="padding:20px;font-family:sans-serif;">호남안전ON 웹앱을 사용하려면 브라우저에서 JavaScript를 허용해 주세요.</div>
+  </noscript>
+  <script>
+    // 부팅 오류를 화면에 표시 (원인 파악용 · 사용자 데이터 없음)
+    window.addEventListener('error', function (e) {
+      var box = document.getElementById('bootError');
+      if (!box) { box = document.createElement('pre'); box.id = 'bootError'; box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#B42318;color:#fff;font-size:11px;padding:8px;white-space:pre-wrap;max-height:40vh;overflow:auto'; document.body.appendChild(box); }
+      box.textContent += 'ERROR: ' + (e.message || e.error) + (e.filename ? ' @' + String(e.filename).split('/').pop() + ':' + e.lineno : '') + '\n';
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      var box = document.getElementById('bootError');
+      if (!box) { box = document.createElement('pre'); box.id = 'bootError'; box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#B42318;color:#fff;font-size:11px;padding:8px;white-space:pre-wrap;max-height:40vh;overflow:auto'; document.body.appendChild(box); }
+      box.textContent += 'REJECTION: ' + (e.reason && (e.reason.message || e.reason.code || e.reason)) + '\n';
+    });
+  </script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

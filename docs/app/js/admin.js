@@ -1,0 +1,509 @@
+// 본부 관리자(HQ) · 마스터 화면 — 현황 / 지사·소팀장 / 본부 관리자 / 체크리스트 / 발송 로그 / 배포 관리 / 보안 관리
+import { MAX_SAFETY_MESSAGES } from "./config.js";
+import {
+  el, clear, card, banner, button, Pill, toast, showModal, confirmDialog, field, textInput, textArea,
+  dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
+  monthLabel, monthKey, plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob,
+  routeError, photoSrc,
+} from "./util.js";
+import * as core from "./core.js";
+import { renderChecklistEditor } from "./checklist.js";
+import { renderSecurityBlocksTab, renderSecurityAdminTab } from "./security.js";
+import { openSendLinkModal, buildManagerMessage, buildHqMessage } from "./messages.js";
+
+export async function renderAdmin(root, { session, onLogout }) {
+  const isMaster = session.role === "master";
+  let tab = 0, tabToken = 0, tabCleanup = null;
+
+  clear(root);
+  const barTitle = el("div", { class: "bar-title", text: isMaster ? "호남안전ON · 마스터" : "호남안전ON · 본부" });
+  const barSub = el("div", { class: "bar-sub", text: isMaster ? `${session.name} · 개발자 마스터 (최고 권한)` : `${session.name} · 본부 관리자` });
+  const bar = el("header", { class: "app-bar" }, [
+    el("div", { class: "bar-text" }, [barTitle, barSub]),
+    el("button", { type: "button", class: "bar-btn", text: "로그아웃", on: { click: onLogout } }),
+  ]);
+  const tabsEl = el("nav", { class: "tabs" });
+  const contentEl = el("div", { class: "page" });
+  root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
+
+  const TABS = isMaster
+    ? ["현황", "지사·소팀장", "본부 관리자", "체크리스트", "발송 로그", "배포 관리", "보안 관리"]
+    : ["현황", "지사·소팀장", "본부 관리자", "체크리스트", "보안 잠금"];
+
+  function renderTabs() {
+    clear(tabsEl);
+    TABS.forEach((t, i) => tabsEl.appendChild(el("button", { type: "button", class: `tab${tab === i ? " active" : ""}`, text: t, on: { click: () => { if (tab === i) return; tab = i; renderTabs(); switchTab(); } } })));
+  }
+
+  async function switchTab() {
+    if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
+    clear(contentEl);
+    const token = ++tabToken;
+    let cleanup = null;
+    if (tab === 0) cleanup = await renderOverviewTab(contentEl, token);
+    else if (tab === 1) cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
+    else if (tab === 2) cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
+    else if (tab === 3) await renderChecklistEditor(contentEl, { session, onlyBranchId: null });
+    else if (isMaster) {
+      if (tab === 4) cleanup = await renderPushLogsTab(contentEl);
+      else if (tab === 5) await renderAppReleaseTab(contentEl);
+      else await renderSecurityAdminTab(contentEl, { session });
+    } else {
+      await renderSecurityBlocksTab(contentEl, { session });
+    }
+    if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
+  }
+
+  renderTabs();
+  switchTab();
+  return () => { if (tabCleanup) { try { tabCleanup(); } catch {} } };
+}
+
+/* ================= 현황 (마스터·본부 공용) ================= */
+async function renderOverviewTab(host, token) {
+  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], csvMode: "daily", csvBusy: false, csvError: null };
+
+  const load = async () => {
+    state.loading = true; state.message = null;
+    try {
+      const bs = await core.listBranches();
+      const vMap = new Map();
+      for (const b of bs) vMap.set(b.id, await core.listVehicles(b.id).catch(() => []));
+      const subs = await core.listSubmissionsOnDate(state.date).catch(() => []);
+      const schedMap = new Map();
+      for (const b of bs.filter((x) => x.active)) schedMap.set(b.id, await core.getSchedule(b.id, state.date).catch(() => null));
+      const recs = await core.listPushReceiptsOnDate(state.date).catch(() => []);
+      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs;
+    } catch (e) { state.message = routeError(e); }
+    state.loading = false; render();
+  };
+
+  const rootEl = el("div", {});
+  host.appendChild(rootEl);
+
+  const csvBlock = (activeBranches, activeVehicles) => {
+    const area = el("div", {});
+    const draw = () => {
+      clear(area);
+      area.appendChild(el("div", { class: "wrap-gap" }, [
+        el("button", { type: "button", class: `chip${state.csvMode === "daily" ? " selected" : ""}`, text: "일별 엑셀", on: { click: () => { state.csvMode = "daily"; state.csvError = null; draw(); } } }),
+        el("button", { type: "button", class: `chip${state.csvMode === "monthly" ? " selected" : ""}`, text: "월별 엑셀", on: { click: () => { state.csvMode = "monthly"; state.csvError = null; draw(); } } }),
+      ]));
+      if (state.csvMode === "monthly") {
+        area.appendChild(el("div", { class: "row mt6" }, [
+          button("◀ 이전 달", () => { state.date = plusMonths(state.date, -1); state.csvError = null; load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+          el("strong", { class: "grow", style: { textAlign: "center" }, text: monthLabel(state.date) }),
+          button("다음 달 ▶", () => { state.date = plusMonths(state.date, 1); state.csvError = null; load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+        ]));
+      }
+      area.appendChild(el("div", { class: "mt6" }, [button(
+        state.csvBusy ? "엑셀(CSV) 만드는 중…" : (state.csvMode === "monthly" ? `${monthLabel(state.date)} 월별 엑셀(CSV) 다운로드` : `${state.date} 일별 엑셀(CSV) 다운로드`) + (activeBranches.length > 1 ? " · 전체 지사" : ""),
+        async () => {
+          const monthly = state.csvMode === "monthly";
+          const dates = monthly ? daysOfMonth(state.date).filter((d) => d <= today()) : [state.date];
+          if (!dates.length) { state.csvError = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."; draw(); return; }
+          state.csvBusy = true; state.csvError = null; draw();
+          try {
+            const data = {};
+            for (const d of dates) data[d] = await core.loadCsvDayData(d, activeBranches);
+            const csv = buildPeriodCsv(dates, activeBranches, activeVehicles, data);
+            const key = monthly ? monthKey(state.date) : state.date;
+            downloadBlob(periodFileName(null, key), csv);
+            toast("엑셀(CSV) 파일을 만들었습니다.", "ok");
+          } catch (e) { state.csvError = routeError(e); }
+          state.csvBusy = false; draw();
+        }, "outline", { class: "btn btn-outline btn-block" })]));
+      if (state.csvError) area.appendChild(banner(state.csvError, "error"));
+    };
+    draw();
+    return area;
+  };
+
+  const render = () => {
+    clear(rootEl);
+    rootEl.appendChild(el("div", { class: "row" }, [
+      button("◀ 이전날", () => { state.date = minusDay(state.date); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(state.date) }),
+      button("다음날 ▶", () => { state.date = plusDays(state.date, 1); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+    ]));
+    if (state.message) rootEl.appendChild(banner(state.message, "error"));
+    if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
+
+    const activeBranches = state.branches.filter((b) => b.active);
+    const activeVehicles = activeBranches.flatMap((b) => (state.vehiclesByBranch.get(b.id) || []).filter((v) => v.active));
+    const activeIds = new Set(activeVehicles.map((v) => v.id));
+    const submittedIds = new Set(state.submissions.map((s) => s.vehicleId).filter((id) => activeIds.has(id)));
+    const receiptByVehicle = new Map(state.receipts.map((r) => [r.vehicleId, r]));
+    const total = activeVehicles.length, done = submittedIds.size;
+    const receivedCount = activeVehicles.filter((v) => receiptByVehicle.has(v.id)).length;
+    const sentVehicleIds = activeVehicles.filter((v) => { const s = state.schedules.get(v.branchId); return s && s.isSent; }).map((v) => v.id);
+    const notReceived = sentVehicleIds.filter((id) => !receiptByVehicle.has(id) && !submittedIds.has(id)).length;
+    const rate = total ? Math.round((done / total) * 100) : 0;
+
+    const sum = card(
+      el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: "전체 제출 현황" }),
+        button("새로고침", load, "outline", { class: "btn btn-outline btn-sm" }),
+      ]),
+      el("div", { class: "small mt6", text: `${state.date} · 등록 차량 ${total}대 중 ${done}대 제출 (${rate}%)` }),
+      el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: rate + "%" } })]),
+      el("div", { class: "small muted", text: `미제출 ${total - done}대 · 지사 ${activeBranches.length}곳` }),
+      el("div", { class: "mt6", style: { fontWeight: "800", color: "var(--royal)" }, text: `대상 ${total}대 · 수신 ${receivedCount}대 · 제출 ${done}대 · 미수신 ${notReceived}대` }),
+      el("div", { class: "small muted", text: "수신 = 푸시 수신·알림 열람·체크리스트 화면 열기 기록 있음 / 미수신 = 발송 완료 후 수신 기록 없음(발송 전 소팀 제외)" }),
+    );
+    sum.appendChild(el("div", { class: "mt10" }, [csvBlock(activeBranches, activeVehicles)]));
+    rootEl.appendChild(sum);
+
+    if (!activeBranches.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 지사가 없습니다. [지사·소팀장] 탭에서 먼저 등록하세요." }));
+
+    for (const branch of activeBranches) {
+      const vehicles = (state.vehiclesByBranch.get(branch.id) || []).filter((v) => v.active);
+      const subMap = new Map(state.submissions.filter((s) => s.branchId === branch.id).map((s) => [s.vehicleId, s]));
+      const bDone = vehicles.filter((v) => subMap.has(v.id)).length;
+      const sched = state.schedules.get(branch.id);
+      const c = card();
+      c.appendChild(el("div", { class: "row row-between" }, [
+        el("div", { class: "grow" }, [
+          el("strong", { class: "title", style: { margin: 0 }, text: branch.displayTeamName }),
+          el("div", { class: "small muted", text: branch.hasManager ? `소팀장 ${branch.managerDisplayTitle} · ${prettyPhone(branch.managerPhone || "")}` : "소팀장 미지정" }),
+        ]),
+        (bDone === vehicles.length && vehicles.length) ? Pill.green("전원 제출") : Pill.blue(`${bDone}/${vehicles.length} 제출`),
+      ]));
+      const schedText = !sched ? "알림 일정 없음 (미발송)" : sched.isSent ? `알림 ${sched.time} 발송 완료` + (sched.sentAt ? " " + formatClock(sched.sentAt) : "") : sched.isMissed ? `알림 ${sched.time} 놓침` : `알림 ${sched.time} 예정 (아직 발송 전)`;
+      c.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: sched && sched.isSent ? "var(--green)" : sched && sched.isMissed ? "var(--red)" : "var(--muted)" }, text: schedText }));
+      c.appendChild(el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: (vehicles.length ? Math.round((bDone / vehicles.length) * 100) : 0) + "%" } }) ]));
+      if (!vehicles.length) c.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다." }));
+      for (const v of [...vehicles].sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)))) {
+        const sub = subMap.get(v.id), receipt = receiptByVehicle.get(v.id), sent = !!(sched && sched.isSent);
+        let badge, bs = "";
+        if (sub) badge = Pill.green("제출 완료");
+        else if (receipt) badge = Pill.blue("수신됨(미제출)");
+        else if (sent) badge = Pill.amber("발송됨(수신 대기)");
+        else badge = Pill.gray("미발송");
+        const schedTextV = !sched ? "알림 일정 없음" : sched.isMissed ? `예정 ${sched.time} · 발송 놓침` : sent ? `예정 ${sched.time} · 발송 ` + (sched.sentAt ? formatClock(sched.sentAt) : "완료") : `예정 ${sched.time} · 발송 전`;
+        let recvText;
+        if (receipt && receipt.receivedAtMs > 0) {
+          const how = receipt.source === "app_open" ? "확인(앱 열기)" : receipt.sourceLabel || "수신";
+          const opened = receipt.openedAtMs && receipt.openedAtMs > 0 && receipt.openedAtMs !== receipt.receivedAtMs ? ` · 열람 ${formatClock(receipt.openedAtMs)}` : "";
+          recvText = `${how} ${formatClock(receipt.receivedAtMs)}${opened}`;
+        } else recvText = sent ? "수신 기록 없음(대기)" : "수신 전";
+        const info = el("div", { class: "grow" }, [
+          el("strong", { text: v.displayCallSign + (v.driverName ? " · " + v.driverName : "") }),
+          el("div", { class: "small", style: { color: receipt ? "var(--royal)" : "var(--muted)" }, text: `${schedTextV} · ${recvText}` }),
+        ]);
+        if (sub) {
+          info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${sub.checkedMessageIndices.length}/${sub.safetyMessages.length} 체크 · ${sub.confirmText}` }));
+          const ex = el("div", { class: "row row-wrap mt6" });
+          if (sub.weather) ex.appendChild(Pill.blue(sub.weather));
+          if (sub.hasPhoto) ex.appendChild(el("img", { class: "photo-thumb", src: photoSrc(sub.photoBase64), alt: "현장 사진", on: { click: () => showModal({ title: "현장 사진", body: el("img", { class: "photo-zoom", src: photoSrc(sub.photoBase64) }), actions: [{ label: "닫기", kind: "outline" }] }) } }));
+          info.appendChild(ex);
+          if (sub.memo) info.appendChild(el("div", { class: "small", text: "메모: " + sub.memo }));
+        } else {
+          info.appendChild(el("div", { class: "small", style: { color: "var(--red)" }, text: `미제출 · ${prettyPhone(v.phone)}` }));
+        }
+        c.appendChild(el("div", { class: "item" }, [el("div", { class: "row" }, [info, el("div", { class: "col", style: { alignItems: "flex-end" } }, [badge, el("a", { class: "btn btn-ghost btn-sm", href: `tel:${normalizePhone(v.phone)}`, text: "전화" })])])]));
+      }
+      rootEl.appendChild(c);
+    }
+  };
+  await load();
+  return null;
+}
+
+/* ================= 지사·소팀장 ================= */
+async function renderBranchesTab(host, { token, session, isMaster }) {
+  const state = { branches: [], apkUrl: "", message: null, info: null, loading: true, apkSaving: false, token };
+  const rootEl = el("div", {});
+  host.appendChild(rootEl);
+  let alive = true;
+
+  const loadApk = async () => { state.apkUrl = await core.getApkDownloadUrl().catch(() => ""); };
+  const unsub = core.observeBranches((list) => { state.branches = list; state.loading = false; render(); });
+  await loadApk();
+  render();
+
+  const render = () => {
+    if (!alive || token !== state.token) return;
+    clear(rootEl);
+    if (state.message) rootEl.appendChild(banner(state.message, "error"));
+    if (state.info) rootEl.appendChild(banner(state.info, "ok"));
+
+    // APK 배포 링크
+    const urlIn = textInput({ placeholder: "https://...", value: state.apkUrl });
+    urlIn.addEventListener("input", () => { state.apkUrl = urlIn.value; });
+    rootEl.appendChild(card(
+      el("div", { class: "title", text: "APK 배포 링크 (가입·배포 문자에 자동 포함)" }),
+      el("div", { class: "small muted mb6", text: "안드로이드 APK 직다운로드 주소입니다. 선택 페이지·아이폰 웹앱 주소는 문자에 자동으로 함께 들어갑니다." }),
+      field("APK 다운로드 URL", urlIn),
+      button(state.apkSaving ? "저장 중…" : "배포 링크 저장", async () => {
+        state.apkSaving = true;
+        const r = await core.saveApkDownloadUrl(state.apkUrl);
+        state.apkSaving = false;
+        if (r.ok) { state.info = "APK 다운로드 링크를 저장했습니다."; state.message = null; } else { state.message = r.message; state.info = null; }
+        render();
+      }, "primary", { class: "btn btn-primary" }),
+    ));
+
+    rootEl.appendChild(el("div", { class: "row row-between mt10" }, [
+      el("div", { class: "grow" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: "지사 · 소팀장 권한" }),
+        el("div", { class: "small muted", text: "소팀명 · 소팀장 이름 · 핸드폰번호를 등록하면 소팀장이 앱에서 신청 → 마스터 승인 후 권한이 켜집니다." }),
+      ]),
+      button("＋ 지사", () => openBranchDialog(null), "primary", { class: "btn btn-primary btn-sm" }),
+    ]));
+
+    if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
+    if (!state.branches.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 지사가 없습니다. [＋ 지사]를 눌러 소팀명과 소팀장 이름·핸드폰번호를 등록하세요." }));
+
+    for (const branch of state.branches) {
+      const statusPill = !branch.hasManager ? Pill.gray("미지정") : branch.isApproved ? Pill.green("승인됨") : branch.isRejected ? Pill.red("거절됨") : branch.isApprovalWaiting ? Pill.amber("승인 대기(신청함)") : Pill.amber("승인 대기(신청 전)");
+      const c = card(el("div", { class: "row row-between" }, [
+        el("div", { class: "grow" }, [
+          el("strong", { class: "title", style: { margin: 0 }, text: branch.displayTeamName }),
+          branch.hasManager ? el("div", { class: "small", text: `소팀장 ${branch.managerDisplayTitle} · ${prettyPhone(branch.managerPhone || "")}` }) : el("div", { class: "small muted", text: "소팀장 미지정" }),
+          !branch.active ? el("div", { class: "mt6" }, [Pill.gray("사용 안 함")]) : null,
+        ]),
+        statusPill,
+      ]));
+      if (branch.isApprovalWaiting) {
+        c.appendChild(el("div", { class: "small mt6", style: { color: branch.requestPhoneMatches ? "var(--green)" : "var(--red)" }, text: `신청 번호 ${prettyPhone(branch.requestedPhone || "")} · ${branch.requestPhoneMatches ? "사전 등록 번호와 일치" : "사전 등록 번호와 불일치"} · 신청 ${formatStamp(branch.requestedAt)}` }));
+      }
+      if (branch.isApproved && branch.approvedAt) c.appendChild(el("div", { class: "small muted", text: "승인 " + formatStamp(branch.approvedAt) }));
+
+      const row = el("div", { class: "row row-wrap mt10" });
+      if (isMaster && branch.isApprovalWaiting) {
+        row.appendChild(button("승인", async () => {
+          const r = await core.approveManager(branch.id);
+          if (r.ok) { toast("가입을 승인했습니다. 권한이 바로 켜집니다.", "ok"); state.info = `${branch.displayTeamName} 소팀장 가입을 승인했습니다.`; state.message = null; render(); }
+          else { state.message = r.message; state.info = null; render(); }
+        }, "primary", { class: "btn btn-primary btn-sm" }));
+        row.appendChild(button("거절", async () => {
+          const ok = await confirmDialog("가입 거절", `${branch.displayTeamName} 소팀장 신청을 거절할까요?`, { okLabel: "거절", danger: true });
+          if (!ok) return;
+          const r = await core.rejectManager(branch.id);
+          if (r.ok) { state.info = "거절했습니다."; state.message = null; render(); } else { state.message = r.message; render(); }
+        }, "outline", { class: "btn btn-outline btn-sm" }));
+      }
+      row.appendChild(button("수정", () => openBranchDialog(branch), "outline", { class: "btn btn-outline btn-sm" }));
+      if (branch.hasManager) row.appendChild(button("배포 링크", () => openSendLinkModal({
+        title: `${branch.displayTeamName} 소팀장 초대 링크`, phone: branch.managerPhone,
+        build: (kind, apkUrl) => buildManagerMessage(branch.displayTeamName, branch.managerDisplayTitle, branch.managerPhone, apkUrl, kind),
+      }), "tonal", { class: "btn btn-tonal btn-sm" }));
+      row.appendChild(button("삭제", async () => {
+        const ok = await confirmDialog("지사 삭제", `'${branch.displayTeamName}' 지사를 삭제할까요?\n등록된 소팀장 권한도 함께 해제됩니다.`, { okLabel: "삭제", danger: true });
+        if (!ok) return;
+        const r = await core.deleteBranch(branch.id);
+        if (r.ok) { toast("지사를 삭제했습니다.", "ok"); state.info = "지사를 삭제했습니다."; state.message = null; render(); }
+        else { state.message = r.message; state.info = null; render(); }
+      }, "ghost", { class: "btn btn-ghost btn-sm", style: { color: "var(--red)" } }));
+      c.appendChild(row);
+      rootEl.appendChild(c);
+    }
+  };
+
+  function openBranchDialog(branch) {
+    let name = branch ? branch.name : "", title = branch ? branch.managerTitle : "", phone = branch ? prettyPhone(branch.managerPhone || "") : "", pin = "", active = branch ? branch.active : true;
+    const errEl = el("div", { class: "banner banner-error", hidden: true });
+    const nameIn = textInput({ placeholder: "예: 광주BP소팀, 남원BP소팀", maxlength: "40" }); nameIn.value = name; nameIn.addEventListener("input", () => { name = nameIn.value; });
+    const titleIn = textInput({ placeholder: "예: 홍길동", maxlength: "30" }); titleIn.value = title; titleIn.addEventListener("input", () => { title = titleIn.value; });
+    const phoneIn = el("input", { type: "tel", class: "input", placeholder: "010-1234-5678", inputmode: "tel" }); phoneIn.value = phone; phoneIn.addEventListener("input", () => { phone = phoneIn.value; });
+    const pinIn = el("input", { type: "password", class: "input", inputmode: "numeric", maxlength: "4", placeholder: branch ? "변경할 때만 입력" : "선택 (없으면 비워두세요)" });
+    pinIn.addEventListener("input", () => { pinIn.value = pinIn.value.replace(/\D/g, "").slice(0, 4); pin = pinIn.value; });
+    const actChk = el("input", { type: "checkbox", checked: active }); actChk.addEventListener("change", () => { active = actChk.checked; });
+    const body = el("div", {}, [
+      field("① 소팀명 (필수)", nameIn, "DB branches.name — 예: 남원BP소팀"),
+      field("② 소팀장 이름 (필수)", titleIn, "예: 홍길동"),
+      field("③ 소팀장 핸드폰번호 (필수)", phoneIn, "번호를 비우고 저장하면 소팀장 권한이 회수됩니다."),
+      field(branch ? "새 PIN 4자리 (변경 시에만)" : "PIN 4자리 (선택)", pinIn, "PIN은 저장 후 찾을 수 없으니 안전하게 전달하세요."),
+      el("label", { class: "check-row" }, [actChk, el("span", { text: "사용 중 (끄면 이 지사는 발송 대상에서 제외)" })]),
+      el("div", { class: "mt6" }, [errEl]),
+    ]);
+    showModal({
+      title: branch ? "지사 · 소팀장 수정" : "지사 · 소팀장 등록",
+      body,
+      actions: [
+        { label: "취소", kind: "outline" },
+        { label: "저장", kind: "primary", onClick: async () => {
+          const r = await core.saveBranch(branch ? branch.id : null, name, title, phone, pin, active);
+          if (!r.ok) { errEl.textContent = r.message || "저장 실패"; errEl.hidden = false; return true; }
+          toast("저장했습니다.", "ok");
+          state.info = "지사 정보를 저장했습니다."; state.message = null;
+          render();
+        } },
+      ],
+    });
+  }
+
+  render();
+  return () => { alive = false; try { unsub(); } catch {} };
+}
+
+/* ================= 본부 관리자 (최대 3명) ================= */
+async function renderHqAdminsTab(host, { token, session, isMaster }) {
+  const state = { admins: [], loading: true, message: null, info: null, token };
+  const rootEl = el("div", {});
+  host.appendChild(rootEl);
+  let alive = true;
+
+  const unsub = core.observeHqAdmins((list) => { state.admins = list; state.loading = false; render(); });
+
+  function openHqDialog(admin) {
+    let name = admin ? admin.name : "", phone = admin ? prettyPhone(admin.phone) : "", pin = "";
+    const errEl = el("div", { class: "banner banner-error", hidden: true });
+    const nameIn = textInput({ placeholder: "예: 홍길동", maxlength: "30" }); nameIn.value = name; nameIn.addEventListener("input", () => { name = nameIn.value; });
+    const phoneIn = el("input", { type: "tel", class: "input", placeholder: "010-1234-5678", inputmode: "tel" }); phoneIn.value = phone; phoneIn.disabled = !!admin; phoneIn.addEventListener("input", () => { phone = phoneIn.value; });
+    const pinIn = el("input", { type: "password", class: "input", inputmode: "numeric", maxlength: "4", placeholder: admin ? "변경할 때만 입력" : "선택 (없으면 비워두세요)" });
+    pinIn.addEventListener("input", () => { pinIn.value = pinIn.value.replace(/\D/g, "").slice(0, 4); pin = pinIn.value; });
+    const body = el("div", {}, [
+      field("이름 (필수)", nameIn),
+      field("핸드폰번호 (필수)", phoneIn, admin ? "번호는 변경할 수 없습니다." : "핸드폰번호가 본부 관리자 문서 ID 입니다."),
+      field("PIN 4자리 (선택)", pinIn),
+      el("div", { class: "mt6" }, [errEl]),
+    ]);
+    showModal({
+      title: admin ? "본부 관리자 수정" : "본부 관리자 추가",
+      body,
+      actions: [
+        { label: "취소", kind: "outline" },
+        { label: "저장", kind: "primary", onClick: async () => {
+          const r = admin ? await core.updateHqAdmin(admin.phone, name, pin) : await core.addHqAdmin(name, phone, pin);
+          if (!r.ok) { errEl.textContent = r.message || "저장 실패"; errEl.hidden = false; return true; }
+          toast("저장했습니다.", "ok");
+          state.info = admin ? "본부 관리자 정보를 수정했습니다." : "본부 관리자를 추가했습니다. [초대 링크 보내기]로 가입 안내를 보내세요.";
+          state.message = null; render();
+        } },
+      ],
+    });
+  }
+
+  const render = () => {
+    if (!alive || token !== state.token) return;
+    clear(rootEl);
+    rootEl.appendChild(el("div", { class: "row row-between" }, [
+      el("div", { class: "grow" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: "본부 관리자 (최대 3명)" }),
+        el("div", { class: "small muted", text: `현재 ${state.admins.length}/3명 · 전체 지사·통계·체크리스트 관리 권한` + (isMaster ? " · 마스터가 이름+번호로 사전 등록 → 초대 → 가입 신청 → 승인" : "") }),
+      ]),
+      isMaster ? button("＋ 추가", () => openHqDialog(null), "primary", { class: "btn btn-primary btn-sm", disabled: state.admins.length >= 3 }) : null,
+    ]));
+    if (state.message) rootEl.appendChild(banner(state.message, "error"));
+    if (state.info) rootEl.appendChild(banner(state.info, "ok"));
+    if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
+    if (!state.admins.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 본부 관리자가 없습니다." }));
+
+    for (const admin of state.admins) {
+      const statusPill = admin.isApproved ? Pill.green("승인됨") : admin.isRejected ? Pill.red("거절됨") : admin.isApprovalWaiting ? Pill.amber("승인 대기(신청함)") : Pill.amber("승인 대기(신청 전)");
+      const c = card(el("div", { class: "row row-between" }, [
+        el("div", { class: "grow" }, [
+          el("div", { class: "row" }, [el("strong", { class: "title", style: { margin: 0 }, text: admin.name }), session.role === "hq" && admin.phone === session.phone ? Pill.blue("나") : null]),
+          el("div", { class: "small muted", text: `${prettyPhone(admin.phone)} · PIN ${admin.pinHash ? "설정됨" : "없음"}` }),
+        ]),
+        statusPill,
+      ]));
+      if (admin.isApprovalWaiting) c.appendChild(el("div", { class: "small mt6", style: { color: admin.requestPhoneMatches ? "var(--green)" : "var(--red)" }, text: `신청 번호 ${prettyPhone(admin.requestedPhone || "")} · 사전 등록 번호와 ${admin.requestPhoneMatches ? "일치" : "불일치"} · 신청 ${formatStamp(admin.requestedAt)}` }));
+      if (admin.isApproved && admin.approvedAt) c.appendChild(el("div", { class: "small muted", text: "승인 " + formatStamp(admin.approvedAt) }));
+      if (isMaster) {
+        const row = el("div", { class: "row row-wrap mt10" });
+        if (admin.isApprovalWaiting) {
+          row.appendChild(button("승인", async () => {
+            const r = await core.approveHqAdmin(admin.phone);
+            if (r.ok) { toast("승인했습니다.", "ok"); state.info = `${admin.name} 님의 가입을 승인했습니다.`; state.message = null; render(); }
+            else { state.message = r.message; render(); }
+          }, "primary", { class: "btn btn-primary btn-sm" }));
+          row.appendChild(button("거절", async () => {
+            const r = await core.rejectHqAdmin(admin.phone);
+            if (r.ok) { state.info = "거절했습니다."; state.message = null; render(); } else { state.message = r.message; render(); }
+          }, "outline", { class: "btn btn-outline btn-sm" }));
+        }
+        row.appendChild(button("수정", () => openHqDialog(admin), "outline", { class: "btn btn-outline btn-sm" }));
+        row.appendChild(button("초대 링크 보내기", () => openSendLinkModal({
+          title: `${admin.name} 본부 관리자 초대 링크`, phone: admin.phone,
+          build: (kind, apkUrl) => buildHqMessage(admin.name, admin.phone, apkUrl, kind),
+        }), "tonal", { class: "btn btn-tonal btn-sm" }));
+        row.appendChild(button("삭제", async () => {
+          const ok = await confirmDialog("본부 관리자 삭제", `'${admin.name}' 본부 관리자를 삭제할까요?`, { okLabel: "삭제", danger: true });
+          if (!ok) return;
+          const r = await core.removeHqAdmin(admin.phone, session.phone);
+          if (r.ok) { toast("삭제했습니다.", "ok"); state.info = "삭제했습니다."; state.message = null; render(); }
+          else { state.message = r.message; render(); }
+        }, "ghost", { class: "btn btn-ghost btn-sm", style: { color: "var(--red)" } }));
+        c.appendChild(row);
+      }
+      rootEl.appendChild(c);
+    }
+    rootEl.appendChild(el("div", { class: "small muted mt10", text: isMaster ? "개발자 마스터 계정은 Firebase 콘솔의 system_config/master_admin 문서에서 관리합니다." : "본부 관리자 등록·초대·승인은 마스터만 할 수 있습니다." }));
+  };
+  render();
+  return () => { alive = false; try { unsub(); } catch {} };
+}
+
+/* ================= 발송 로그 (마스터) ================= */
+async function renderPushLogsTab(host) {
+  host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
+  const logs = await core.listPushLogs(30).catch(() => null);
+  clear(host);
+  host.appendChild(el("div", { class: "title", text: "푸시 발송 로그 (최근 30건)" }));
+  if (logs == null) { host.appendChild(banner("발송 로그를 불러오지 못했습니다.", "error")); return null; }
+  if (!logs.length) host.appendChild(el("div", { class: "empty", text: "발송 기록이 없습니다." }));
+  for (const l of logs) {
+    host.appendChild(card(
+      el("div", { class: "row row-between" }, [
+        el("strong", { text: `${l.date || "-"} ${l.time || ""}` }),
+        l.status === "sent" || l.status === "success" ? Pill.green(l.status) : Pill.gray(l.status || "-"),
+      ]),
+      el("div", { class: "small muted mt6", text: `대상 ${l.targetCount}대 · 성공 ${l.sentCount} · 실패 ${l.failedCount} · 안전 문구 ${l.messageCount}개` }),
+      l.safetyMessage ? el("div", { class: "small", text: l.safetyMessage + (l.messageCount > 1 ? ` 외 ${l.messageCount - 1}건` : "") }) : null,
+      l.note ? el("div", { class: "small muted", text: l.note }) : null,
+    ));
+  }
+  return null;
+}
+
+/* ================= 배포 관리 (마스터) ================= */
+async function renderAppReleaseTab(host) {
+  host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
+  const info = await core.getAppRelease().catch(() => null);
+  clear(host);
+  host.appendChild(el("div", { class: "title", text: "앱 배포 관리 (system_config/app_release)" }));
+  host.appendChild(el("div", { class: "small muted mb6", text: "새 APK 를 올리고 버전 숫자·링크를 바꾸면 모든 안드로이드 폰에 업데이트 안내가 즉시 뜹니다. updatedAt 은 항상 숫자(밀리초)로 저장됩니다." }));
+  if (info) {
+    host.appendChild(card(
+      el("div", { class: "small muted", text: "현재 배포 정보" }),
+      el("div", { class: "kv" }, [el("span", { class: "k", text: "버전" }), el("span", { class: "v", text: `${info.latestVersionName} (versionCode ${info.latestVersionCode})` })]),
+      el("div", { class: "kv" }, [el("span", { class: "k", text: "최소 버전" }), el("span", { class: "v", text: String(info.minRequiredVersionCode) })]),
+      el("div", { class: "kv" }, [el("span", { class: "k", text: "강제 업데이트" }), el("span", { class: "v", text: info.forceUpdate ? "켜짐" : "꺼짐" })]),
+      el("div", { class: "kv" }, [el("span", { class: "k", text: "갱신 시각" }), el("span", { class: "v", text: formatStamp(info.updatedAt) + ` (${info.updatedAt == null ? "없음" : typeof info.updatedAt})` })]),
+      el("div", { class: "kv" }, [el("span", { class: "k", text: "SHA-256" }), el("span", { class: "v small", text: info.sha256 || "-" })]),
+    ));
+  } else host.appendChild(banner("배포 정보를 불러오지 못했습니다.", "error"));
+
+  const codeIn = el("input", { type: "number", class: "input", value: info ? String(info.latestVersionCode) : "", min: "1" });
+  const nameIn = textInput({ placeholder: "예: 1.0.6", maxlength: "30" }); nameIn.value = info ? info.latestVersionName : "";
+  const minIn = el("input", { type: "number", class: "input", value: info ? String(info.minRequiredVersionCode) : "1", min: "1" });
+  const urlIn = textInput({ placeholder: "https://...apk", maxlength: "500", value: info ? info.apkDownloadUrl : "" });
+  const shaIn = textInput({ placeholder: "64자리 16진수 (비워도 됨)", maxlength: "64", value: info ? info.sha256 : "" });
+  const forceChk = el("input", { type: "checkbox", checked: info ? info.forceUpdate : false });
+  const notesTa = textArea({ placeholder: "예: 권한 배포 링크에 안드로이드·아이폰 선택 다운로드 페이지 연결", maxlength: "1000" }); notesTa.value = info ? info.releaseNotes : "";
+  const errEl = el("div", { class: "banner banner-error", hidden: true });
+  const okEl = el("div", { class: "banner banner-ok", hidden: true });
+  host.appendChild(card(
+    el("div", { class: "title", text: "배포 정보 수정" }),
+    el("div", { class: "row" }, [el("div", { class: "grow" }, [field("versionCode (정수)", codeIn)]), el("div", { class: "grow" }, [field("버전 이름", nameIn)])]),
+    field("최소 요구 versionCode", minIn),
+    field("APK 다운로드 URL (https)", urlIn),
+    field("APK SHA-256 (소문자 hex)", shaIn),
+    el("label", { class: "check-row" }, [forceChk, el("span", { text: "강제 업데이트 (닫기 불가)" })]),
+    field("변경 사항 (releaseNotes)", notesTa),
+    errEl, okEl,
+    el("div", { class: "mt10" }, [button("배포 정보 저장", async () => {
+      errEl.hidden = true; okEl.hidden = true;
+      const r = await core.saveAppRelease({
+        latestVersionCode: Number(codeIn.value), latestVersionName: nameIn.value, minRequiredVersionCode: Number(minIn.value) || 1,
+        apkDownloadUrl: urlIn.value, sha256Hex: shaIn.value, forceUpdate: forceChk.checked, releaseNotes: notesTa.value,
+      });
+      if (r.ok) { okEl.textContent = "저장했습니다. (updatedAt 숫자로 기록됨)"; okEl.hidden = false; toast("배포 정보를 저장했습니다.", "ok"); }
+      else { errEl.textContent = r.message || "저장 실패"; errEl.hidden = false; }
+    }, "primary", { class: "btn btn-primary btn-block" })]),
+  ));
+  return null;
+}

@@ -1,0 +1,1194 @@
+// 호남안전ON 데이터 계층 — Firebase Web SDK(익명 인증 + Firestore) · Android 앱과 100% 같은 컬렉션·해시 규칙
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {
+  getAuth, signInAnonymously, signOut, onAuthStateChanged,
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import {
+  getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc,
+  query, where, orderBy, limit as qLimit, onSnapshot, serverTimestamp, Timestamp, writeBatch,
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import {
+  firebaseConfig, DEFAULT_SAFETY_MESSAGES, MAX_SAFETY_MESSAGES, CONFIRM_TEXT,
+  PHOTO_REQUIRED_WEATHERS, MAX_PHOTO_BASE64_CHARS, DEFAULT_APK_DOWNLOAD_URL,
+  BUILT_IN_SAFETY_TEMPLATES, DEFAULT_CHECKLIST,
+} from "./config.js";
+import {
+  safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
+  formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidDate,
+  isValidTime, parseMinutes, formatMinutes, nowMinutes, today, plusDays, minusDay, monthKey,
+  plusMonths, daysOfMonth, pinHash, phoneHash, passwordHash, routeError, monthDateFilter,
+} from "./util.js";
+
+const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const db = getFirestore(app);
+
+/* ---------------- 로컬 저장소 키 ---------------- */
+const SECURITY_PREFS = "honam_security_prefs";
+const LOGIN_PREFS = "honam_login_prefs";
+const AUTO_LOGIN_KEY = "honam_auto_login";
+const MAX_FAILS = 5;
+const AUTO_LOCK_MINUTES = 15;
+
+function readJson(key) { try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; } }
+function writeJson(key, obj) { try { localStorage.setItem(key, JSON.stringify(obj)); } catch {} }
+const secPrefs = () => readJson(SECURITY_PREFS);
+const saveSecPrefs = (o) => writeJson(SECURITY_PREFS, o);
+const loginPrefs = () => readJson(LOGIN_PREFS);
+const saveLoginPrefs = (o) => writeJson(LOGIN_PREFS, o);
+
+export function isAutoLoginEnabled() {
+  try { const v = localStorage.getItem(AUTO_LOGIN_KEY); return v == null ? true : v === "true"; } catch { return true; }
+}
+export function setAutoLoginEnabled(enabled) { try { localStorage.setItem(AUTO_LOGIN_KEY, enabled ? "true" : "false"); } catch {} }
+
+export function loadRememberedLogin() {
+  const p = loginPrefs();
+  return {
+    lastTab: p.remember_last_tab || "admin",
+    adminTeam: p.remember_admin_team || "", adminName: p.remember_admin_name || "", adminPhone: p.remember_admin_phone || "",
+    vehicleTeam: p.remember_vehicle_team || "", vehicleCallSign: p.remember_vehicle_callsign || "", vehiclePhone: p.remember_vehicle_phone || "",
+    masterName: p.remember_master_name || "", masterPhone: p.remember_master_phone || "",
+  };
+}
+/** 비민감 식별 정보만 기억 (PIN·비밀번호 키 자체가 없음) */
+export function rememberLogin(patch) {
+  const map = {
+    lastTab: "remember_last_tab", adminTeam: "remember_admin_team", adminName: "remember_admin_name",
+    adminPhone: "remember_admin_phone", vehicleTeam: "remember_vehicle_team", vehicleCallSign: "remember_vehicle_callsign",
+    vehiclePhone: "remember_vehicle_phone", masterName: "remember_master_name", masterPhone: "remember_master_phone",
+  };
+  const p = loginPrefs();
+  for (const [k, v] of Object.entries(patch || {})) if (map[k] && v != null) p[map[k]] = String(v);
+  saveLoginPrefs(p);
+}
+
+/* ---------------- 문서 파싱 (Android Models.kt 와 동일) ---------------- */
+export function parseBranch(id, d) {
+  if (!d || safeStr(d.name) == null) return null;
+  const name = safeStr(d.name);
+  const title = safeStr(d.managerTitle) || safeStr(d.managerName) || "";
+  const managerPhone = safeStr(d.managerPhone);
+  const approval = safeStr(d.approvalStatus) || (managerPhone ? "APPROVED" : "NONE");
+  const managerActive = safeBool(d.managerActive) || false;
+  const b = {
+    id, name, managerTitle: title, managerName: safeStr(d.managerName) || title,
+    managerPhone, managerActive, managerPinHash: safeStr(d.managerPinHash),
+    active: safeBool(d.active) == null ? true : safeBool(d.active),
+    approvalStatus: approval, requestedAt: safeLong(d.requestedAt), requestedPhone: safeStr(d.requestedPhone),
+    phoneMatched: safeBool(d.phoneMatched) || false, approvedAt: safeLong(d.approvedAt),
+  };
+  b.managerDisplayTitle = b.managerTitle || b.managerName || "";
+  b.displayTeamName = toTeamName((b.name || "").trim() || b.managerDisplayTitle);
+  b.hasManager = b.managerActive && !!b.managerDisplayTitle && !!b.managerPhone;
+  b.isApproved = b.approvalStatus === "APPROVED";
+  b.isRejected = b.approvalStatus === "REJECTED";
+  b.isApprovalWaiting = b.approvalStatus === "PENDING" && b.requestedAt != null;
+  b.requestPhoneMatches = !!b.requestedPhone && b.requestedPhone === b.managerPhone;
+  return b;
+}
+
+export function parseVehicle(id, d) {
+  if (!d) return null;
+  const callsign = safeStr(d.callsign), branchId = safeStr(d.branchId), phone = safeStr(d.phone);
+  if (!callsign || !branchId || phone == null) return null;
+  const v = {
+    id, branchId, callsign, area: safeStr(d.area) || "", driverName: safeStr(d.driverName), phone,
+    pinHash: safeStr(d.pinHash), active: safeBool(d.active) == null ? true : safeBool(d.active),
+    registered: safeBool(d.registered) || false, registeredAt: safeLong(d.registeredAt),
+    fcmToken: safeStr(d.fcmToken), workerName: safeStr(d.workerName) || "",
+  };
+  v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
+  v.joinCompleted = v.registered && !!v.fcmToken; // 안드로이드 앱이 FCM 연결까지 마친 상태
+  return v;
+}
+
+export function parseHqAdmin(id, d) {
+  if (!d) return null;
+  const name = safeStr(d.name); if (!name) return null;
+  const a = {
+    phone: id, name, pinHash: safeStr(d.pinHash), fcmToken: safeStr(d.fcmToken),
+    approvalStatus: safeStr(d.approvalStatus) || "APPROVED",
+    requestedAt: safeLong(d.requestedAt), requestedPhone: safeStr(d.requestedPhone),
+    phoneMatched: safeBool(d.phoneMatched) || false, approvedAt: safeLong(d.approvedAt),
+  };
+  a.isApproved = a.approvalStatus === "APPROVED";
+  a.isRejected = a.approvalStatus === "REJECTED";
+  a.isApprovalWaiting = a.approvalStatus === "PENDING" && a.requestedAt != null;
+  a.requestPhoneMatches = a.requestedPhone === a.phone;
+  return a;
+}
+
+export function parseSchedule(id, d) {
+  if (!d) return null;
+  const branchId = safeStr(d.branchId), date = safeStr(d.date), time = safeStr(d.time);
+  if (!branchId || !date || !time) return null;
+  const rawList = Array.isArray(d.safetyMessages) ? d.safetyMessages.filter((x) => typeof x === "string").map((s) => s.trim()).filter(Boolean) : [];
+  const legacy = safeStr(d.safetyMessage);
+  const messages = rawList.length ? rawList.slice(0, MAX_SAFETY_MESSAGES) : (legacy ? [legacy] : [...DEFAULT_SAFETY_MESSAGES]);
+  const s = {
+    id, branchId, date, time, mode: safeStr(d.mode) || "manual", safetyMessages: messages,
+    status: safeStr(d.status) || "scheduled", sentAt: safeLong(d.sentAt),
+    repeatIntervalMinutes: Math.max(1, (safeLong(d.repeatIntervalMinutes) ?? 5)),
+    maxRepeatCount: Math.max(0, (safeLong(d.maxRepeatCount) ?? 6)),
+    repeatCount: Math.max(0, (safeLong(d.repeatCount) ?? 0)),
+  };
+  s.isSent = s.status === "sent"; s.isMissed = s.status === "missed";
+  s.primarySafetyMessage = s.safetyMessages[0] || DEFAULT_SAFETY_MESSAGES[0];
+  s.messageSummary = s.safetyMessages.length > 1 ? `${s.primarySafetyMessage} 외 ${s.safetyMessages.length - 1}건` : s.primarySafetyMessage;
+  return s;
+}
+
+export function parseChecklistItem(id, d) {
+  if (!d) return null;
+  const text = safeStr(d.text); if (!text) return null;
+  return { id, text, order: safeLong(d.order) ?? 0, active: safeBool(d.active) == null ? true : safeBool(d.active) };
+}
+
+export function parseSubmission(id, d) {
+  if (!d) return null;
+  const branchId = safeStr(d.branchId), vehicleId = safeStr(d.vehicleId), date = safeStr(d.date);
+  if (!branchId || !vehicleId || !date) return null;
+  const rawMsgs = Array.isArray(d.safetyMessages) ? d.safetyMessages.filter((x) => typeof x === "string" && x.trim()) : [];
+  const legacy = safeStr(d.safetyMessage);
+  const safetyMessages = rawMsgs.length ? rawMsgs : (legacy && legacy.trim() ? [legacy] : []);
+  const s = {
+    id, branchId, vehicleId, callsign: safeStr(d.callsign) || "", driverName: safeStr(d.driverName), date,
+    checkedItemIds: safeStrList(d.checkedItemIds), checkedItems: safeStrList(d.checkedItems),
+    memo: safeStr(d.memo) || "", safetyMessages,
+    checkedMessageIndices: safeIntList(d.checkedMessageIndices),
+    safetyMessageChecked: safeBool(d.safetyMessageChecked) || false,
+    confirmText: safeStr(d.confirmText) || "", scheduledTime: safeStr(d.scheduledTime),
+    submittedAt: safeLong(d.submittedAt) ?? 0, weather: safeStr(d.weather) || "",
+    photoBase64: safeStr(d.photoBase64), workerName: safeStr(d.workerName) || "",
+  };
+  s.hasPhoto = !!(s.photoBase64 && s.photoBase64.trim());
+  return s;
+}
+
+export function parsePushLog(id, d) {
+  if (!d) return null;
+  const cnt = Array.isArray(d.safetyMessages) ? d.safetyMessages.filter((x) => typeof x === "string" && x.trim()).length : 1;
+  return {
+    id, date: safeStr(d.date) || "", time: safeStr(d.time) || "", branchId: safeStr(d.branchId) || "",
+    safetyMessage: safeStr(d.safetyMessage) || "", messageCount: Math.max(cnt, 1),
+    sentAtMs: safeLong(d.sentAtMs) ?? 0, sentCount: safeLong(d.sentCount) ?? 0,
+    failedCount: safeLong(d.failedCount) ?? 0, targetCount: safeLong(d.targetCount) ?? 0,
+    status: safeStr(d.status) || "", note: safeStr(d.note) || "",
+  };
+}
+
+export function parseSafetyTemplate(id, d) {
+  if (!d) return null;
+  const title = safeStr(d.title); if (!title) return null;
+  const raw = Array.isArray(d.messages) ? d.messages.filter((x) => typeof x === "string").map((s) => s.trim()).filter(Boolean) : [];
+  if (!raw.length) return null;
+  return { id, title, messages: raw.slice(0, MAX_SAFETY_MESSAGES), builtIn: false, order: safeLong(d.order) ?? 0 };
+}
+
+export function parsePushReceipt(id, d) {
+  if (!d) return null;
+  const date = safeStr(d.date), branchId = safeStr(d.branchId), vehicleId = safeStr(d.vehicleId);
+  if (!date || !branchId || !vehicleId) return null;
+  const r = {
+    id, date, branchId, vehicleId, callsign: safeStr(d.callsign) || "", scheduledTime: safeStr(d.scheduledTime) || "",
+    receivedAtMs: safeLong(d.receivedAtMs) ?? 0, openedAtMs: safeLong(d.openedAtMs), source: safeStr(d.source) || "",
+  };
+  const labels = { fcm: "푸시 수신", notification_tap: "알림 열람", app_open: "앱 열기(확인)", local_alarm: "예약 알림" };
+  r.sourceLabel = labels[r.source] || r.source;
+  return r;
+}
+
+export function parseSecurityBlock(id, d) {
+  if (!d) return null;
+  const b = {
+    uid: id, blockedAt: safeLong(d.blockedAt) ?? 0, reason: safeStr(d.reason) || "",
+    lockedUntil: safeLong(d.lockedUntil), permanent: safeBool(d.permanent) || false,
+    active: safeBool(d.active) || false, targetRole: safeStr(d.targetRole) || "unknown",
+    branchId: safeStr(d.branchId) || "", unlockedAt: safeLong(d.unlockedAt), unlockedByRole: safeStr(d.unlockedByRole),
+  };
+  const now = Date.now();
+  b.isCurrentlyBlocking = b.active && (b.permanent || (b.lockedUntil != null && b.lockedUntil > now));
+  b.isExpired = b.active && !b.permanent && b.lockedUntil != null && b.lockedUntil <= now;
+  const roleLabels = { master: "마스터", hq: "본부 관리자", branch_manager: "지사팀장", vehicle: "차량" };
+  b.roleLabel = roleLabels[b.targetRole] || "미상(무단 의심)";
+  return b;
+}
+
+export function parseAuditLog(id, d) {
+  if (!d) return null;
+  const labels = {
+    login_failed: "로그인 실패", auto_lock: "자동 잠금", blocked_attempt: "차단 상태 접근 시도",
+    unauthorized_access: "비인가 접근 의심", maintenance_blocked: "점검 모드 차단", unlocked_by_admin: "관리자 잠금 해제",
+    maintenance_mode: "점검 모드 변경",
+  };
+  const eventType = safeStr(d.eventType) || "";
+  return {
+    id, createdAt: safeLong(d.createdAt) ?? 0, uid: safeStr(d.uid) || "", eventType,
+    targetRole: safeStr(d.targetRole) || "", detail: safeStr(d.detail) || "", masterRead: safeBool(d.masterRead) || false,
+    eventLabel: labels[eventType] || eventType,
+  };
+}
+
+export function parseSecurityPolicy(d) {
+  if (!d) return null;
+  return {
+    maintenanceMode: safeBool(d.maintenanceMode) || false,
+    lastReadAt: safeLong(d.lastReadAt) ?? 0, updatedAt: safeLong(d.updatedAt),
+  };
+}
+
+export function parseAppRelease(d) {
+  if (!d) return null;
+  const code = safeLong(d.latestVersionCode) ?? 0;
+  if (code <= 0) return null;
+  return {
+    latestVersionCode: code, latestVersionName: safeStr(d.latestVersionName) || "",
+    minRequiredVersionCode: safeLong(d.minRequiredVersionCode) ?? 1,
+    apkDownloadUrl: safeStr(d.apkDownloadUrl) || "", sha256: safeStr(d.sha256) || "",
+    forceUpdate: safeBool(d.forceUpdate) || false, releaseNotes: safeStr(d.releaseNotes) || "",
+    updatedAt: safeLong(d.updatedAt),
+  };
+}
+
+/* ---------------- 인증 ---------------- */
+export async function ensureSignedIn() {
+  if (auth.currentUser) return auth.currentUser.uid;
+  const cred = await signInAnonymously(auth);
+  if (!cred.user) throw new Error("익명 로그인 실패: Firebase 콘솔 > Authentication > 로그인 방법에서 '익명'을 사용 설정하세요.");
+  return cred.user.uid;
+}
+export function onAuthChange(cb) { return onAuthStateChanged(auth, cb); }
+
+const bindingRef = (uid) => doc(db, "bindings", uid);
+
+async function saveBinding(uid, role, name, phone, branchId, vehicleId, storedPinHash, enteredPin) {
+  if (storedPinHash != null) {
+    if (!enteredPin) return { ok: false, message: "이 계정은 PIN이 필요합니다. 4자리 PIN을 입력하세요.", pinRequired: true };
+    const h = await pinHash(enteredPin);
+    if (h !== storedPinHash) return { ok: false, message: "PIN이 일치하지 않습니다.", pinRequired: true };
+  }
+  await setDoc(bindingRef(uid), {
+    role, name, phone, branchId: branchId ?? null, vehicleId: vehicleId ?? null,
+    pinHash: storedPinHash ?? null, createdAt: serverTimestamp(),
+  });
+  return { ok: true, session: { uid, role, name, phone, branchId: branchId ?? null, vehicleId: vehicleId ?? null } };
+}
+
+/* ---------------- 로컬 자동 잠금 / 감사 로그 ---------------- */
+function checkLocalBlock(kind) {
+  const p = secPrefs();
+  const perm = !!p[`block_perm_${kind}`], until = Number(p[`block_until_${kind}`] || 0);
+  const now = Date.now();
+  if (!perm && until <= now) return null;
+  if (perm) return "보안 정책으로 이 기기의 로그인이 차단되었습니다.\n마스터 또는 관리자에게 잠금 해제를 요청하세요.";
+  const leftSec = Math.max(1, Math.floor((until - now) / 1000) + 1);
+  return `연속 ${MAX_FAILS}회 로그인 실패로 자동 잠금되었습니다.\n${Math.floor(leftSec / 60)}분 ${leftSec % 60}초 후에 다시 시도할 수 있습니다.`;
+}
+async function checkLocalBlockRemote(kind) {
+  const msg = checkLocalBlock(kind);
+  if (!msg) return null;
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (uid) {
+    const snap = await getDoc(doc(db, "security_blocks", uid)).catch(() => null);
+    const remote = snap && snap.exists() ? parseSecurityBlock(snap.id, snap.data()) : null;
+    if (remote && !remote.isCurrentlyBlocking) {
+      const p = secPrefs();
+      delete p[`block_until_${kind}`]; delete p[`block_perm_${kind}`]; p[`fail_${kind}`] = 0; saveSecPrefs(p);
+      return null;
+    }
+  }
+  return msg;
+}
+function clearLocalFailures(kind) { const p = secPrefs(); p[`fail_${kind}`] = 0; saveSecPrefs(p); }
+
+async function writeAuditLog(eventType, targetRole, detail) {
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (!uid) return;
+  try {
+    await addDoc(collection(db, "security_audit_logs"), {
+      createdAt: Date.now(), uid, eventType: String(eventType).slice(0, 40),
+      targetRole: String(targetRole || "unknown").slice(0, 30), detail: String(detail).slice(0, 300), masterRead: false,
+    });
+  } catch {}
+}
+
+async function recordLoginFailure(kind, targetRole, branchId) {
+  const uid = (auth.currentUser && auth.currentUser.uid) || "";
+  const p = secPrefs();
+  let count = 1, blockedNow = false, permanent = false, until = 0;
+  count = Number(p[`fail_${kind}`] || 0) + 1;
+  if (count >= MAX_FAILS) {
+    const prevBlocks = Number(p[`block_count_${kind}`] || 0);
+    permanent = prevBlocks >= 2;
+    until = Date.now() + AUTO_LOCK_MINUTES * 60000;
+    p[`fail_${kind}`] = 0; p[`block_count_${kind}`] = prevBlocks + 1;
+    p[`block_until_${kind}`] = until; p[`block_perm_${kind}`] = permanent;
+    blockedNow = true;
+  } else p[`fail_${kind}`] = count;
+  saveSecPrefs(p);
+  const roleForLog = targetRole || "unknown";
+  await writeAuditLog(blockedNow ? "auto_lock" : "login_failed", roleForLog,
+    blockedNow ? (permanent ? `반복 차단으로 영구 잠금 (${kind})` : `연속 ${MAX_FAILS}회 실패로 ${AUTO_LOCK_MINUTES}분 자동 잠금 (${kind})`) : `${kind} 로그인 실패 ${count}회`);
+  if (blockedNow && uid) {
+    try {
+      await setDoc(doc(db, "security_blocks", uid), {
+        blockedAt: Date.now(), reason: `연속 로그인 실패 ${MAX_FAILS}회 (${kind})`,
+        lockedUntil: Timestamp.fromMillis(until), permanent, active: true, targetRole: roleForLog, branchId: branchId || "",
+      });
+    } catch {}
+  }
+}
+
+/* ---------------- 세션 복원 ---------------- */
+export async function restoreSession() {
+  try {
+    const uid = auth.currentUser && auth.currentUser.uid;
+    if (!uid) return null;
+    let bsnap;
+    try { bsnap = await getDoc(bindingRef(uid)); } catch { return null; }
+    if (!bsnap.exists()) return null;
+    const bd = bsnap.data();
+    const role = safeStr(bd.role), name = safeStr(bd.name), phone = safeStr(bd.phone);
+    if (!role || !name || !phone) return null;
+    const blockSnap = await getDoc(doc(db, "security_blocks", uid)).catch(() => null);
+    const block = blockSnap && blockSnap.exists() ? parseSecurityBlock(blockSnap.id, blockSnap.data()) : null;
+    if (block && block.isCurrentlyBlocking) { await deleteDoc(bindingRef(uid)).catch(() => {}); return null; }
+    const session = { uid, role, name, phone, branchId: safeStr(bd.branchId), vehicleId: safeStr(bd.vehicleId) };
+    let valid = true;
+    try { valid = await isSessionStillValid(session); } catch { valid = true; }
+    if (valid) return session;
+    await deleteDoc(bindingRef(uid)).catch(() => {});
+    await signOut(auth).catch(() => {});
+    return null;
+  } catch { return null; }
+}
+
+async function isSessionStillValid(s) {
+  if (s.role === "master") {
+    try {
+      const snap = await getDoc(doc(db, "system_config", "master_admin"));
+      if (!snap.exists()) return false;
+      const b = await getDoc(bindingRef(s.uid));
+      return b.exists();
+    } catch (e) {
+      const code = (e && e.code) || "";
+      if (/permission-denied/i.test(code)) return false;
+      return true;
+    }
+  }
+  if (s.role === "hq") {
+    const snap = await getDoc(doc(db, "hq_admins", s.phone));
+    return snap.exists();
+  }
+  if (s.role === "branch_manager") {
+    if (!s.branchId) return false;
+    const snap = await getDoc(doc(db, "branches", s.branchId));
+    const b = snap.exists() ? parseBranch(snap.id, snap.data()) : null;
+    if (!b) return false;
+    return b.active && b.managerActive && b.managerDisplayTitle === s.name;
+  }
+  if (s.role === "vehicle") {
+    if (!s.vehicleId) return false;
+    const snap = await getDoc(doc(db, "vehicles", s.vehicleId));
+    const v = snap.exists() ? parseVehicle(snap.id, snap.data()) : null;
+    if (!v) return false;
+    return v.active && v.phone === s.phone;
+  }
+  return false;
+}
+
+export async function logout() {
+  setAutoLoginEnabled(false);
+  const uid = auth.currentUser && auth.currentUser.uid;
+  if (uid) await deleteDoc(bindingRef(uid)).catch(() => {});
+  await signOut(auth).catch(() => {});
+}
+
+/* ---------------- 로그인: 관리자(본부/소팀장) ---------------- */
+let lastAttemptRole = "unknown", lastAttemptBranchId = "";
+
+export async function loginAdmin(teamInput, nameInput, phoneInput, pinInput) {
+  const blocked = await checkLocalBlockRemote("admin");
+  if (blocked) return { ok: false, message: blocked, credentialFailure: false };
+  const outcome = await loginAdminInternal(teamInput, nameInput, phoneInput, pinInput);
+  if (outcome.ok) clearLocalFailures("admin");
+  else if (outcome.credentialFailure !== false) await recordLoginFailure("admin", lastAttemptRole, lastAttemptBranchId);
+  return outcome;
+}
+
+async function loginAdminInternal(teamInput, nameInput, phoneInput, pinInput) {
+  lastAttemptRole = "hq"; lastAttemptBranchId = "";
+  const name = String(nameInput || "").trim();
+  const phone = normalizePhone(phoneInput);
+  const pin = String(pinInput || "").trim();
+  if (!name) return { ok: false, message: "소팀장 이름(또는 관리자 이름)을 입력하세요.", credentialFailure: false };
+  if (!isValidPhone(phone)) return { ok: false, message: "핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)", credentialFailure: false };
+  if (pin && !/^\d{4}$/.test(pin)) return { ok: false, message: "PIN은 숫자 4자리입니다. (PIN 없는 계정은 비워두세요)", credentialFailure: false };
+  let uid;
+  try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "로그인 준비 실패: " + routeError(e) }; }
+  try {
+    // 1) 본부 관리자
+    const hqSnap = await getDoc(doc(db, "hq_admins", phone));
+    if (hqSnap.exists() && safeStr(hqSnap.data().name) === name) {
+      const admin = parseHqAdmin(hqSnap.id, hqSnap.data());
+      if (admin.isRejected) return { ok: false, message: "본부 관리자 가입 신청이 거절되었습니다.\n마스터에게 문의하세요." };
+      const outcome = await saveBinding(uid, "hq", name, phone, null, null, admin.pinHash, pin);
+      if (outcome.ok && !admin.isApproved) {
+        await setDoc(doc(db, "hq_admins", phone), {
+          requestedAt: Date.now(), requestedPhone: phone, phoneMatched: true, updatedAt: serverTimestamp(),
+        }, { merge: true }).catch(() => {});
+      }
+      return outcome;
+    }
+    // 2) 지사팀장 (소팀명 + 소팀장 이름 + 핸드폰번호)
+    const allBranches = (await getDocs(collection(db, "branches"))).docs.map((d) => parseBranch(d.id, d.data())).filter(Boolean);
+    const titled = allBranches.filter((b) => b.active && b.hasManager && b.managerDisplayTitle === name);
+    if (titled.length) {
+      if (!String(teamInput || "").trim()) return { ok: false, message: "소팀명을 입력하세요. (예: 남원BP소팀)", credentialFailure: false };
+      const normalizedTeam = toTeamName(teamInput);
+      const sameTeam = titled.filter((b) => b.displayTeamName === normalizedTeam);
+      if (!sameTeam.length) return { ok: false, message: "소팀명이 일치하지 않습니다.\n등록된 소팀명을 확인하세요. (예: 남원BP소팀)" };
+      const branch = sameTeam.find((b) => b.managerPhone === phone)
+        || sameTeam.find((b) => b.approvalStatus === "PENDING" || b.approvalStatus === "REJECTED");
+      if (!branch) return { ok: false, message: "소팀장으로 등록된 핸드폰 번호와 다릅니다.\n번호를 확인하거나 마스터에게 문의하세요." };
+      lastAttemptRole = "branch_manager"; lastAttemptBranchId = branch.id;
+      // v1.0.6: 거절(REJECTED) 상태도 로그인 후 "마스터 재승인이 필요합니다" 팝업에서 재승인 요청 가능
+      const outcome = await saveBinding(uid, "branch_manager", name, phone, branch.id, null, branch.managerPinHash, pin);
+      if (outcome.ok && branch.approvalStatus !== "APPROVED" && branch.approvalStatus !== "REJECTED") {
+        await setDoc(doc(db, "branches", branch.id), {
+          requestedAt: Date.now(), requestedPhone: phone, phoneMatched: branch.managerPhone === phone, updatedAt: serverTimestamp(),
+        }, { merge: true }).catch(() => {});
+      }
+      return outcome;
+    }
+    // 3) 차량 계정 안내
+    const vSnap = await getDocs(query(collection(db, "vehicles"), where("phone", "==", phone), where("active", "==", true)));
+    const vehicles = vSnap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean);
+    if (vehicles.some((v) => callSignsMatch(v.callsign, name) || v.driverName === name)) {
+      return { ok: false, message: "차량 계정입니다. [차량 가입/입장] 탭에서 호출부호와 핸드폰번호로 입장해 주세요." };
+    }
+    // 권한 회수/재등록 필요 안내
+    if (allBranches.some((b) => b.managerDisplayTitle === name && (!b.managerActive || !b.active))) {
+      return { ok: false, message: "지사·소팀장 정보가 변경되었거나 마스터 승인이 해제되었습니다.\n마스터에게 재등록·재승인을 요청하세요." };
+    }
+    return { ok: false, message: "등록된 관리자 정보를 찾을 수 없습니다.\n이름과 핸드폰 번호를 확인하거나 본부 관리자에게 권한 등록을 요청하세요." };
+  } catch (e) {
+    return { ok: false, message: "로그인 확인 실패: " + routeError(e) };
+  }
+}
+
+/* ---------------- 로그인: 차량 가입/입장 ---------------- */
+export async function joinVehicle(callSignInput, phoneInput, pinInput, teamInput) {
+  const blocked = await checkLocalBlockRemote("vehicle");
+  if (blocked) return { ok: false, message: blocked, credentialFailure: false };
+  const outcome = await joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInput);
+  if (outcome.ok) clearLocalFailures("vehicle");
+  else if (outcome.credentialFailure !== false) await recordLoginFailure("vehicle", lastAttemptRole, lastAttemptBranchId);
+  return outcome;
+}
+
+async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInput) {
+  lastAttemptRole = "vehicle"; lastAttemptBranchId = "";
+  const callsign = String(callSignInput || "").trim();
+  const phone = normalizePhone(phoneInput);
+  const pin = String(pinInput || "").trim();
+  if (!callsign) return { ok: false, message: "호출부호를 입력하세요. (예: 592호)", credentialFailure: false };
+  if (!isValidPhone(phone)) return { ok: false, message: "핸드폰 번호를 정확히 입력하세요. (예: 010-1234-5678)", credentialFailure: false };
+  if (pin && !/^\d{4}$/.test(pin)) return { ok: false, message: "PIN은 숫자 4자리입니다. (PIN 없는 차량은 비워두세요)", credentialFailure: false };
+  let uid;
+  try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "가입 준비 실패: " + routeError(e) }; }
+  try {
+    const snap = await getDocs(query(collection(db, "vehicles"), where("phone", "==", phone), where("active", "==", true)));
+    const matched = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).find((v) => callSignsMatch(v.callsign, callsign));
+    if (!matched) return { ok: false, message: "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n팀장님께 확인해 주세요." };
+    lastAttemptBranchId = matched.branchId;
+    if (!String(teamInput || "").trim()) return { ok: false, message: "소팀명을 입력하세요. (예: 남원BP소팀)", credentialFailure: false };
+    const bsnap = await getDoc(doc(db, "branches", matched.branchId));
+    const branchObj = bsnap.exists() ? parseBranch(bsnap.id, bsnap.data()) : null;
+    const expectedTeam = branchObj ? branchObj.displayTeamName : toTeamName(branchObj ? branchObj.name : "");
+    if (toTeamName(teamInput) !== expectedTeam) {
+      return { ok: false, message: "소팀명이 일치하지 않습니다.\n등록된 소팀명을 확인하세요. (예: 남원BP소팀)" };
+    }
+    const outcome = await saveBinding(uid, "vehicle", matched.callsign, phone, matched.branchId, matched.id, matched.pinHash, pin);
+    if (!outcome.ok) return outcome;
+    await updateDoc(doc(db, "vehicles", matched.id), {
+      registered: true, registeredAt: Date.now(), updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    return { ok: true, session: { uid, role: "vehicle", name: matched.callsign, phone, branchId: matched.branchId, vehicleId: matched.id } };
+  } catch (e) {
+    return { ok: false, message: "가입 실패: " + routeError(e) };
+  }
+}
+
+/* ---------------- 로그인: 마스터 ---------------- */
+export async function loginMaster(nameInput, phoneInput, passwordInput) {
+  const blocked = await checkLocalBlockRemote("master");
+  if (blocked) return { ok: false, message: blocked, credentialFailure: false };
+  const outcome = await loginMasterInternal(nameInput, phoneInput, passwordInput);
+  if (outcome.ok) clearLocalFailures("master");
+  else if (outcome.credentialFailure !== false) await recordLoginFailure("master", "master", "");
+  return outcome;
+}
+
+async function loginMasterInternal(nameInput, phoneInput, passwordInput) {
+  lastAttemptRole = "master"; lastAttemptBranchId = "";
+  const name = String(nameInput || "").trim();
+  const phone = normalizePhone(phoneInput);
+  const password = String(passwordInput || "").trim();
+  if (!name) return { ok: false, message: "마스터 이름을 입력하세요.", credentialFailure: false };
+  if (!isValidPhone(phone)) return { ok: false, message: "핸드폰 번호를 정확히 입력하세요.", credentialFailure: false };
+  if (!password) return { ok: false, message: "비밀번호를 입력하세요.", credentialFailure: false };
+  let uid;
+  try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "로그인 준비 실패: " + routeError(e) }; }
+  try {
+    await setDoc(bindingRef(uid), {
+      role: "master", name, phone, phoneHash: await phoneHash(phone), passwordHash: await passwordHash(password),
+      branchId: null, vehicleId: null, pinHash: null, createdAt: serverTimestamp(),
+    });
+    return { ok: true, session: { uid, role: "master", name, phone, branchId: null, vehicleId: null } };
+  } catch {
+    return { ok: false, message: "이름, 핸드폰 번호 또는 비밀번호가 일치하지 않습니다. 다시 확인해 주세요." };
+  }
+}
+
+/* ---------------- 최초 본부 관리자 부트스트랩 ---------------- */
+export async function hqCounterExists() { const s = await getDoc(doc(db, "meta", "hq_counter")); return s.exists(); }
+export async function hqCount() { const s = await getDoc(doc(db, "meta", "hq_counter")); return s.exists() ? (safeLong(s.data().count) ?? 0) : 0; }
+
+export async function bootstrapFirstHq(nameInput, phoneInput, pinInput) {
+  const name = String(nameInput || "").trim(), phone = normalizePhone(phoneInput), pin = String(pinInput || "").trim();
+  if (!name) return { ok: false, message: "이름을 입력하세요." };
+  if (!isValidPhone(phone)) return { ok: false, message: "핸드폰 번호를 정확히 입력하세요." };
+  if (!/^\d{4}$/.test(pin)) return { ok: false, message: "초기 본부 관리자는 4자리 PIN을 반드시 설정하세요." };
+  let uid;
+  try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "설정 준비 실패: " + routeError(e) }; }
+  try {
+    if (await hqCounterExists()) return { ok: false, message: "이미 본부 관리자가 등록되어 있습니다. [관리자 로그인] 탭을 이용하세요." };
+    const ph = await pinHash(pin);
+    const batch = writeBatch(db);
+    batch.set(doc(db, "hq_admins", phone), {
+      name, phone, pinHash: ph, approvalStatus: "APPROVED", approvedAt: Date.now(),
+      requestedAt: null, requestedPhone: null, phoneMatched: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, "meta", "hq_counter"), { count: 1, updatedAt: serverTimestamp() });
+    await batch.commit();
+    return await saveBinding(uid, "hq", name, phone, null, null, ph, pin);
+  } catch (e) {
+    return { ok: false, message: "초기 설정 실패: " + routeError(e) };
+  }
+}
+
+/* ---------------- 본부 관리자 ---------------- */
+export async function listHqAdmins() {
+  const snap = await getDocs(collection(db, "hq_admins"));
+  return snap.docs.map((d) => parseHqAdmin(d.id, d.data())).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+}
+export function observeHqAdmins(cb) {
+  return onSnapshot(collection(db, "hq_admins"), (snap) => {
+    let list = [];
+    try { list = snap.docs.map((d) => parseHqAdmin(d.id, d.data())).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)); } catch {}
+    cb(list);
+  }, (err) => { console.warn("observeHqAdmins", err && err.code); });
+}
+
+export async function addHqAdmin(nameInput, phoneInput, pinInput) {
+  try {
+    const name = String(nameInput || "").trim(), phone = normalizePhone(phoneInput), pin = String(pinInput || "").trim();
+    if (!name) throw new Error("이름을 입력하세요.");
+    if (name.length > 30) throw new Error("이름이 너무 깁니다.");
+    if (!isValidPhone(phone)) throw new Error("핸드폰 번호를 정확히 입력하세요.");
+    if (pin && !/^\d{4}$/.test(pin)) throw new Error("PIN은 숫자 4자리입니다. (선택)");
+    const current = await hqCount();
+    if (current >= 3) throw new Error("본부 관리자는 최대 3명까지 등록할 수 있습니다.");
+    const exists = await getDoc(doc(db, "hq_admins", phone));
+    if (exists.exists()) throw new Error("같은 번호의 본부 관리자가 이미 있습니다.");
+    const batch = writeBatch(db);
+    batch.set(doc(db, "hq_admins", phone), {
+      name, phone, pinHash: pin ? await pinHash(pin) : null, approvalStatus: "PENDING",
+      requestedAt: null, requestedPhone: null, phoneMatched: false, approvedAt: null,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, "meta", "hq_counter"), { count: current + 1, updatedAt: serverTimestamp() });
+    await batch.commit();
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export async function updateHqAdmin(phone, nameInput, newPinInput) {
+  try {
+    const name = String(nameInput || "").trim(), newPin = String(newPinInput || "").trim();
+    if (!name) throw new Error("이름을 입력하세요.");
+    if (newPin && !/^\d{4}$/.test(newPin)) throw new Error("PIN은 숫자 4자리입니다.");
+    const updates = { name, updatedAt: serverTimestamp() };
+    if (newPin) updates.pinHash = await pinHash(newPin);
+    await updateDoc(doc(db, "hq_admins", phone), updates);
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export async function approveHqAdmin(phone) {
+  try {
+    const ref = doc(db, "hq_admins", phone);
+    const snap = await getDoc(ref);
+    const admin = snap.exists() ? parseHqAdmin(snap.id, snap.data()) : null;
+    if (!admin) throw new Error("본부 관리자 정보를 찾을 수 없습니다.");
+    if (admin.requestedAt == null) throw new Error("아직 가입 신청이 없습니다. 초대 후 상대가 앱에서 로그인해야 신청이 올라옵니다.");
+    if (admin.requestedPhone != null && admin.requestedPhone !== admin.phone) throw new Error("신청 번호가 사전 등록 번호와 달라 승인할 수 없습니다.");
+    await setDoc(ref, { approvalStatus: "APPROVED", approvedAt: Date.now(), phoneMatched: true, updatedAt: serverTimestamp() }, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function rejectHqAdmin(phone) {
+  try { await setDoc(doc(db, "hq_admins", phone), { approvalStatus: "REJECTED", updatedAt: serverTimestamp() }, { merge: true }); return { ok: true }; }
+  catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function removeHqAdmin(phone, selfPhone) {
+  try {
+    if (selfPhone && phone === selfPhone) throw new Error("본인 계정은 삭제할 수 없습니다.");
+    const current = await hqCount();
+    if (current <= 1) throw new Error("마지막 본부 관리자는 삭제할 수 없습니다.");
+    const batch = writeBatch(db);
+    batch.delete(doc(db, "hq_admins", phone));
+    batch.update(doc(db, "meta", "hq_counter"), { count: current - 1, updatedAt: serverTimestamp() });
+    await batch.commit();
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 지사 / 소팀장 ---------------- */
+export async function listBranches() {
+  const snap = await getDocs(collection(db, "branches"));
+  return snap.docs.map((d) => parseBranch(d.id, d.data())).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+}
+export async function getBranch(branchId) {
+  const snap = await getDoc(doc(db, "branches", branchId));
+  return snap.exists() ? parseBranch(snap.id, snap.data()) : null;
+}
+export function observeBranches(cb) {
+  return onSnapshot(collection(db, "branches"), (snap) => {
+    let list = [];
+    try { list = snap.docs.map((d) => parseBranch(d.id, d.data())).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)); } catch {}
+    cb(list);
+  }, (err) => { console.warn("observeBranches", err && err.code); });
+}
+export function observeBranch(branchId, cb) {
+  return onSnapshot(doc(db, "branches", branchId), (snap) => {
+    let b = null;
+    try { b = snap.exists() ? parseBranch(snap.id, snap.data()) : null; } catch {}
+    cb(b);
+  }, (err) => { console.warn("observeBranch", err && err.code); });
+}
+
+export async function saveBranch(branchId, nameInput, managerTitleInput, managerPhoneInput, managerPinInput, active) {
+  try {
+    const mPhone = normalizePhone(managerPhoneInput), mTitle = String(managerTitleInput || "").trim(), branchName = String(nameInput || "").trim();
+    if (!branchName) throw new Error("소팀명을 입력하세요. (예: 남원BP소팀)");
+    if (branchName.length > 40) throw new Error("소팀명이 너무 깁니다.");
+    const isNew = !branchId;
+    const ref = isNew ? doc(collection(db, "branches")) : doc(db, "branches", branchId);
+    const existing = isNew ? null : await getDoc(ref);
+    const prev = existing && existing.exists() ? parseBranch(existing.id, existing.data()) : null;
+
+    const data = { name: branchName, active: !!active, updatedAt: serverTimestamp() };
+    if (isNew) data.createdAt = serverTimestamp();
+    let approvalStatus, requestedAt = prev ? prev.requestedAt : null, requestedPhone = prev ? prev.requestedPhone : null;
+    let phoneMatched = prev ? prev.phoneMatched : false, approvedAt = prev ? prev.approvedAt : null;
+    let ph = prev ? prev.managerPinHash : null;
+    let savedTitle = "";
+
+    if (!mPhone) {
+      data.managerTitle = null; data.managerName = null; data.managerPhone = null;
+      data.managerActive = false; data.managerPinHash = null;
+      approvalStatus = "NONE"; requestedAt = null; requestedPhone = null; phoneMatched = false; approvedAt = null; ph = null;
+    } else {
+      if (!mTitle) throw new Error("소팀장 이름을 입력하세요. (예: 홍길동)");
+      if (mTitle.length > 30) throw new Error("소팀장 이름이 너무 깁니다.");
+      if (!isValidPhone(mPhone)) throw new Error("소팀장 핸드폰 번호를 정확히 입력하세요.");
+      const mPin = String(managerPinInput || "").trim();
+      if (mPin && !/^\d{4}$/.test(mPin)) throw new Error("PIN은 숫자 4자리입니다.");
+      savedTitle = mTitle;
+      const managerChanged = !prev || prev.managerPhone !== mPhone || prev.managerDisplayTitle !== mTitle;
+      data.managerTitle = mTitle; data.managerName = mTitle; data.managerPhone = mPhone; data.managerActive = true;
+      if (mPin) ph = await pinHash(mPin);
+      else if (prev && prev.managerPhone === mPhone) ph = prev.managerPinHash;
+      else ph = null;
+      data.managerPinHash = ph;
+      if (managerChanged) {
+        approvalStatus = "PENDING"; requestedAt = null; requestedPhone = null; phoneMatched = false; approvedAt = null;
+      } else approvalStatus = prev ? prev.approvalStatus : "PENDING";
+    }
+    data.approvalStatus = approvalStatus; data.requestedAt = requestedAt; data.requestedPhone = requestedPhone;
+    data.phoneMatched = phoneMatched; data.approvedAt = approvedAt;
+    await setDoc(ref, data, { merge: true });
+    return { ok: true, branch: { id: ref.id, name: branchName, displayTeamName: toTeamName(branchName), managerTitle: savedTitle } };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/** 소팀장 본인의 재승인 요청: approvalStatus = PENDING + 신청 기록 (firestore.rules v1.0.6 허용) */
+export async function requestBranchApproval(branchId, phone) {
+  try {
+    const ref = doc(db, "branches", branchId);
+    const snap = await getDoc(ref);
+    const b = snap.exists() ? parseBranch(snap.id, snap.data()) : null;
+    if (!b) throw new Error("지사 정보를 찾을 수 없습니다.");
+    if (!b.managerActive) throw new Error("소팀장 권한이 해제된 상태입니다. 마스터에게 재등록을 요청하세요.");
+    await updateDoc(ref, {
+      approvalStatus: "PENDING", requestedAt: Date.now(), requestedPhone: phone,
+      phoneMatched: b.managerPhone === phone, updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export async function approveManager(branchId) {
+  try {
+    const ref = doc(db, "branches", branchId);
+    const snap = await getDoc(ref);
+    const branch = snap.exists() ? parseBranch(snap.id, snap.data()) : null;
+    if (!branch) throw new Error("지사 정보를 찾을 수 없습니다.");
+    if (!branch.requestedPhone) throw new Error("아직 소팀장의 승인 요청이 없습니다.");
+    if (branch.requestedPhone !== branch.managerPhone) {
+      throw new Error(`신청 번호가 사전 등록 번호와 달라 승인할 수 없습니다. 번호를 수정하거나 거절하세요.`);
+    }
+    await setDoc(ref, { approvalStatus: "APPROVED", approvedAt: Date.now(), phoneMatched: true, updatedAt: serverTimestamp() }, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function rejectManager(branchId) {
+  try { await setDoc(doc(db, "branches", branchId), { approvalStatus: "REJECTED", updatedAt: serverTimestamp() }, { merge: true }); return { ok: true }; }
+  catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function deleteBranch(branchId) {
+  try { await deleteDoc(doc(db, "branches", branchId)); return { ok: true }; }
+  catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 차량 ---------------- */
+export async function listVehicles(branchId) {
+  const snap = await getDocs(query(collection(db, "vehicles"), where("branchId", "==", branchId)));
+  return snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)));
+}
+export async function getVehicle(vehicleId) {
+  const snap = await getDoc(doc(db, "vehicles", vehicleId));
+  return snap.exists() ? parseVehicle(snap.id, snap.data()) : null;
+}
+
+export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput, driverNameInput, phoneInput, pin, active) {
+  try {
+    const callsign = String(callsignInput || "").trim(), area = String(areaInput || "").trim();
+    const driverName = String(driverNameInput || "").trim() || null, phone = normalizePhone(phoneInput);
+    if (!callsign) throw new Error("호출부호를 입력하세요. (예: 592호)");
+    if (callsign.length > 20) throw new Error("호출부호가 너무 깁니다.");
+    if (area.length > 20) throw new Error("담당지역이 너무 깁니다.");
+    if (!isValidPhone(phone)) throw new Error("대상자 핸드폰 번호를 정확히 입력하세요.");
+    if (pin != null && pin !== "" && !/^\d{4}$/.test(pin)) throw new Error("PIN은 숫자 4자리입니다.");
+    const isNew = !vehicleId;
+    const ref = isNew ? doc(collection(db, "vehicles")) : doc(db, "vehicles", vehicleId);
+    const existing = isNew ? null : await getDoc(ref);
+    const phoneChanged = existing && existing.exists() && safeStr(existing.data().phone) !== phone;
+    const data = { branchId, callsign, area, driverName, phone, active: !!active, updatedAt: serverTimestamp() };
+    if (isNew) { data.createdAt = serverTimestamp(); data.registered = false; data.registeredAt = null; data.fcmToken = null; data.pinHash = null; }
+    if (pin != null) data.pinHash = pin === "" ? null : await pinHash(pin);
+    if (phoneChanged) { data.registered = false; data.registeredAt = null; data.fcmToken = null; }
+    await setDoc(ref, data, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function deleteVehicle(vehicleId) {
+  try { await deleteDoc(doc(db, "vehicles", vehicleId)); return { ok: true }; }
+  catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 체크리스트 항목 ---------------- */
+export async function listTemplates() {
+  const snap = await getDocs(collection(db, "checklist_templates"));
+  return snap.docs.map((d) => parseChecklistItem(d.id, d.data())).filter(Boolean).sort((a, b) => a.order - b.order);
+}
+export async function saveTemplate(itemId, textInput, order, active) {
+  try {
+    const text = String(textInput || "").trim();
+    if (!text) throw new Error("항목 내용을 입력하세요.");
+    const isNew = !itemId;
+    const ref = isNew ? doc(collection(db, "checklist_templates")) : doc(db, "checklist_templates", itemId);
+    const data = { text, order: Number(order) || 0, active: !!active, updatedAt: serverTimestamp() };
+    if (isNew) data.createdAt = serverTimestamp();
+    await setDoc(ref, data, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function seedDefaultTemplates() {
+  try {
+    const snap = await getDocs(collection(db, "checklist_templates"));
+    if (!snap.empty) throw new Error("이미 체크리스트 항목이 있습니다.");
+    const batch = writeBatch(db);
+    DEFAULT_CHECKLIST.forEach((text, i) => {
+      batch.set(doc(collection(db, "checklist_templates")), {
+        text, order: i + 1, active: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 날짜별 알림 일정 ---------------- */
+const scheduleId = (branchId, date) => `${branchId}_${date}`;
+export async function getSchedule(branchId, date) {
+  const snap = await getDoc(doc(db, "daily_schedules", scheduleId(branchId, date)));
+  return snap.exists() ? parseSchedule(snap.id, snap.data()) : null;
+}
+
+export async function saveSchedule(branchId, date, time, mode, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
+  try {
+    if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    if (!isValidTime(time)) throw new Error("시각 형식이 올바르지 않습니다. (예: 04:30)");
+    if (repeatIntervalMinutes < 5) throw new Error("재알림 간격은 최소 5분입니다. (GitHub Actions 무료 Cron 최소 주기)");
+    if (maxRepeatCount < 0 || maxRepeatCount > 12) throw new Error("최대 재알림 횟수는 0~12회 사이로 정하세요.");
+    const messages = normalizeSafetyMessages(safetyMessages);
+    await setDoc(doc(db, "daily_schedules", scheduleId(branchId, date)), {
+      branchId, date, time, mode, rangeStart: null, rangeEnd: null, safetyMessages: messages,
+      repeatIntervalMinutes, maxRepeatCount, repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export async function saveScheduleBatch(branchIds, date, time, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
+  try {
+    const targets = [...new Set((branchIds || []).map((s) => String(s).trim()).filter(Boolean))];
+    if (!targets.length) throw new Error("발송 대상 소팀을 1개 이상 선택하세요.");
+    if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    if (!isValidTime(time)) throw new Error("시각 형식이 올바르지 않습니다. (예: 04:30)");
+    if (date === today() && (parseMinutes(time) || 0) <= nowMinutes()) {
+      throw new Error("오늘은 이미 지난 시각입니다. 더 늦은 시각을 선택하거나 내일 날짜를 선택하세요.");
+    }
+    if (repeatIntervalMinutes < 5) throw new Error("재알림 간격은 최소 5분입니다.");
+    if (maxRepeatCount < 0 || maxRepeatCount > 12) throw new Error("최대 재알림 횟수는 0~12회 사이로 정하세요.");
+    const messages = normalizeSafetyMessages(safetyMessages);
+    const succeeded = [], failed = [];
+    for (const branchId of targets) {
+      try {
+        const existing = await getSchedule(branchId, date).catch(() => null);
+        if (existing && existing.status === "sent") { failed.push([branchId, "이미 발송 완료된 날짜입니다."]); continue; }
+        await setDoc(doc(db, "daily_schedules", scheduleId(branchId, date)), {
+          branchId, date, time, mode: "manual", rangeStart: null, rangeEnd: null, safetyMessages: messages,
+          repeatIntervalMinutes, maxRepeatCount, repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null,
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        succeeded.push(branchId);
+      } catch (e) { failed.push([branchId, routeError(e)]); }
+    }
+    return { ok: true, succeeded, failed };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export async function generateRandomSchedules(branchId, startTime, endTime, fromDate, daysCount, safetyMessages, repeatIntervalMinutes = 5, maxRepeatCount = 6) {
+  try {
+    const s = parseMinutes(startTime), e = parseMinutes(endTime);
+    if (s == null || e == null) throw new Error("시간 형식이 올바르지 않습니다.");
+    if (s > e) throw new Error("시작 시각이 종료 시각보다 늦습니다.");
+    if (e - s < 1) throw new Error("랜덤 시각을 만들려면 시간 범위를 2분 이상으로 넓혀 주세요.");
+    if (!isValidDate(fromDate)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    const messages = normalizeSafetyMessages(safetyMessages);
+    const t0 = today(), nowMin = nowMinutes();
+    let prevTime = null;
+    try { const prev = await getSchedule(branchId, minusDay(fromDate)); prevTime = prev ? prev.time : null; } catch {}
+    const created = [];
+    const batch = writeBatch(db);
+    let writes = 0;
+    for (let i = 0; i < daysCount; i++) {
+      const date = plusDays(fromDate, i);
+      let existing = null;
+      try { existing = await getSchedule(branchId, date); } catch {}
+      if (existing && existing.status === "sent") { prevTime = existing.time; continue; }
+      const lo = date === t0 ? Math.max(s, nowMin + 5) : s;
+      if (lo > e) { prevTime = existing ? existing.time : prevTime; continue; }
+      const rnd = () => Math.floor(Math.random() * (e - lo + 1)) + lo;
+      let candidate = rnd(), tries = 0;
+      while (formatMinutes(candidate) === prevTime && tries < 40) { candidate = rnd(); tries++; }
+      if (formatMinutes(candidate) === prevTime) candidate = candidate >= e ? lo : candidate + 1;
+      const t = formatMinutes(candidate); prevTime = t;
+      batch.set(doc(db, "daily_schedules", scheduleId(branchId, date)), {
+        branchId, date, time: t, mode: "random", rangeStart: startTime, rangeEnd: endTime, safetyMessages: messages,
+        repeatIntervalMinutes: Math.max(5, repeatIntervalMinutes), maxRepeatCount: Math.min(12, Math.max(0, maxRepeatCount)),
+        repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      writes++;
+      created.push({ date, time: t });
+    }
+    if (writes > 0) await batch.commit();
+    if (!created.length) throw new Error("생성한 일정이 없습니다. 오늘은 남은 시간이 없거나 모든 날짜가 이미 발송되었습니다.");
+    return { ok: true, created };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 제출 ---------------- */
+const submissionId = (branchId, date, vehicleId) => `${branchId}_${date}_${vehicleId}`;
+export async function getSubmission(branchId, date, vehicleId) {
+  const snap = await getDoc(doc(db, "submissions", submissionId(branchId, date, vehicleId)));
+  return snap.exists() ? parseSubmission(snap.id, snap.data()) : null;
+}
+export async function listVehicleSubmissions(branchId, vehicleId, maxCount = 14) {
+  const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("vehicleId", "==", vehicleId)));
+  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean).sort((a, b) => b.date.localeCompare(a.date)).slice(0, maxCount);
+}
+export async function listSubmissionsOfBranchOnDate(branchId, date) {
+  const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("date", "==", date)));
+  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+}
+export async function listSubmissionsOnDate(date) {
+  const snap = await getDocs(query(collection(db, "submissions"), where("date", "==", date)));
+  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+}
+
+export async function submitChecklist(session, payload) {
+  try {
+    const branchId = session.branchId, vehicleId = session.vehicleId;
+    if (!branchId || !vehicleId) throw new Error("소속 지사/차량 정보가 없습니다.");
+    const worker = String(payload.workerName || "").trim();
+    if (!worker) throw new Error("BP근무자 이름을 입력해야 제출할 수 있습니다.");
+    if (worker.length > 30) throw new Error("BP근무자 이름이 너무 깁니다.");
+    const msgs = payload.safetyMessages || [];
+    if (!msgs.length) throw new Error("안전 문구가 없습니다.");
+    if (msgs.length > MAX_SAFETY_MESSAGES) throw new Error(`안전 문구는 최대 ${MAX_SAFETY_MESSAGES}개까지입니다.`);
+    const indices = [...new Set(payload.checkedMessageIndices || [])].filter((i) => Number.isInteger(i) && i >= 0 && i < msgs.length).sort((a, b) => a - b);
+    if (indices.length !== msgs.length) throw new Error("모든 안전 문구를 체크해야 제출할 수 있습니다.");
+    const normalizedConfirm = String(payload.confirmText || "").replace(/\s/g, "");
+    if (normalizedConfirm !== CONFIRM_TEXT) throw new Error(`정확히 '${CONFIRM_TEXT}'를 입력해야 제출할 수 있습니다.`);
+    const weather = String(payload.weather || "").trim();
+    if (!weather) throw new Error("오늘의 날씨·환경을 선택하세요.");
+    const photo = payload.photoBase64 && payload.photoBase64.trim() ? payload.photoBase64 : null;
+    if (PHOTO_REQUIRED_WEATHERS.includes(weather) && !photo) throw new Error(`${weather} 선택 시 현장 사진을 촬영해 첨부해야 제출할 수 있습니다.`);
+    if (photo && photo.length > MAX_PHOTO_BASE64_CHARS) throw new Error("사진 용량이 너무 큽니다. 다시 촬영하거나 더 작은 사진을 선택하세요.");
+    const ref = doc(db, "submissions", submissionId(branchId, payload.date, vehicleId));
+    await setDoc(ref, {
+      branchId, vehicleId, callsign: payload.callsign, driverName: payload.driverName ?? null, date: payload.date,
+      checkedItemIds: payload.checkedItemIds || [], checkedItems: payload.checkedItems || [], memo: String(payload.memo || "").trim(),
+      safetyMessages: msgs, checkedMessageIndices: indices, safetyMessageChecked: true, confirmText: CONFIRM_TEXT,
+      scheduledTime: payload.scheduledTime ?? null, submittedAt: Date.now(), weather, photoBase64: photo, workerName: worker,
+    }, { merge: true });
+    await updateDoc(doc(db, "vehicles", vehicleId), { workerName: worker, updatedAt: serverTimestamp() }).catch(() => {});
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 안전 문구 템플릿 ---------------- */
+export async function listSafetyTemplates() {
+  const snap = await getDocs(collection(db, "safety_templates"));
+  const custom = snap.docs.map((d) => parseSafetyTemplate(d.id, d.data())).filter(Boolean).sort((a, b) => a.order - b.order);
+  return [...BUILT_IN_SAFETY_TEMPLATES.map((t) => ({ ...t, builtIn: true })), ...custom];
+}
+export async function saveSafetyTemplate(titleInput, messagesInput) {
+  try {
+    const title = String(titleInput || "").trim();
+    if (!title) throw new Error("템플릿 이름을 입력하세요. (예: 폭설, 한파)");
+    if (title.length > 30) throw new Error("템플릿 이름이 너무 깁니다.");
+    const messages = (messagesInput || []).map((s) => s.trim()).filter(Boolean).slice(0, MAX_SAFETY_MESSAGES);
+    if (!messages.length) throw new Error("저장할 안전 문구가 없습니다.");
+    const existing = (await getDocs(collection(db, "safety_templates"))).size;
+    await addDoc(collection(db, "safety_templates"), { title, messages, order: existing + 1, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function deleteSafetyTemplate(templateId) {
+  try {
+    if (templateId.startsWith("builtin_")) throw new Error("기본 제공 템플릿은 삭제할 수 없습니다.");
+    await deleteDoc(doc(db, "safety_templates", templateId));
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 배포 링크 / 발송 로그 ---------------- */
+export async function getApkDownloadUrl() {
+  try {
+    const s = await getDoc(doc(db, "system_config", "app_distribution"));
+    const url = s.exists() ? (safeStr(s.data().apkDownloadUrl) || "").trim() : "";
+    if (/^https?:\/\//.test(url)) return url;
+  } catch {}
+  try {
+    const s = await getDoc(doc(db, "system_config", "app_release"));
+    const url = s.exists() ? (safeStr(s.data().apkDownloadUrl) || "").trim() : "";
+    if (/^https?:\/\//.test(url)) return url;
+  } catch {}
+  return DEFAULT_APK_DOWNLOAD_URL;
+}
+export async function saveApkDownloadUrl(urlInput) {
+  try {
+    const url = String(urlInput || "").trim();
+    if (url && !/^http/.test(url)) throw new Error("다운로드 링크는 http 또는 https 로 시작해야 합니다.");
+    await setDoc(doc(db, "system_config", "app_distribution"), { apkDownloadUrl: url, updatedAt: serverTimestamp() }, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function listPushLogs(maxCount = 30) {
+  const snap = await getDocs(query(collection(db, "push_logs"), orderBy("sentAtMs", "desc"), qLimit(maxCount)));
+  return snap.docs.map((d) => parsePushLog(d.id, d.data())).filter(Boolean);
+}
+
+/* ---------------- 푸시 수신 기록 ---------------- */
+const receiptId = (date, branchId, vehicleId) => `${date}_${branchId}_${vehicleId}`;
+export async function listPushReceiptsOnDate(date) {
+  const snap = await getDocs(query(collection(db, "push_receipts"), where("date", "==", date)));
+  return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+}
+export async function getPushReceipt(date, branchId, vehicleId) {
+  const snap = await getDoc(doc(db, "push_receipts", receiptId(date, branchId, vehicleId)));
+  return snap.exists() ? parsePushReceipt(snap.id, snap.data()) : null;
+}
+export async function recordPushReceipt(session, date, scheduledTime, source, opened = false) {
+  try {
+    if (!session || session.role !== "vehicle" || !session.branchId || !session.vehicleId) return { ok: false };
+    if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    const ref = doc(db, "push_receipts", receiptId(date, session.branchId, session.vehicleId));
+    let snap = null;
+    try { snap = await getDoc(ref); } catch { snap = null; }
+    const now = Date.now();
+    if (!snap || !snap.exists()) {
+      const data = {
+        date, branchId: session.branchId, vehicleId: session.vehicleId, callsign: session.name,
+        scheduledTime: scheduledTime || "", receivedAtMs: now, receivedAt: serverTimestamp(), source, updatedAt: serverTimestamp(),
+      };
+      if (opened) data.openedAtMs = now;
+      try { await setDoc(ref, data); }
+      catch {
+        // 이미 문서가 있는데 읽기가 막힌 경우 → update 로 보강
+        const updates = { receivedAtMs: now, receivedAt: serverTimestamp(), source, updatedAt: serverTimestamp() };
+        if (opened) updates.openedAtMs = now;
+        await updateDoc(ref, updates);
+      }
+    } else {
+      const d = snap.data();
+      const updates = { updatedAt: serverTimestamp() };
+      let changed = false;
+      if (safeLong(d.receivedAtMs) == null) { updates.receivedAtMs = now; updates.receivedAt = serverTimestamp(); updates.source = source; changed = true; }
+      if (opened && safeLong(d.openedAtMs) == null) { updates.openedAtMs = now; changed = true; }
+      if (changed) await updateDoc(ref, updates);
+    }
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- CSV용 하루치 데이터 ---------------- */
+export async function loadCsvDayData(date, branches, onlyBranchId = null) {
+  const targetBranches = onlyBranchId ? branches.filter((b) => b.id === onlyBranchId) : branches;
+  const scheduleMap = new Map();
+  for (const b of targetBranches) {
+    try { scheduleMap.set(b.id, await getSchedule(b.id, date)); } catch { scheduleMap.set(b.id, null); }
+  }
+  let submissions = [];
+  try { submissions = onlyBranchId ? await listSubmissionsOfBranchOnDate(onlyBranchId, date) : await listSubmissionsOnDate(date); } catch {}
+  let receipts = [];
+  try {
+    const qy = onlyBranchId
+      ? query(collection(db, "push_receipts"), where("branchId", "==", onlyBranchId), where("date", "==", date))
+      : query(collection(db, "push_receipts"), where("date", "==", date));
+    const snap = await getDocs(qy);
+    receipts = snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+  } catch {}
+  return { date, schedules: scheduleMap, submissions, receipts };
+}
+
+/* ---------------- 배포 관리 (app_release) ---------------- */
+export async function getAppRelease() {
+  const snap = await getDoc(doc(db, "system_config", "app_release"));
+  return snap.exists() ? parseAppRelease(snap.data()) : null;
+}
+export async function saveAppRelease({ latestVersionCode, latestVersionName, minRequiredVersionCode, apkDownloadUrl, sha256Hex, forceUpdate, releaseNotes }) {
+  try {
+    const code = Number(latestVersionCode);
+    if (!Number.isInteger(code) || code < 1) throw new Error("새 버전 번호(versionCode)는 1 이상이어야 합니다.");
+    const versionName = String(latestVersionName || "").trim();
+    if (!versionName) throw new Error("새 버전 이름을 입력하세요. (예: 1.0.6)");
+    if (versionName.length > 30) throw new Error("버전 이름이 너무 깁니다.");
+    const minCode = Number(minRequiredVersionCode) || 1;
+    if (minCode < 1) throw new Error("최소 요구 버전은 1 이상이어야 합니다.");
+    if (minCode > code) throw new Error("최소 요구 버전은 새 버전 번호보다 클 수 없습니다.");
+    const url = String(apkDownloadUrl || "").trim();
+    if (!url.startsWith("https://") || url.length < 12) throw new Error("다운로드 링크는 https:// 로 시작해야 합니다.");
+    const sha = String(sha256Hex || "").trim().toLowerCase();
+    if (sha && !/^[0-9a-f]{64}$/.test(sha)) throw new Error("SHA-256 은 64자리 16진수 값이어야 합니다.");
+    const notes = String(releaseNotes || "").trim();
+    if (notes.length > 1000) throw new Error("변경 사항은 1000자 이내로 적어주세요.");
+    await setDoc(doc(db, "system_config", "app_release"), {
+      latestVersionCode: code, latestVersionName: versionName, minRequiredVersionCode: minCode,
+      apkDownloadUrl: url, sha256: sha, forceUpdate: !!forceUpdate, releaseNotes: notes,
+      // ⚠ updatedAt 은 반드시 숫자(epoch millis) — Timestamp 로 저장하면 구버전 앱이 시작 직후 종료됩니다(v1.0.4 사고).
+      updatedAt: Date.now(),
+    });
+    await setDoc(doc(db, "system_config", "app_distribution"), { apkDownloadUrl: url, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- 보안 정책 / 차단 / 감사 로그 ---------------- */
+export async function getSecurityPolicy() {
+  const snap = await getDoc(doc(db, "system_config", "security_policy"));
+  return snap.exists() ? parseSecurityPolicy(snap.data()) : null;
+}
+export function observeSecurityPolicy(cb) {
+  return onSnapshot(doc(db, "system_config", "security_policy"), (snap) => {
+    let p = null;
+    try { p = snap.exists() ? parseSecurityPolicy(snap.data()) : null; } catch {}
+    cb(p);
+  }, (err) => { console.warn("observeSecurityPolicy", err && err.code); });
+}
+export async function setMaintenanceMode(enabled) {
+  try {
+    const prev = await getSecurityPolicy().catch(() => null);
+    await setDoc(doc(db, "system_config", "security_policy"), {
+      maintenanceMode: !!enabled, lastReadAt: prev ? prev.lastReadAt : 0, updatedAt: Date.now(),
+    });
+    await writeAuditLog("maintenance_mode", "master", enabled ? "마스터 전용 잠금 모드 켬" : "마스터 전용 잠금 모드 끔");
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function markSecurityLogsRead() {
+  try {
+    const prev = await getSecurityPolicy().catch(() => null);
+    await setDoc(doc(db, "system_config", "security_policy"), {
+      maintenanceMode: prev ? prev.maintenanceMode : false, lastReadAt: Date.now(), updatedAt: Date.now(),
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function listSecurityAuditLogs(maxCount = 50) {
+  const snap = await getDocs(query(collection(db, "security_audit_logs"), orderBy("createdAt", "desc"), qLimit(maxCount)));
+  return snap.docs.map((d) => parseAuditLog(d.id, d.data())).filter(Boolean);
+}
+export function observeSecurityAuditLogs(cb, maxCount = 20) {
+  return onSnapshot(query(collection(db, "security_audit_logs"), orderBy("createdAt", "desc"), qLimit(maxCount)), (snap) => {
+    let list = [];
+    try { list = snap.docs.map((d) => parseAuditLog(d.id, d.data())).filter(Boolean); } catch {}
+    cb(list);
+  }, (err) => { console.warn("observeSecurityAuditLogs", err && err.code); });
+}
+export async function listSecurityBlocks(session) {
+  try {
+    let qy;
+    if (session.role === "master" || session.role === "hq") qy = collection(db, "security_blocks");
+    else if (session.role === "branch_manager") qy = query(collection(db, "security_blocks"), where("branchId", "==", session.branchId || ""));
+    else return [];
+    const snap = await getDocs(qy);
+    return snap.docs.map((d) => parseSecurityBlock(d.id, d.data())).filter(Boolean).sort((a, b) => b.blockedAt - a.blockedAt);
+  } catch (e) { console.warn("listSecurityBlocks", e && e.code); return []; }
+}
+export function canUnlockBlock(block, session) {
+  if (!session) return false;
+  if (session.role === "master") return true;
+  if (session.role === "hq") return ["hq", "branch_manager", "vehicle"].includes(block.targetRole);
+  if (session.role === "branch_manager") return block.targetRole === "vehicle" && !!block.branchId && block.branchId === session.branchId;
+  return false;
+}
+export async function unlockSecurityBlock(block, session) {
+  try {
+    if (!canUnlockBlock(block, session)) throw new Error("이 차단은 해제할 권한이 없습니다. 마스터에게 요청하세요.");
+    await updateDoc(doc(db, "security_blocks", block.uid), { active: false, unlockedAt: Date.now(), unlockedByRole: session.role });
+    await writeAuditLog("unlocked_by_admin", block.targetRole,
+      `${session.name}(${session.role})가 자동 잠금 해제 · 대상 UID ${block.uid.slice(0, 8)}… · 사유 ${block.reason}`);
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+export { signOut };

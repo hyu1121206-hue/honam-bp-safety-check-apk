@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#092049">
+  <title>호남안전ON · 설치 및 시작</title>
+  <meta name="description" content="호남안전ON — 안드로이드 앱(APK) 또는 아이폰 웹앱(PWA)으로 바로 시작하세요.">
+  <link rel="icon" href="./assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <style>
+    :root {
+      --navy: #092049;
+      --royal: #003594;
+      --lightblue: #99CBFA;
+      --bg: #F2F6FC;
+      --card: #FFFFFF;
+      --text: #10203A;
+      --muted: #5A6B85;
+      --green: #0F7B36;
+      --green-bg: #E3F6E8;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    .hero {
+      background: linear-gradient(160deg, var(--navy) 0%, #102E63 55%, var(--royal) 100%);
+      color: #fff;
+      padding: 28px 20px 68px;
+      text-align: center;
+    }
+    .hero .logo {
+      display: block;
+      margin: 0 auto 14px;
+      width: min(240px, 70vw);
+      height: auto;
+    }
+    .hero h1 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.5px; }
+    .hero p { margin: 8px 0 0; color: var(--lightblue); font-size: 14px; }
+    .wrap { max-width: 560px; margin: -46px auto 0; padding: 0 16px 40px; }
+    .card {
+      background: var(--card);
+      border-radius: 18px;
+      padding: 18px;
+      box-shadow: 0 6px 24px rgba(9, 32, 73, 0.10);
+      margin-bottom: 14px;
+    }
+    .detect {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--royal);
+      margin-bottom: 14px;
+    }
+    .detect .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--royal); flex: none;
+    }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 62px;
+      border-radius: 14px;
+      text-decoration: none;
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.3px;
+      padding: 12px 16px;
+      transition: transform .08s ease, box-shadow .15s ease;
+    }
+    .btn:active { transform: scale(0.985); }
+    .btn .emoji { font-size: 24px; line-height: 1; }
+    .btn-sub { display: block; font-size: 12px; font-weight: 600; opacity: .85; margin-top: 2px; }
+    .btn-android {
+      background: var(--navy);
+      color: #fff;
+      box-shadow: 0 6px 16px rgba(9, 32, 73, 0.28);
+      margin-bottom: 12px;
+    }
+    .btn-iphone {
+      background: var(--royal);
+      color: #fff;
+      box-shadow: 0 6px 16px rgba(0, 53, 148, 0.28);
+    }
+    .btn.recommended { outline: 3px solid var(--lightblue); outline-offset: 2px; }
+    .rec-badge {
+      display: inline-block;
+      margin: 0 0 6px auto;
+      background: var(--green-bg);
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 800;
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+    .rec-row { display: flex; justify-content: flex-end; }
+    h2 {
+      font-size: 16px;
+      font-weight: 800;
+      margin: 0 0 10px;
+      color: var(--navy);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    ol.steps { margin: 0; padding-left: 20px; font-size: 14px; color: var(--text); }
+    ol.steps li { margin: 5px 0; }
+    .note {
+      font-size: 12.5px;
+      color: var(--muted);
+      background: #F4F8FF;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-top: 10px;
+    }
+    .note b { color: var(--royal); }
+    .foot {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 18px;
+    }
+    .pill {
+      display: inline-block;
+      background: #E1ECFF;
+      color: var(--royal);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: 999px;
+      margin-right: 4px;
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <img class="logo" src="./assets/adt-logo-white.png" alt="ADT캡스">
+    <h1>호남안전ON</h1>
+    <p>매일 다른 시간 · 안전 문구 확인 · 체크리스트 제출</p>
+  </header>
+
+  <main class="wrap">
+    <section class="card" aria-label="내 기기에 맞는 앱 선택">
+      <div class="detect"><span class="dot"></span><span id="deviceBadge">접속 기기를 확인하는 중…</span></div>
+
+      <div class="rec-row"><span class="rec-badge" id="recAndroid" hidden>이 기기 추천</span></div>
+      <a class="btn btn-android" id="btnAndroid"
+         href="https://raw.githubusercontent.com/hyu1121206-hue/honam-bp-safety-check-apk/main/dist/honam-safety-on.apk"
+         rel="noopener">
+        <span class="emoji" aria-hidden="true">🤖</span>
+        <span>안드로이드(Android) 앱 다운로드
+          <span class="btn-sub">APK 파일 설치 · 안드로이드 폰 전용</span>
+        </span>
+      </a>
+
+      <div class="rec-row"><span class="rec-badge" id="recIphone" hidden>이 기기 추천</span></div>
+      <a class="btn btn-iphone" id="btnIphone" href="./app/" rel="noopener">
+        <span class="emoji" aria-hidden="true">🍎</span>
+        <span>아이폰(iPhone) 웹앱 바로 시작
+          <span class="btn-sub">설치 없이 Safari에서 열고 홈 화면에 추가</span>
+        </span>
+      </a>
+
+      <p class="note">
+        <b>안드로이드</b>는 APK를 내려받아 설치하면 매일 정해진 시각에 알림(푸시)이 울립니다.<br>
+        <b>아이폰</b>은 앱 설치 없이 Safari 웹앱으로 체크리스트 제출·관리를 이용합니다. 아이폰 웹앱은 실시간 체크리스트 제출·관리를 지원하며, 알림은 홈 화면에 추가한 뒤 아이폰 설정에서 확인해야 합니다(안드로이드 앱 푸시와 동일하지 않습니다).
+      </p>
+    </section>
+
+    <section class="card" aria-label="안드로이드 설치 안내">
+      <h2><span class="pill">안드로이드</span> 설치 안내</h2>
+      <ol class="steps">
+        <li>위 <b>안드로이드 앱 다운로드(APK)</b> 버튼을 눌러 파일을 내려받습니다.</li>
+        <li>다운로드 알림을 누르거나 [내 파일 → 다운로드]에서 <b>honam-safety-on.apk</b>를 엽니다.</li>
+        <li>“출처를 알 수 없는 앱 허용” 안내가 나오면 <b>설정 → 허용</b>을 눌러 설치를 계속합니다.</li>
+        <li>이미 이전 버전이 설치돼 있으면 <b>업데이트</b>로 덮어 설치됩니다. (기존 로그인 정보 유지)</li>
+        <li>설치 후 앱을 열고 받은 안내 문자에 따라 <b>관리자 로그인</b> 또는 <b>차량 가입/입장</b>을 진행합니다.</li>
+      </ol>
+    </section>
+
+    <section class="card" aria-label="아이폰 웹앱 설치 안내">
+      <h2><span class="pill">아이폰</span> 웹앱 홈 화면에 추가</h2>
+      <ol class="steps">
+        <li>위 <b>아이폰 웹앱 바로 시작</b> 버튼을 눌러 <b>Safari</b>에서 엽니다.</li>
+        <li>하단 가운데 <b>공유 버튼(□↑)</b>을 누릅니다.</li>
+        <li>목록에서 <b>홈 화면에 추가</b>를 누르고 오른쪽 위 <b>추가</b>를 누릅니다.</li>
+        <li>홈 화면의 <b>호남안전ON</b> 아이콘으로 실행하면 앱처럼 전체 화면으로 열립니다.</li>
+        <li>알림은 홈 화면에 추가한 뒤 아이폰 설정의 알림 권한을 허용해야 받을 수 있습니다.</li>
+      </ol>
+      <p class="note">아이폰은 App Store 설치 없이 <b>무료</b>로 바로 사용할 수 있습니다. 안드로이드 폰은 위 APK 설치를 권장합니다.</p>
+    </section>
+
+    <p class="foot">ADT캡스 남원지사 안전관리 · 호남안전ON</p>
+  </main>
+
+  <script>
+    (function () {
+      var ua = navigator.userAgent || '';
+      var isAndroid = /Android/i.test(ua);
+      var isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      var isKakao = /KAKAOTALK/i.test(ua);
+      var badge = document.getElementById('deviceBadge');
+      var btnA = document.getElementById('btnAndroid');
+      var btnI = document.getElementById('btnIphone');
+
+      if (isAndroid) {
+        badge.textContent = '안드로이드 기기로 접속하셨습니다 · 안드로이드 앱(APK)을 추천합니다';
+        document.getElementById('recAndroid').hidden = false;
+        btnA.classList.add('recommended');
+      } else if (isIOS) {
+        badge.textContent = '아이폰(iPhone)으로 접속하셨습니다 · 아이폰 웹앱을 추천합니다';
+        document.getElementById('recIphone').hidden = false;
+        btnI.classList.add('recommended');
+      } else {
+        badge.textContent = 'PC/기타 기기로 접속하셨습니다 · 아래에서 사용할 기기를 골라 주세요';
+      }
+
+      if (isKakao) {
+        var tips = document.querySelectorAll('.note');
+        if (tips.length) {
+          tips[0].innerHTML += '<br><b>카카오톡 안에서 열었다면</b> 오른쪽 위 … 버튼을 눌러 <b>다른 브라우저로 열기(Safari/Chrome)</b>로 여세요. 카카오톡 내장 브라우저에서는 다운로드·설치가 제한될 수 있습니다.';
+        }
+      }
+
+      btnA.addEventListener('click', function () {
+        if (isKakao) {
+          alert('카카오톡 안에서는 APK 다운로드가 제한될 수 있습니다.\n오른쪽 위 … 버튼 → 다른 브라우저로 열기를 눌러 Chrome에서 여세요.');
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

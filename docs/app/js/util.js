@@ -1,0 +1,405 @@
+// 공용 유틸 — DOM 생성(항상 textContent 사용), 시간·전화번호·해시·CSV·사진 압축
+import {
+  SALT, MAX_SAFETY_MESSAGES, CONFIRM_TEXT, DEFAULT_SAFETY_MESSAGES,
+} from "./config.js";
+
+/* ---------------- DOM (사용자 데이터는 textContent 로만 렌더) ---------------- */
+export function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k === "on") { for (const [ev, fn] of Object.entries(v)) node.addEventListener(ev, fn); }
+      else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+      else if (k === "dataset") Object.assign(node.dataset, v);
+      else if (k === "value") node.value = v;
+      else if (k === "checked" || k === "disabled" || k === "selected" || k === "hidden" || k === "readOnly" || k === "required") node[k] = !!v;
+      else if (k === "cols" || k === "rows") node[k] = v;
+      else node.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  append(node, children);
+  return node;
+}
+
+function append(node, children) {
+  for (const c of children) {
+    if (c == null || c === false) continue;
+    if (Array.isArray(c)) append(node, c);
+    else if (c instanceof Node) node.appendChild(c);
+    else node.appendChild(document.createTextNode(String(c)));
+  }
+}
+
+export function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
+
+export function pill(text, color = "gray") {
+  return el("span", { class: `pill pill-${color}`, text });
+}
+export const Pill = {
+  green: (t) => pill(t, "green"), red: (t) => pill(t, "red"), blue: (t) => pill(t, "blue"),
+  amber: (t) => pill(t, "amber"), gray: (t) => pill(t, "gray"),
+};
+
+export function card(...children) { return el("section", { class: "card" }, ...children); }
+export function field(label, input, hint) {
+  return el("label", { class: "field" }, el("span", { class: "field-label", text: label }), input,
+    hint ? el("span", { class: "field-hint", text: hint }) : null);
+}
+export function textInput(props = {}) { return el("input", { type: "text", class: "input", ...props }); }
+export function textArea(props = {}) { return el("textarea", { class: "input textarea", ...props }); }
+export function button(label, onClick, kind = "primary", extra = {}) {
+  return el("button", { type: "button", class: `btn btn-${kind}`, on: { click: onClick }, text: label, ...extra });
+}
+export function banner(text, kind = "error") {
+  if (!text) return null;
+  return el("div", { class: `banner banner-${kind}`, text });
+}
+
+/* ---------------- 토스트 / 모달 ---------------- */
+let toastTimer = null;
+export function toast(text, kind = "info") {
+  const host = document.getElementById("toastHost");
+  if (!host) return;
+  clear(host);
+  host.appendChild(el("div", { class: `toast toast-${kind}`, text }));
+  host.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { host.hidden = true; clear(host); }, 3200);
+}
+
+export function showModal({ title, body, actions = [], dismissable = true, onClose }) {
+  const root = document.getElementById("modalRoot");
+  const overlay = el("div", { class: "modal-overlay" });
+  const close = (result) => {
+    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    if (onClose) onClose(result);
+  };
+  const dialog = el("div", { class: "modal", role: "dialog", "aria-modal": "true" });
+  dialog.appendChild(el("h3", { class: "modal-title", text: title || "" }));
+  const bodyEl = el("div", { class: "modal-body" });
+  if (typeof body === "string") bodyEl.appendChild(el("p", { class: "pre", text: body }));
+  else if (body) append(bodyEl, [body]);
+  dialog.appendChild(bodyEl);
+  if (actions.length) {
+    const actionsEl = el("div", { class: "modal-actions" });
+    for (const a of actions) {
+      const b = el("button", {
+        type: "button",
+        class: `btn btn-${a.kind || (a.primary ? "primary" : a.danger ? "danger" : "outline")}`,
+        text: a.label,
+        disabled: !!a.disabled,
+        on: {
+          click: async () => {
+            if (a.onClick) {
+              b.disabled = true;
+              try { const keep = await a.onClick({ close }); if (keep !== true) close(a.value); }
+              finally { b.disabled = false; }
+            } else close(a.value);
+          },
+        },
+      });
+      actionsEl.appendChild(b);
+    }
+    dialog.appendChild(actionsEl);
+  }
+  overlay.appendChild(dialog);
+  if (dismissable) overlay.addEventListener("click", (e) => { if (e.target === overlay) close(null); });
+  root.appendChild(overlay);
+  return { close, overlay, dialog };
+}
+
+export function confirmDialog(title, message, { okLabel = "확인", cancelLabel = "취소", danger = false } = {}) {
+  return new Promise((resolve) => {
+    showModal({
+      title, body: message,
+      actions: [
+        { label: cancelLabel, kind: "outline", onClick: () => resolve(false) },
+        { label: okLabel, kind: danger ? "danger" : "primary", onClick: () => resolve(true) },
+      ],
+      onClose: (v) => { if (v == null || v === undefined) resolve(false); },
+    });
+  });
+}
+
+/* ---------------- 시간 유틸 (Android TimeUtils 와 동일 규칙) ---------------- */
+const pad2 = (n) => String(n).padStart(2, "0");
+export function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function parseDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || "");
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+  return d;
+}
+function fmtDate(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+export function isValidDate(s) { return !!parseDate(s); }
+export function plusDays(date, days) { const d = parseDate(date); if (!d) return date; d.setDate(d.getDate() + days); return fmtDate(d); }
+export function minusDay(date) { return plusDays(date, -1); }
+export function parseMinutes(t) {
+  const p = String(t || "").trim().split(":");
+  if (p.length !== 2) return null;
+  const h = Number(p[0]), m = Number(p[1]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+export function isValidTime(t) { return typeof t === "string" && t.length === 5 && parseMinutes(t) != null; }
+export function formatMinutes(total) {
+  const t = ((total % 1440) + 1440) % 1440;
+  return `${pad2(Math.floor(t / 60))}:${pad2(t % 60)}`;
+}
+export function monthKey(date) { return String(date).slice(0, 7); }
+export function monthLabel(date) {
+  const d = parseDate(date);
+  return d ? `${d.getFullYear()}년 ${d.getMonth() + 1}월` : date;
+}
+export function monthStart(date) { return monthKey(date) + "-01"; }
+export function plusMonths(date, months) {
+  const d = parseDate(monthStart(date)); if (!d) return date;
+  d.setMonth(d.getMonth() + months); d.setDate(1); return fmtDate(d);
+}
+export function daysOfMonth(date) {
+  const first = parseDate(monthStart(date)); if (!first) return [];
+  const y = first.getFullYear(), m = first.getMonth();
+  const last = new Date(y, m + 1, 0).getDate();
+  const out = [];
+  for (let i = 1; i <= last; i++) out.push(`${y}-${pad2(m + 1)}-${pad2(i)}`);
+  return out;
+}
+export function nowMinutes() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
+export function formatStamp(ms) {
+  const v = safeLong(ms); if (!v || v <= 0) return "";
+  const d = new Date(v);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+export function formatClock(ms) {
+  const v = safeLong(ms); if (!v || v < 0) return "";
+  const d = new Date(v);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+export function fullDateTime(ms) {
+  const v = safeLong(ms); if (!v || v <= 0) return "";
+  const d = new Date(v);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+const WD = ["일", "월", "화", "수", "목", "금", "토"];
+export function dayLabel(date) {
+  const d = parseDate(date); if (!d) return date;
+  const t = parseDate(today());
+  const diff = Math.round((d - t) / 86400000);
+  const prefix = diff === 0 ? "오늘 · " : diff === 1 ? "내일 · " : diff === -1 ? "어제 · " : "";
+  return `${prefix}${d.getMonth() + 1}월 ${d.getDate()}일 (${WD[d.getDay()]})`;
+}
+
+/* ---------------- 타입 관대 파싱 (Android safeLong/safeString/safeBool 동등) ---------------- */
+export function safeLong(v) {
+  try {
+    if (v == null) return null;
+    if (typeof v === "number" && Number.isFinite(v)) return Math.trunc(v);
+    if (typeof v === "bigint") return Number(v);
+    if (typeof v === "string") { const n = Number(v.trim()); return Number.isFinite(n) ? Math.trunc(n) : null; }
+    if (typeof v === "object") {
+      if (typeof v.toMillis === "function") return v.toMillis();
+      if (typeof v.seconds === "number") return v.seconds * 1000 + Math.floor((v.nanoseconds || 0) / 1e6);
+      if (v instanceof Date) return v.getTime();
+    }
+    return null;
+  } catch { return null; }
+}
+export function safeStr(v) {
+  if (v == null) return null;
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return null;
+}
+export function safeBool(v) { return typeof v === "boolean" ? v : null; }
+export function safeStrList(v) { return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; }
+export function safeIntList(v) { return Array.isArray(v) ? v.map((x) => (typeof x === "number" ? Math.trunc(x) : null)).filter((x) => x != null) : []; }
+
+/* ---------------- 전화번호 / 소팀명 / 호출부호 ---------------- */
+export function normalizePhone(raw) {
+  let d = String(raw || "").replace(/\D/g, "");
+  if (d.startsWith("82") && !d.startsWith("820")) d = "0" + d.slice(2);
+  return d;
+}
+export function isValidPhone(d) { return /^0\d{8,10}$/.test(d || ""); }
+export function prettyPhone(d) {
+  const s = String(d || "");
+  if (s.length === 11) return `${s.slice(0, 3)}-${s.slice(3, 7)}-${s.slice(7)}`;
+  if (s.length === 10) return `${s.slice(0, 3)}-${s.slice(3, 6)}-${s.slice(6)}`;
+  return s;
+}
+export function toTeamName(rawInput) {
+  let s = String(rawInput || "").trim();
+  if (!s) return "BP소팀";
+  if (s.endsWith("BP소팀")) return s;
+  for (const suffix of ["BP소팀장", "소팀장", "지사장", "지사", "소팀", "팀"]) {
+    if (s.endsWith(suffix)) { s = s.slice(0, -suffix.length).trim(); break; }
+  }
+  if (s.endsWith("BP")) s = s.slice(0, -2).trim();
+  if (!s) return "BP소팀";
+  if (s.endsWith("BP소팀")) return s;
+  return s + "BP소팀";
+}
+export function callSignsMatch(a, b) {
+  const x = String(a || "").trim().replace(/\s/g, ""), y = String(b || "").trim().replace(/\s/g, "");
+  if (!x || !y) return false;
+  return x === y || x + "호" === y || y + "호" === x;
+}
+export function formatCallSign(c) {
+  const s = String(c || "").trim();
+  if (!s) return "";
+  return s.endsWith("호") ? s : s + "호";
+}
+export function displayTarget(callsign, area) {
+  const base = formatCallSign(callsign);
+  return area ? `${base} [${area}]` : base;
+}
+export function isConfirmValid(input) { return String(input || "").replace(/\s/g, "") === CONFIRM_TEXT; }
+export function isConfirmTextValid(input) { return String(input || "").replace(/\s/g, "") === CONFIRM_TEXT; }
+export function normalizeSafetyMessages(list) {
+  const cleaned = (list || []).map((s) => String(s || "").trim()).filter(Boolean).slice(0, MAX_SAFETY_MESSAGES);
+  return cleaned.length ? cleaned : [...DEFAULT_SAFETY_MESSAGES];
+}
+export function packSafetyMessages(candidates) {
+  const cleaned = (candidates || []).map((s) => String(s || "").trim()).filter(Boolean);
+  if (cleaned.length <= MAX_SAFETY_MESSAGES) return cleaned;
+  const head = cleaned.slice(0, MAX_SAFETY_MESSAGES - 1);
+  const rest = cleaned.slice(MAX_SAFETY_MESSAGES - 1).join(" / ");
+  return [...head, rest];
+}
+export function monthDateFilter(dates) { return dates.filter((d) => d <= today()); }
+
+/* ---------------- SHA-256 (WebCrypto) ---------------- */
+export async function sha256Hex(text) {
+  const data = new TextEncoder().encode(text);
+  const buf = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export const pinHash = (pin) => sha256Hex(`pin:${SALT}:${pin}`);
+export const phoneHash = (phone) => sha256Hex(`phone:${SALT}:${phone}`);
+export const passwordHash = (pw) => sha256Hex(`pw:${SALT}:${pw}`);
+
+/* ---------------- 사진 압축 (긴 변 800px · JPEG Base64) ---------------- */
+export function photoSrc(b64) {
+  if (!b64) return "";
+  return b64.startsWith("data:") ? b64 : `data:image/jpeg;base64,${b64}`;
+}
+
+export function compressImage(file, maxSide = 800) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("사진을 읽지 못했습니다."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("사진 형식을 읽지 못했습니다."));
+      img.onload = () => {
+        try {
+          let w = img.naturalWidth, h = img.naturalHeight;
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w; canvas.height = h;
+          canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+          let quality = 0.82;
+          let dataUrl = canvas.toDataURL("image/jpeg", quality);
+          // Firestore 문서 한도(1MB) 안전 범위: Base64 600,000자 이하로 맞춤
+          let tries = 0;
+          while (dataUrl.length - "data:image/jpeg;base64,".length > 600000 && tries < 6) {
+            quality -= 0.12;
+            dataUrl = canvas.toDataURL("image/jpeg", Math.max(0.35, quality));
+            tries++;
+          }
+          resolve(dataUrl.split(",")[1] || "");
+        } catch (e) { reject(new Error("사진을 압축하지 못했습니다.")); }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/* ---------------- CSV (Android CsvExporter 와 동일 열 구성 · UTF-8 BOM) ---------------- */
+const CSV_HEADERS = [
+  "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호",
+  "예정 발송 시각", "수신 시각", "수신 확인 방법", "제출 상태",
+  "제출시각", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
+];
+function csvRow(cols) { return cols.map((c) => `"${String(c == null ? "" : c).replace(/"/g, '""')}"`).join(",") + "\r\n"; }
+export function sanitizeFileName(raw) { return String(raw).replace(/[\\/:*?"<>|\s]/g, "_").replace(/^_+|_+$/g, ""); }
+export function periodFileName(branch, periodKey) {
+  const scope = branch ? sanitizeFileName(branch.displayTeamName) + "_" : "";
+  return `호남안전ON_안전점검_${scope}${periodKey}.csv`;
+}
+export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
+  const branchName = new Map(branches.map((b) => [b.id, b.displayTeamName]));
+  const scopeLabel = branches.length === 1 ? branches[0].displayTeamName : "전체BP소팀";
+  const first = dates[0] || "", last = dates[dates.length - 1] || "";
+  const periodText = dates.length <= 1 ? first : `${first} ~ ${last} (${dates.length}일)`;
+  let sb = "";
+  sb += csvRow(["호남안전ON 안전점검 결과", `BP소팀: ${scopeLabel}`, `기간: ${periodText}`]);
+  sb += csvRow(CSV_HEADERS);
+  const activeVehicles = vehicles.filter((v) => v.active)
+    .sort((a, b) => (branchName.get(a.branchId) || a.branchId).localeCompare(branchName.get(b.branchId) || b.branchId) || String(a.callsign).localeCompare(String(b.callsign)));
+  for (const date of dates) {
+    const day = dataByDate[date] || { schedules: new Map(), submissions: [], receipts: [] };
+    const subMap = new Map(day.submissions.map((s) => [s.branchId + "_" + s.vehicleId, s]));
+    const recMap = new Map(day.receipts.map((r) => [r.branchId + "_" + r.vehicleId, r]));
+    for (const v of activeVehicles) {
+      const key = v.branchId + "_" + v.id;
+      const sub = subMap.get(key);
+      const sched = day.schedules instanceof Map ? day.schedules.get(v.branchId) : (day.schedules || {})[v.branchId];
+      const rec = recMap.get(key);
+      const sent = sched && sched.isSent;
+      const status = sub ? "제출 완료" : rec ? "수신 대기" : sent ? "미수신" : "미발송";
+      const scheduledTime = (sched && sched.time) || (sub && sub.scheduledTime) || "";
+      const receivedAt = rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+      sb += csvRow([
+        date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
+        scheduledTime, receivedAt, rec ? rec.sourceLabel : "", status,
+        sub ? fullDateTime(sub.submittedAt) : "", sub ? sub.workerName : "",
+        sub ? `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}` : "",
+        sub ? sub.confirmText : "", sub ? sub.weather : "", sub ? sub.memo : "",
+        sub && sub.hasPhoto ? "있음" : "없음",
+      ]);
+    }
+  }
+  return sb;
+}
+export function downloadBlob(filename, content, mime = "text/csv;charset=utf-8") {
+  const blob = new Blob(["\uFEFF" + content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: filename, style: { display: "none" } });
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+}
+
+export async function shareText(title, body) {
+  try {
+    if (navigator.share) { await navigator.share({ title, text: body }); return true; }
+  } catch (e) { if (e && e.name === "AbortError") return true; }
+  try {
+    await navigator.clipboard.writeText(body);
+    toast("문구를 복사했습니다. 카카오톡 등에 붙여넣어 보내세요.", "ok");
+  } catch { toast("복사하지 못했습니다. 문구를 길게 눌러 복사하세요.", "error"); }
+  return true;
+}
+export async function copyText(label, body) {
+  try { await navigator.clipboard.writeText(body); toast(`${label} 문구를 복사했습니다.`, "ok"); }
+  catch { toast("복사하지 못했습니다.", "error"); }
+}
+export function smsHref(phone, body) {
+  return `sms:${normalizePhone(phone)}?body=${encodeURIComponent(body)}`;
+}
+export function routeError(e, fallback = "오류가 발생했습니다.") {
+  const raw = (e && (e.message || e.code)) ? `${e.code || ""} ${e.message || ""}`.trim() : "";
+  if (/permission-denied/i.test(raw)) return "권한이 없어 실행할 수 없습니다. (관리자 권한·승인 상태를 확인하세요)";
+  if (/unavailable|network|offline/i.test(raw)) return "네트워크에 연결되지 않아 처리하지 못했습니다.";
+  if (/missing or insufficient permissions/i.test(raw)) return "권한이 없어 실행할 수 없습니다.";
+  return raw || fallback;
+}
