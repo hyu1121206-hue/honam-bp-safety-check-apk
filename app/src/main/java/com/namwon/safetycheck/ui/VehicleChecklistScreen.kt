@@ -1,7 +1,12 @@
 package com.namwon.safetycheck.ui
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
+import android.os.CancellationSignal
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,12 +59,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.namwon.safetycheck.data.CONFIRM_TEXT
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.ChecklistItem
 import com.namwon.safetycheck.data.DEFAULT_SAFETY_MESSAGES
 import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.LocalAlarmScheduler
+import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PHOTO_REQUIRED_WEATHERS
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyNews
@@ -74,8 +82,11 @@ import com.namwon.safetycheck.data.isConfirmTextValid
 import com.namwon.safetycheck.util.PhotoUtils
 import com.namwon.safetycheck.util.josaIga
 import com.namwon.safetycheck.util.managerRoleLabel
+import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** v1.1.0: 차량 화면 4개 탭 (홈 · 안전체크 · 안전뉴스 · 제출기록) */
 private enum class VehicleTab(val label: String, val icon: String) {
@@ -92,6 +103,7 @@ private data class VehicleLoad(
     val submissions: List<CheckSubmission>,
     val history: List<CheckSubmission>,
     val branchName: String,
+    val newsView: NewsView? = null,
 )
 
 /** 안전체크 작성 폼 상태 (회차 다이얼로그가 열릴 때마다 새로 생성 → BP근무자 빈칸 시작) */
@@ -151,6 +163,12 @@ fun VehicleChecklistScreen(
     // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
     var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
     var playingNews by remember { mutableStateOf<SafetyNewsItem?>(null) }
+    // v1.1.1: 오늘 내 안전 뉴스 시청 기록 · 주행 중(GPS 15km/h 이상) 차단 / 정차 확인 체크 폴백
+    var newsView by remember { mutableStateOf<NewsView?>(null) }
+    var blockedSpeedKmh by remember { mutableStateOf<Float?>(null) }
+    var stationaryItem by remember { mutableStateOf<SafetyNewsItem?>(null) }
+    var speedCheckItem by remember { mutableStateOf<SafetyNewsItem?>(null) }
+    var pendingNewsItem by remember { mutableStateOf<SafetyNewsItem?>(null) }
 
     LaunchedEffect(reloadKey) {
         if (branchId == null || vehicleId == null) {
@@ -167,13 +185,15 @@ fun VehicleChecklistScreen(
             val hist = repo.listVehicleSubmissions(branchId, vehicleId, 14)
             // 차량 역할은 자기 지사 문서 1건만 조회 가능(firestore.rules) — 실패해도 화면은 그대로 동작
             val br = runCatching { repo.getBranch(branchId) }.getOrNull()
+            // v1.1.1: 오늘 내 안전 뉴스 시청 기록(재생 열람 횟수)
+            val nv = runCatching { repo.getNewsView(today, branchId, vehicleId) }.getOrNull()
             // 앞으로 7일 로컬 백업 알람 동기화 (FCM 지연/누락 대비) — 그날 예약이 여러 건이면 모두 등록
             val upcoming = (0..6).flatMap { i ->
                 runCatching { repo.listSchedulesOnDate(branchId, TimeUtils.plusDays(today, i.toLong())) }
                     .getOrDefault(emptyList())
             }.map { it.date to it.time }
             runCatching { LocalAlarmScheduler.sync(context, upcoming) }
-            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty())
+            VehicleLoad(v, t, scs, subs, hist, br?.name.orEmpty(), nv)
         }.onSuccess { load ->
             vehicle = load.vehicle
             templates = load.templates
@@ -181,6 +201,7 @@ fun VehicleChecklistScreen(
             submissions = load.submissions
             history = load.history
             branchName = load.branchName
+            newsView = load.newsView
             message = null
             val sentSched = load.schedules.filter { it.isSent }.maxByOrNull { it.sentAt ?: 0L }
             if (sentSched != null) {
@@ -265,6 +286,49 @@ fun VehicleChecklistScreen(
         if (openSingleIfOne && unsubmittedRounds.size == 1) openRoundDialog(unsubmittedRounds.first(), true)
     }
 
+    // v1.1.1: 위치 권한 요청 결과 → 허용되면 GPS 속도 측정, 거절되면 '정차 중입니다' 확인 체크로 폴백
+    val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true || result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        val item = pendingNewsItem
+        pendingNewsItem = null
+        if (item != null) {
+            if (granted) speedCheckItem = item else stationaryItem = item
+        }
+    }
+
+    // 실제 재생 모달을 열 때마다 news_views viewCount +1 · videoIds 추가 (재생 열람 횟수 기준)
+    val startPlayNews: (SafetyNewsItem) -> Unit = { item ->
+        playingNews = item
+        scope.launch {
+            val vid = item.videoId.ifBlank {
+                Regex("v=([A-Za-z0-9_-]{11})").find(item.youtubeUrl)?.groupValues?.getOrNull(1) ?: ""
+            }
+            val res = runCatching { repo.recordNewsView(session, today, vid, item.title, vehicle?.callsign ?: session.name) }.getOrNull()
+            res?.onSuccess { nv -> newsView = nv }
+        }
+    }
+
+    // '▶ 공식 영상 재생' → 2단계 안전 체크: GPS 속도 확인(>=15km/h 차단) · 확인 불가 시 정차 확인 체크
+    val requestNewsPlay: (SafetyNewsItem) -> Unit = { item ->
+        if (hasLocationPermission(context)) {
+            speedCheckItem = item
+        } else {
+            pendingNewsItem = item
+            locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+
+    LaunchedEffect(speedCheckItem) {
+        val item = speedCheckItem ?: return@LaunchedEffect
+        val kmh = measureSpeedKmh(context)
+        speedCheckItem = null
+        when {
+            kmh == null -> stationaryItem = item
+            kmh >= DRIVING_SPEED_KMH -> blockedSpeedKmh = kmh
+            else -> startPlayNews(item)
+        }
+    }
+
     Scaffold(
         topBar = {
             Column {
@@ -304,7 +368,8 @@ fun VehicleChecklistScreen(
                 )
                 VehicleTab.NEWS -> NewsTabContent(
                     news = safetyNews,
-                    onPlay = { item -> playingNews = item },
+                    newsView = newsView,
+                    onPlay = requestNewsPlay,
                 )
                 VehicleTab.HISTORY -> HistoryTabContent(history = history)
             }
@@ -336,6 +401,18 @@ fun VehicleChecklistScreen(
 
     playingNews?.let { item ->
         YoutubePlayerDialog(item = item, onDismiss = { playingNews = null })
+    }
+
+    // v1.1.1: 주행 중 차단 경고 · 정차 확인 체크 폴백 팝업
+    val blockedKmh = blockedSpeedKmh
+    if (blockedKmh != null) {
+        DrivingBlockedDialog(kmh = blockedKmh, onDismiss = { blockedSpeedKmh = null })
+    }
+    stationaryItem?.let { item ->
+        StationaryConfirmDialog(
+            onPlay = { stationaryItem = null; startPlayNews(item) },
+            onDismiss = { stationaryItem = null },
+        )
     }
 }
 
@@ -633,6 +710,7 @@ private fun CheckListTabContent(
 @Composable
 private fun NewsTabContent(
     news: SafetyNews?,
+    newsView: NewsView?,
     onPlay: (SafetyNewsItem) -> Unit,
 ) {
     val context = LocalContext.current
@@ -665,6 +743,25 @@ private fun NewsTabContent(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
             )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "※ 재생 열람 횟수 기준 · 주행 중(GPS ${DRIVING_SPEED_KMH.toInt()}km/h 이상)에는 재생이 자동 차단됩니다",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (newsView != null && newsView.viewCount > 0) {
+                StatusPill("오늘 내 시청 ${newsView.summary}", PillBlueBg, PillBlueFg)
+                Text(
+                    "최근 재생 ${TimeUtils.formatClock(newsView.lastViewedAtMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                StatusPill("오늘 내 시청 0건 (0회)", PillGrayBg, PillGrayFg)
+            }
         }
         Spacer(Modifier.height(10.dp))
         if (items.isEmpty()) {
@@ -1262,6 +1359,121 @@ private fun YoutubePlayerDialog(
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("닫기", color = Color.White)
                 }
+            }
+        }
+    }
+}
+
+/* ======================= v1.1.1: 주행 중 안전 뉴스 영상 시청 차단 ======================= */
+
+/** 주행 중 차단 기준 속도(km/h) — 이 값 이상이면 재생을 차단합니다 */
+private const val DRIVING_SPEED_KMH = 15f
+
+private fun hasLocationPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+/**
+ * 현재 위치 속도를 km/h 로 측정합니다.
+ *  - GPS(없으면 NETWORK) 프로바이더로 현재 위치를 요청하고, 위치에 속도(hasSpeed)가 있을 때만 값을 돌려줍니다.
+ *  - 권한 없음·위치 꺼짐·시간 초과·속도 없음·SecurityException 등은 모두 null → '정차 중입니다' 확인 체크로 폴백.
+ */
+private suspend fun measureSpeedKmh(context: Context): Float? {
+    if (!hasLocationPermission(context)) return null
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val providers = ArrayList<String>()
+    runCatching { if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) providers.add(LocationManager.GPS_PROVIDER) }
+    runCatching { if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) providers.add(LocationManager.NETWORK_PROVIDER) }
+    for (p in providers) {
+        val kmh = currentSpeedKmhOnce(context, lm, p, 6000L)
+        if (kmh != null) return kmh
+    }
+    return null
+}
+
+private suspend fun currentSpeedKmhOnce(context: Context, lm: LocationManager, provider: String, timeoutMs: Long): Float? =
+    withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine<Float?> { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { runCatching { signal.cancel() } }
+            try {
+                LocationManagerCompat.getCurrentLocation(
+                    lm, provider, signal, ContextCompat.getMainExecutor(context)
+                ) { loc ->
+                    if (cont.isActive) {
+                        val sp = loc?.speed
+                        val kmh = if (loc != null && loc.hasSpeed() && sp != null && !sp.isNaN() && sp >= 0f) sp * 3.6f else null
+                        cont.resume(kmh)
+                    }
+                }
+            } catch (e: SecurityException) {
+                if (cont.isActive) cont.resume(null)
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+/** 🚫 주행 중(GPS 15km/h 이상) 영상 시청 차단 경고 팝업 */
+@Composable
+private fun DrivingBlockedDialog(kmh: Float, onDismiss: () -> Unit) {
+    val shown = Math.round(kmh * 10f) / 10f
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(16.dp), color = Color.White, contentColor = Color(0xFF111827)) {
+            Column(Modifier.padding(18.dp)) {
+                Text("🚫 주행 중 영상 시청 차단", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PillRedFg)
+                Spacer(Modifier.height(10.dp))
+                Surface(color = PillRedBg, contentColor = PillRedFg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "🚫 주행 중에는 안전 뉴스 영상을 시청할 수 없습니다. 안전한 곳에 정차한 뒤 시청해 주세요.",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "현재 감지 속도: ${shown} km/h (기준 ${DRIVING_SPEED_KMH.toInt()} km/h 이상)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PillRedFg,
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("확인") }
+            }
+        }
+    }
+}
+
+/** 정차 확인 체크 폴백 팝업 — 체크해야 [영상 재생] 버튼이 활성화됩니다 */
+@Composable
+private fun StationaryConfirmDialog(onPlay: () -> Unit, onDismiss: () -> Unit) {
+    var checked by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(16.dp), color = Color.White, contentColor = Color(0xFF111827)) {
+            Column(Modifier.padding(18.dp)) {
+                Text("정차 확인", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Surface(color = PillAmberBg, contentColor = PillAmberFg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "현재 이동 속도를 확인할 수 없습니다. 안전한 곳에 정차 중인가요?",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { checked = !checked },
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = { checked = it })
+                    Text("네, 정차 중입니다 (운전 중 아님)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onPlay, enabled = checked, modifier = Modifier.fillMaxWidth()) { Text("영상 재생") }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
             }
         }
     }

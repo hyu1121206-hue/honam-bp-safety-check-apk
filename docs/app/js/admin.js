@@ -5,6 +5,7 @@ import {
   dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
   monthLabel, monthKey, plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob,
   routeError, photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
+  newsViewBadge, newsViewRecentLine,
 } from "./util.js";
 import * as core from "./core.js";
 import { renderChecklistEditor } from "./checklist.js";
@@ -61,7 +62,7 @@ export async function renderAdmin(root, { session, onLogout }) {
 
 /* ================= 현황 (마스터·본부 공용) ================= */
 async function renderOverviewTab(host, token) {
-  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], csvMode: "daily", csvBusy: false, csvError: null };
+  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], csvMode: "daily", csvBusy: false, csvError: null };
 
   const load = async () => {
     state.loading = true; state.message = null;
@@ -73,7 +74,8 @@ async function renderOverviewTab(host, token) {
       const schedMap = new Map();
       for (const b of bs.filter((x) => x.active)) schedMap.set(b.id, await core.getSchedule(b.id, state.date).catch(() => null));
       const recs = await core.listPushReceiptsOnDate(state.date).catch(() => []);
-      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs;
+      const nvs = await core.listNewsViewsOnDate(state.date).catch(() => []);
+      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs;
     } catch (e) { state.message = routeError(e); }
     state.loading = false; render();
   };
@@ -134,6 +136,7 @@ async function renderOverviewTab(host, token) {
     const activeIds = new Set(activeVehicles.map((v) => v.id));
     const submittedIds = new Set(state.submissions.map((s) => s.vehicleId).filter((id) => activeIds.has(id)));
     const receiptByVehicle = new Map(state.receipts.map((r) => [r.vehicleId, r]));
+    const newsViewByVehicle = new Map((state.newsViews || []).map((n) => [n.vehicleId, n]));
     const total = activeVehicles.length, done = submittedIds.size;
     const receivedCount = activeVehicles.filter((v) => receiptByVehicle.has(v.id)).length;
     const sentVehicleIds = activeVehicles.filter((v) => { const s = state.schedules.get(v.branchId); return s && s.isSent; }).map((v) => v.id);
@@ -194,6 +197,12 @@ async function renderOverviewTab(host, token) {
           el("strong", { text: v.displayCallSign + (v.driverName ? " · " + v.driverName : "") }),
           el("div", { class: "small", style: { color: receipt ? "var(--royal)" : "var(--muted)" }, text: `${schedTextV} · ${recvText}` }),
         ]);
+        const nv = newsViewByVehicle.get(v.id) || null;
+        const newsRecent = newsViewRecentLine(nv);
+        info.appendChild(el("div", { class: "row row-wrap mt6" }, [
+          newsViewBadge(nv),
+          newsRecent ? el("span", { class: "small muted", text: newsRecent }) : null,
+        ]));
         if (sub) {
           info.appendChild(el("div", { class: "small", style: { color: "var(--green)" }, text: `제출 ${formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName || "-"} · 문구 ${sub.checkedMessageIndices.length}/${sub.safetyMessages.length} 체크 · ${sub.confirmText}` }));
           const allSubs = subsByVehicle.get(v.id) || [];

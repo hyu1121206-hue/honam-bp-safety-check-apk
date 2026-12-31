@@ -50,6 +50,7 @@ import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.HqAdmin
 import com.namwon.safetycheck.data.JoinMessages
+import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
@@ -118,6 +119,7 @@ private data class OverviewLoad(
     val submissions: List<CheckSubmission>,
     val schedules: Map<String, DailySchedule?>,
     val receipts: List<PushReceipt>,
+    val newsViews: List<NewsView> = emptyList(),
 )
 
 @Composable
@@ -129,6 +131,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     var schedules by remember { mutableStateOf<Map<String, DailySchedule?>>(emptyMap()) }
     var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
+    // v1.1.1: 날짜별 차량 안전 뉴스 시청 기록
+    var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -149,13 +153,15 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 b.id to runCatching { repo.getSchedule(b.id, date) }.getOrNull()
             }
             val recs = runCatching { repo.listPushReceiptsOnDate(date) }.getOrDefault(emptyList())
-            OverviewLoad(bs, vMap, subs, schedMap, recs)
+            val nvs = runCatching { repo.listNewsViewsOnDate(date) }.getOrDefault(emptyList())
+            OverviewLoad(bs, vMap, subs, schedMap, recs, nvs)
         }.onSuccess { load ->
             branches = load.branches
             vehiclesByBranch = load.vehiclesByBranch
             submissions = load.submissions
             schedules = load.schedules
             receipts = load.receipts
+            newsViews = load.newsViews
         }.onFailure { message = it.message ?: "데이터를 불러오지 못했습니다." }
         loading = false
     }
@@ -165,6 +171,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
     val submittedIds = submissions.map { it.vehicleId }.filter { it in activeVehicleIds }.toSet()
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
+    // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/3건 (Y회) 배지)
+    val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
     val total = activeVehicles.size
     val done = submittedIds.size
     val receivedCount = activeVehicles.count { it.id in receiptByVehicle }
@@ -380,6 +388,18 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (receipt != null) PillBlueFg else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            // v1.1.1: 안전 뉴스 시청 배지 — 안전뉴스 X/3건 (Y회) / 미시청
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val nv = newsViewByVehicle[v.id]
+                                NewsViewBadge(nv)
+                                newsViewRecentText(nv)?.let { recent ->
+                                    Text(
+                                        recent,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             if (sub != null) {
                                 Text(
                                     "제출 ${TimeUtils.formatClock(sub.submittedAt)} · BP근무자 ${sub.workerName.ifBlank { "-" }} · 문구 ${sub.checkedMessageIndices.size}/${sub.safetyMessages.size} 체크 · ${sub.confirmText}",

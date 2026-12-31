@@ -1,11 +1,12 @@
-// 차량(호출부) 화면 — v1.1.0: 4개 탭(홈 · 안전체크 · 안전뉴스 · 제출기록) · 알림 회차별 독립 제출 (관리 기능 없음)
+// 차량(호출부) 화면 — v1.1.1: 4개 탭(홈 · 안전체크 · 안전뉴스 · 제출기록) · 알림 회차별 독립 제출 · 안전 뉴스 시청 횟수/주행 중 차단
 import {
   WEATHER_OPTIONS, PHOTO_REQUIRED_WEATHERS, CONFIRM_TEXT, DEFAULT_SAFETY_MESSAGES,
+  DRIVING_SPEED_LIMIT_KMH, NEWS_VIEW_TARGET,
 } from "./config.js";
 import {
   el, clear, card, banner, button, Pill, toast, dayLabel, today, formatClock, formatStamp,
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, routeError, showModal,
-  managerRoleLabel, josaIga,
+  managerRoleLabel, josaIga, newsViewSummary, newsViewDistinct,
 } from "./util.js";
 import * as core from "./core.js";
 import { buildWebPushCard, showPushOnboardingPrompt } from "./webpush.js";
@@ -35,11 +36,12 @@ export async function renderVehicle(root, { session, onLogout }) {
   const branchId = session.branchId, vehicleId = session.vehicleId;
 
   const state = {
-    vehicle: null, templates: [], schedules: [], submissions: [], history: [], news: null,
+    vehicle: null, templates: [], schedules: [], submissions: [], history: [], news: null, newsView: null,
     branchName: "", loading: true, message: null, info: null, tab: "home",
   };
   let dialogOpen = false;
   let pushPromptChecked = false;
+  let newsCheckBusy = false;
   let openCheckOnStart = false;
   try { openCheckOnStart = new URLSearchParams(location.search).get("push") === "1"; } catch { openCheckOnStart = false; }
 
@@ -71,7 +73,7 @@ export async function renderVehicle(root, { session, onLogout }) {
   async function load() {
     state.loading = true;
     try {
-      const [v, tAll, scs, subs, hist, news, branch] = await Promise.all([
+      const [v, tAll, scs, subs, hist, news, branch, newsView] = await Promise.all([
         core.getVehicle(vehicleId).catch(() => null),
         core.listTemplates().catch(() => []),
         // v1.1.0: 그날 알림 회차 전체(주간·야간 등) + 내 회차별 제출 문서 전체
@@ -81,12 +83,15 @@ export async function renderVehicle(root, { session, onLogout }) {
         core.getSafetyNews().catch(() => null),
         // v1.0.9: 소속 팀명으로 소팀장 호칭(예: 남원BP소팀장)을 표시하기 위해 자기 지사 문서 1건만 조회
         core.getBranch(branchId).catch(() => null),
+        // v1.1.1: 오늘 내 안전 뉴스 시청 기록(재생 열람 횟수)
+        core.getNewsView(todayStr, branchId, vehicleId).catch(() => null),
       ]);
       state.vehicle = v;
       state.branchName = (branch && branch.name) || "";
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
       state.schedules = scs || []; state.submissions = subs || []; state.history = hist || [];
       state.news = news;
+      state.newsView = newsView;
       state.message = null;
       const sent = state.schedules.filter((s) => s.isSent).sort((a, b) => (b.sentAt || 0) - (a.sentAt || 0))[0];
       if (sent) {
@@ -277,6 +282,8 @@ export async function renderVehicle(root, { session, onLogout }) {
   function renderNews() {
     const news = state.news;
     const items = (news && news.items) || [];
+    const nv = state.newsView;
+    const watched = nv && nv.viewCount > 0;
     bodyEl.appendChild(card(
       el("div", { class: "row row-between" }, [
         el("div", { class: "title", style: { margin: 0 }, text: "오늘의 안전 뉴스" }),
@@ -284,6 +291,11 @@ export async function renderVehicle(root, { session, onLogout }) {
       ]),
       el("div", { class: "small muted mt6", text: items.length ? `공식 방송사 뉴스 영상 ${items.length}건 · ${(news && news.date) || ""}` : "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다." }),
       el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }),
+      el("div", { class: "small muted mt6", text: `※ 재생 열람 횟수 기준 · 주행 중(GPS ${DRIVING_SPEED_LIMIT_KMH}km/h 이상)에는 재생이 자동 차단됩니다.` }),
+      el("div", { class: "row row-wrap mt6" }, [
+        watched ? Pill.blue(`오늘 내 시청 ${newsViewSummary(nv).split(" ")[0]} (${nv.viewCount}회)`) : Pill.gray("오늘 내 시청 0건 (0회)"),
+        watched ? el("span", { class: "small muted", text: `최근 재생 ${formatClock(nv.lastViewedAtMs)}` }) : null,
+      ]),
     ));
     if (!items.length) { bodyEl.appendChild(el("div", { class: "empty", text: "오늘의 안전 뉴스가 아직 없습니다." })); return; }
     const box = card();
@@ -296,7 +308,7 @@ export async function renderVehicle(root, { session, onLogout }) {
         ]),
         el("div", { class: "title mt6", style: { fontSize: "15px" }, text: item.title }),
         item.summary ? el("div", { class: "small", text: item.summary }) : null,
-        el("div", { class: "mt6" }, [button("▶ 공식 영상 재생", () => openNewsVideo(item), "primary", { class: "btn btn-primary btn-block" })]),
+        el("div", { class: "mt6" }, [button("▶ 공식 영상 재생", () => requestNewsPlay(item), "primary", { class: "btn btn-primary btn-block" })]),
         el("div", { class: "mt6" }, [el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "small", text: "유튜브 앱·브라우저에서 열기 ↗" })]),
       ]));
     });
@@ -575,8 +587,95 @@ export async function renderVehicle(root, { session, onLogout }) {
     draw();
   }
 
-  function openNewsVideo(item) {
-    const videoId = item.videoId || (() => { const m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(item.youtubeUrl || ""); return m ? m[1] : ""; })();
+  /* ---------------- v1.1.1: 주행 중(GPS 15km/h 이상) 영상 시청 자동 차단 + 정차 확인 폴백 ---------------- */
+  function resolveNewsVideoId(item) {
+    if (item && item.videoId) return item.videoId;
+    const m = /[?&]v=([A-Za-z0-9_-]{11})/.exec((item && item.youtubeUrl) || "");
+    return m ? m[1] : "";
+  }
+
+  // GPS 속도 측정: coords.speed(m/s) → km/h. 확인 불가(실내·터널·권한 거부·speed null)는 status "unknown"
+  function measureSpeedKmh() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== "function") {
+        resolve({ status: "unknown" }); return;
+      }
+      let done = false;
+      const finish = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
+      const timer = setTimeout(() => finish({ status: "unknown" }), 9000);
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const sp = pos && pos.coords ? pos.coords.speed : null;
+            if (typeof sp === "number" && Number.isFinite(sp) && sp >= 0) {
+              const kmh = Math.round(sp * 3.6 * 10) / 10;
+              finish({ status: kmh >= DRIVING_SPEED_LIMIT_KMH ? "moving" : "stopped", kmh });
+            } else finish({ status: "unknown" });
+          },
+          () => finish({ status: "unknown" }),
+          { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+        );
+      } catch { finish({ status: "unknown" }); }
+    });
+  }
+
+  async function requestNewsPlay(item) {
+    if (newsCheckBusy) return;
+    newsCheckBusy = true;
+    try {
+      const res = await measureSpeedKmh();
+      if (res.status === "moving") { showDrivingBlockedModal(res.kmh); return; }
+      if (res.status === "stopped") { playNewsAndRecord(item); return; }
+      showStationaryConfirmModal(item);
+    } finally { newsCheckBusy = false; }
+  }
+
+  function showDrivingBlockedModal(kmh) {
+    const body = el("div", {}, [
+      el("div", { class: "banner banner-error", style: { fontWeight: "800", margin: "0 0 8px", fontSize: "15px" }, text: "🚫 주행 중에는 안전 뉴스 영상을 시청할 수 없습니다. 안전한 곳에 정차한 뒤 시청해 주세요." }),
+      el("div", { class: "small", style: { fontWeight: "700", color: "var(--red)" }, text: `현재 감지 속도: ${kmh} km/h (기준 ${DRIVING_SPEED_LIMIT_KMH} km/h 이상)` }),
+    ]);
+    showModal({ title: "🚫 주행 중 영상 시청 차단", body, actions: [{ label: "확인", kind: "outline" }] });
+  }
+
+  function showStationaryConfirmModal(item) {
+    let checked = false;
+    const playBtn = el("button", { type: "button", class: "btn btn-primary btn-block btn-big", text: "영상 재생", disabled: true });
+    const chk = el("input", {
+      type: "checkbox",
+      on: { change: (e) => { checked = !!e.target.checked; playBtn.disabled = !checked; } },
+    });
+    const modal = showModal({
+      title: "정차 확인",
+      body: el("div", {}, [
+        el("div", { class: "banner banner-error", style: { fontWeight: "700", margin: "0 0 8px" }, text: "현재 이동 속도를 확인할 수 없습니다. 안전한 곳에 정차 중인가요?" }),
+        el("label", { class: "check-row" }, [chk, el("span", { class: "grow", text: "네, 정차 중입니다 (운전 중 아님)" })]),
+        el("div", { class: "mt10" }, [playBtn]),
+      ]),
+      actions: [{ label: "닫기", kind: "outline" }],
+    });
+    playBtn.addEventListener("click", () => { if (!checked) return; modal.close(); playNewsAndRecord(item); });
+  }
+
+  // 실제 재생 모달을 열 때마다 news_views viewCount +1 · videoIds 추가 (재생 열람 횟수 기준)
+  function playNewsAndRecord(item) {
+    const videoId = resolveNewsVideoId(item);
+    openNewsVideo(item, () => { if (state.tab === "news") render(); });
+    core.recordNewsView(session, {
+      date: todayStr, videoId, title: item.title,
+      callsign: (state.vehicle && state.vehicle.callsign) || session.name,
+    }).then((r) => {
+      if (r.ok && r.view) {
+        state.newsView = r.view;
+        if (state.tab === "news") render();
+      } else if (r && r.message) {
+        toast("시청 기록 저장 실패: " + r.message, "error");
+      }
+    }).catch(() => {});
+  }
+
+  function openNewsVideo(item, onClose) {
+    const videoId = resolveNewsVideoId(item);
     const body = el("div", {});
     body.appendChild(el("div", { class: "banner banner-error", style: { fontWeight: "700", margin: "0 0 8px" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }));
     if (videoId) {
@@ -593,7 +692,7 @@ export async function renderVehicle(root, { session, onLogout }) {
     body.appendChild(el("div", { class: "mt10" }, [
       el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "btn btn-outline btn-block", text: "유튜브 앱·브라우저에서 열기 ↗" }),
     ]));
-    showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }] });
+    showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }], onClose });
   }
 
   await load();

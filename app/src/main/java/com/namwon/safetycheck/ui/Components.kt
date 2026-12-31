@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.namwon.safetycheck.data.JoinMessages
+import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.util.PhotoUtils
@@ -138,6 +139,28 @@ fun StatusPill(text: String, container: Color, contentColor: Color) {
             fontWeight = FontWeight.Bold,
         )
     }
+}
+
+/** v1.1.1: 안전 뉴스 시청 배지 — 0회면 회색 '안전뉴스 미시청', 1건 이상이면 파란/초록 배지 */
+@Composable
+fun NewsViewBadge(newsView: NewsView?) {
+    val count = newsView?.viewCount ?: 0
+    if (count <= 0) {
+        StatusPill("안전뉴스 미시청", PillGrayBg, PillGrayFg)
+    } else {
+        val distinct = newsView?.distinctCount ?: 0
+        if (distinct >= 3) StatusPill("안전뉴스 ${distinct}/3건 (${count}회)", PillGreenBg, PillGreenFg)
+        else StatusPill("안전뉴스 ${distinct}/3건 (${count}회)", PillBlueBg, PillBlueFg)
+    }
+}
+
+/** v1.1.1: 최근 시청 한 줄 (예: "최근 시청 16:20 · 영상 제목") — 기록 없으면 null */
+fun newsViewRecentText(newsView: NewsView?): String? {
+    if (newsView == null || newsView.viewCount <= 0) return null
+    val t = TimeUtils.formatClock(newsView.lastViewedAtMs)
+    val title = newsView.lastVideoTitle.trim()
+    val short = if (title.length > 24) title.take(24) + "…" else title
+    return "최근 시청 ${t.ifBlank { "-" }}" + (if (short.isNotBlank()) " · $short" else "")
 }
 
 @Composable

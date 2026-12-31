@@ -271,6 +271,20 @@ export function parseSafetyNews(d) {
   return { date: safeStr(d.date) || "", updatedAt: safeLong(d.updatedAt), items };
 }
 
+/* ---------------- v1.1.1: 안전 뉴스 시청 횟수 (news_views/{date}_{branchId}_{vehicleId}) ---------------- */
+export function parseNewsView(id, d) {
+  if (!d) return null;
+  const date = safeStr(d.date), branchId = safeStr(d.branchId), vehicleId = safeStr(d.vehicleId);
+  if (!date || !branchId || !vehicleId) return null;
+  return {
+    id, date, branchId, vehicleId, callsign: safeStr(d.callsign) || "",
+    viewCount: Math.max(0, safeLong(d.viewCount) ?? 0),
+    videoIds: safeStrList(d.videoIds),
+    lastViewedAtMs: safeLong(d.lastViewedAtMs) ?? 0,
+    lastVideoTitle: safeStr(d.lastVideoTitle) || "",
+  };
+}
+
 /* ---------------- 인증 ---------------- */
 export async function ensureSignedIn() {
   if (auth.currentUser) return auth.currentUser.uid;
@@ -281,6 +295,17 @@ export async function ensureSignedIn() {
 export function onAuthChange(cb) { return onAuthStateChanged(auth, cb); }
 
 const bindingRef = (uid) => doc(db, "bindings", uid);
+/**
+ * v1.1.1: 로그인/입장 재시도 전 기존 바인딩 정리.
+ *  - 자동 로그인 OFF 등으로 로그인 화면에 왔는데 이전 차량 바인딩(role=vehicle)이 남아 있으면
+ *    규칙상 차량 역할은 vehicles 목록 조회가 막혀(PERMISSION_DENIED) [가입/입장] 재시도가 실패합니다.
+ *  - 자기 bindings/{uid} 삭제는 규칙상 항상 허용(request.auth.uid == uid)되므로 시도 전에 지워
+ *    로그인/재입장이 에러 없이 즉시 성공하게 합니다. (성공하면 saveBinding 이 다시 작성)
+ */
+async function clearOwnBinding(uid) {
+  if (!uid) return;
+  try { await deleteDoc(bindingRef(uid)); } catch {}
+}
 
 async function saveBinding(uid, role, name, phone, branchId, vehicleId, storedPinHash, enteredPin) {
   if (storedPinHash != null) {
@@ -447,6 +472,7 @@ async function loginAdminInternal(teamInput, nameInput, phoneInput, pinInput) {
   if (pin && !/^\d{4}$/.test(pin)) return { ok: false, message: "PIN은 숫자 4자리입니다. (PIN 없는 계정은 비워두세요)", credentialFailure: false };
   let uid;
   try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "로그인 준비 실패: " + routeError(e) }; }
+  await clearOwnBinding(uid);
   try {
     // 1) 본부 관리자
     const hqSnap = await getDoc(doc(db, "hq_admins", phone));
@@ -518,6 +544,7 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
   if (pin && !/^\d{4}$/.test(pin)) return { ok: false, message: "PIN은 숫자 4자리입니다. (PIN 없는 차량은 비워두세요)", credentialFailure: false };
   let uid;
   try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "가입 준비 실패: " + routeError(e) }; }
+  await clearOwnBinding(uid);
   try {
     const snap = await getDocs(query(collection(db, "vehicles"), where("phone", "==", phone), where("active", "==", true)));
     const matched = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).find((v) => callSignsMatch(v.callsign, callsign));
@@ -532,6 +559,11 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
     }).catch(() => {});
     return { ok: true, session: { uid, role: "vehicle", name: matched.callsign, phone, branchId: matched.branchId, vehicleId: matched.id } };
   } catch (e) {
+    const raw = `${(e && e.code) || ""} ${(e && e.message) || ""}`;
+    if (/permission-denied/i.test(raw)) {
+      // v1.1.1: 차량 로그인 화면에서 헷달리지 않도록 원인별 안내 (연속 실패 잠금 횟수에는 넣지 않음)
+      return { ok: false, credentialFailure: false, message: "가입 확인 중 일시적인 권한 오류가 발생했습니다. 잠시 후 [가입/입장]을 다시 눌러 주세요. 계속되면 지사팀장에게 문의하세요." };
+    }
     return { ok: false, message: "가입 실패: " + routeError(e) };
   }
 }
@@ -556,6 +588,7 @@ async function loginMasterInternal(nameInput, phoneInput, passwordInput) {
   if (!password) return { ok: false, message: "비밀번호를 입력하세요.", credentialFailure: false };
   let uid;
   try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "로그인 준비 실패: " + routeError(e) }; }
+  await clearOwnBinding(uid);
   try {
     await setDoc(bindingRef(uid), {
       role: "master", name, phone, phoneHash: await phoneHash(phone), passwordHash: await passwordHash(password),
@@ -1283,7 +1316,16 @@ export async function loadCsvDayData(date, branches, onlyBranchId = null) {
     const snap = await getDocs(qy);
     receipts = snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
   } catch {}
-  return { date, schedules: scheduleMap, submissions, receipts };
+  // v1.1.1: 안전 뉴스 시청 기록(건/회) — CSV '안전뉴스 시청(건/회)' 열
+  let newsViews = [];
+  try {
+    const qy = onlyBranchId
+      ? query(collection(db, "news_views"), where("branchId", "==", onlyBranchId), where("date", "==", date))
+      : query(collection(db, "news_views"), where("date", "==", date));
+    const snap = await getDocs(qy);
+    newsViews = snap.docs.map((d) => parseNewsView(d.id, d.data())).filter(Boolean);
+  } catch {}
+  return { date, schedules: scheduleMap, submissions, receipts, newsViews };
 }
 
 /* ---------------- 오늘의 안전 뉴스 (system_config/safety_news — 공개 읽기) ---------------- */
@@ -1292,6 +1334,56 @@ export async function getSafetyNews() {
     const snap = await getDoc(doc(db, "system_config", "safety_news"));
     return snap.exists() ? parseSafetyNews(snap.data()) : null;
   } catch { return null; }
+}
+
+/* ---------------- v1.1.1: 안전 뉴스 시청 횟수 기록/조회 ---------------- */
+export const newsViewDocId = (date, branchId, vehicleId) => `${date}_${branchId}_${vehicleId}`;
+export async function getNewsView(date, branchId, vehicleId) {
+  try {
+    const snap = await getDoc(doc(db, "news_views", newsViewDocId(date, branchId, vehicleId)));
+    return snap.exists() ? parseNewsView(snap.id, snap.data()) : null;
+  } catch { return null; }
+}
+/** 해당 날짜의 안전 뉴스 시청 기록 (onlyBranchId 있으면 그 지사만 · 마스터/본부는 전체) */
+export async function listNewsViewsOnDate(date, onlyBranchId = null) {
+  try {
+    const base = collection(db, "news_views");
+    const qy = onlyBranchId
+      ? query(base, where("branchId", "==", onlyBranchId), where("date", "==", date))
+      : query(base, where("date", "==", date));
+    const snap = await getDocs(qy);
+    return snap.docs.map((d) => parseNewsView(d.id, d.data())).filter(Boolean);
+  } catch { return []; }
+}
+/**
+ * 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 시청 기록을 +1 합니다.
+ *  - news_views/{date}_{branchId}_{vehicleId}: viewCount 누적, videoIds 중복 제거, lastViewedAtMs(숫자), lastVideoTitle
+ */
+export async function recordNewsView(session, { date, videoId, title, callsign }) {
+  try {
+    if (!session || session.role !== "vehicle" || !session.branchId || !session.vehicleId) {
+      return { ok: false, message: "차량 계정만 시청 기록을 남길 수 있습니다." };
+    }
+    if (!isValidDate(date)) throw new Error("날짜 형식이 올바르지 않습니다.");
+    const vid = String(videoId || "").trim().slice(0, 64);
+    if (!vid) throw new Error("영상 정보가 없습니다.");
+    const id = newsViewDocId(date, session.branchId, session.vehicleId);
+    const ref = doc(db, "news_views", id);
+    let prev = null;
+    try { const snap = await getDoc(ref); prev = snap.exists() ? parseNewsView(snap.id, snap.data()) : null; } catch { prev = null; }
+    const now = Date.now();
+    const videoIds = Array.from(new Set([...(prev ? prev.videoIds : []), vid])).slice(0, 50);
+    const data = {
+      date, branchId: session.branchId, vehicleId: session.vehicleId,
+      callsign: String((prev && prev.callsign) || callsign || session.name || "").slice(0, 40),
+      viewCount: (prev ? prev.viewCount : 0) + 1,
+      videoIds,
+      lastViewedAtMs: now,
+      lastVideoTitle: (String(title || "").trim() || (prev ? prev.lastVideoTitle : "")).slice(0, 200),
+    };
+    await setDoc(ref, data);
+    return { ok: true, view: parseNewsView(id, data) };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
 /* ---------------- 웹 푸시 구독 (web_push_subscriptions/{uid}) ---------------- */

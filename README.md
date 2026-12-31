@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.1.0 (versionCode 11)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.1.1 (versionCode 12)**
 >
 > 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
@@ -302,6 +302,13 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.1.1 (versionCode 12)** — 2026-12-31
+    - **안전 뉴스 시청 횟수 기록·관리자 표시**: 차량이 `안전뉴스` 탭에서 **`▶ 공식 영상 재생`**을 눌러 실제 재생 모달/플레이어를 열 때마다 Firestore **`news_views/{date}_{branchId}_{vehicleId}`** 에 `viewCount` +1, `videoIds`(중복 제거), `lastViewedAtMs`(숫자), `lastVideoTitle` 을 기록합니다(재생 열람 횟수 기준 — UI에 작은 안내 문구 표시). 소팀장 **`오늘 현황`** 및 마스터·본부 **`현황`** 탭의 각 차량 카드에 **`안전뉴스 X/3건 (Y회)`** 배지(0회면 회색 `안전뉴스 미시청`, 1건 이상 파란/초록 배지)와 최근 시청 시각·제목을 표시하며, 일별·월별 엑셀(CSV)에 **`안전뉴스 시청(건/회)`** 열을 추가했습니다.
+    - **주행 중 영상 시청 자동 차단(B안)**: `▶ 공식 영상 재생`을 누르면 2단계 안전 체크를 거칩니다. ① 웹 `navigator.geolocation.getCurrentPosition` + `coords.speed`(m/s→km/h) / Android `LocationManagerCompat.getCurrentLocation`(GPS→NETWORK, `ACCESS_COARSE_LOCATION`·`ACCESS_FINE_LOCATION`)로 속도를 측정해 **15km/h 이상이면 재생을 즉시 차단**하고 빨간 경고 팝업(현재 감지 속도 km/h 표시)을 띄웁니다. ② 실내·터널·위치 권한 거부·속도 `null` 등으로 확인할 수 없으면 **`현재 이동 속도를 확인할 수 없습니다. 안전한 곳에 정차 중인가요?`** 모달 + **`네, 정차 중입니다 (운전 중 아님)`** 체크를 해야만 `[영상 재생]` 버튼이 활성화됩니다. Android는 권한 거절·`SecurityException`·타임아웃 모두 크래시 없이 이 폴백으로 넘어갑니다.
+    - **`firestore.rules`**: `news_views/{docId}` 규칙 추가 — 차량 본인만 자기 문서 get/create/update(`viewCount == 이전 + 1` 강제, 다른 차량·다른 지사·다른 문서 ID는 403), 마스터·본부는 전체 get/list/delete, 소팀장은 자기 지사 문서만 get/list.
+    - **차량 재입장 버그 수정**: `자동 로그인` OFF 상태에서 기존 차량 바인딩(`bindings/{uid}` role=vehicle)이 남아 있을 때 `[가입/입장]`을 다시 누르면 `vehicles` 목록 조회가 규칙상 403(`PERMISSION_DENIED`)으로 막히던 문제를, 로그인/입장 시도 전 자기 바인딩을 먼저 삭제(`clearOwnBindingBeforeLogin` / `clearOwnBinding`)해 해결했습니다(웹앱·Android 공통). 차량 로그인 화면의 권한 오류 안내 문구도 원인을 알 수 있게 다듬었습니다.
+    - 웹앱 `sw.js` 캐시 `honam-safety-on-pwa-v111-1`, `APP_VERSION = "1.1.1"`.
+    - `system_config/app_release`: `latestVersionCode = 12`, `latestVersionName = "1.1.1"`, `updatedAt` 은 **숫자(epoch millis, integerValue)** 로 기록.
 - **v1.1.0 (versionCode 11)** — 2026-12-31
     - **차량 화면 4개 탭 분리(관리자 메뉴 0%)**: **`홈`**(오늘 대표 알림 시각 · 🔔 알림 받기(끄기 불가) · 오늘의 안전 메시지 카드(탭하면 안전체크 탭으로 이동, 미제출 회차가 1건이면 바로 작성창) · 오늘 회차별 제출 현황 요약) / **`안전체크`**(오늘 받은 알림 회차별 카드 목록 — `☀ 주간`·`🌙 야간` 배지 · 발송 시각 · 문구 요약 · 상태 배지. 미제출 카드는 **[▶ 안전체크 작성하기]**, 제출 완료 카드는 **[보기 / 수정]** → 작성·보기·수정 모달) / **`안전뉴스`**(오늘의 안전 뉴스 공식 방송사 영상 2~3건 · `※ 출발 전·정차 중에만 시청해 주세요`) / **`제출기록`**(내 최근 제출 기록).
     - **알림 회차별 독립 제출**: 그날 첫 예약(`{branchId}_{date}`)은 기존 하루 1건 문서 `{branchId}_{date}_{vehicleId}` 그대로(호환 유지), 추가 예약(`{branchId}_{date}_{HH:mm}`)은 `{branchId}_{date}_{HHmm}_{vehicleId}` 에 제출합니다. 제출 문서에 `scheduleId`·`scheduledTime` 을 저장하며, 새 알림 회차가 오면 `안전체크` 탭에 새 카드가 생기고 `BP근무자`는 다시 빈칸으로 시작합니다.

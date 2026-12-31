@@ -833,7 +833,59 @@ data class CsvDayData(
     val schedules: Map<String, DailySchedule?> = emptyMap(),
     val submissions: List<CheckSubmission> = emptyList(),
     val receipts: List<PushReceipt> = emptyList(),
+    /** v1.1.1: 그날 차량별 안전 뉴스 시청 기록 (news_views/{date}_{branchId}_{vehicleId}) */
+    val newsViews: List<NewsView> = emptyList(),
 )
+
+/**
+ * 안전 뉴스 시청 횟수 (Firestore news_views/{date}_{branchId}_{vehicleId}) — v1.1.1.
+ * - 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 viewCount +1 · videoIds 추가(중복 제거).
+ * - 관리자(소팀장·본부·마스터) 현황 카드에 '안전뉴스 X/3건 (Y회)' 배지로 표시합니다.
+ */
+data class NewsView(
+    val id: String,
+    val date: String,
+    val branchId: String,
+    val vehicleId: String,
+    val callsign: String = "",
+    val viewCount: Int = 0,
+    val videoIds: List<String> = emptyList(),
+    val lastViewedAtMs: Long = 0L,
+    val lastVideoTitle: String = "",
+) {
+    /** 시청한 영상 건수(중복 제거 · 최대 3건) */
+    val distinctCount: Int
+        get() {
+            val n = videoIds.filter { it.isNotBlank() }.toSet().size
+            val padded = if (n == 0 && viewCount > 0) 1 else n
+            return padded.coerceAtMost(3)
+        }
+
+    /** 예: "2건 (3회)" */
+    val summary: String
+        get() = "${if (viewCount > 0) distinctCount else 0}건 (${viewCount}회)"
+
+    companion object {
+        fun fromDoc(doc: DocumentSnapshot): NewsView? = runCatching {
+            if (!doc.exists()) return null
+            val date = doc.safeString("date") ?: return null
+            val branchId = doc.safeString("branchId") ?: return null
+            val vehicleId = doc.safeString("vehicleId") ?: return null
+            val rawVideos = doc.get("videoIds") as? List<*>
+            NewsView(
+                id = doc.id,
+                date = date,
+                branchId = branchId,
+                vehicleId = vehicleId,
+                callsign = doc.safeString("callsign") ?: "",
+                viewCount = (doc.safeLong("viewCount") ?: 0L).toInt().coerceAtLeast(0),
+                videoIds = rawVideos?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotBlank() } } ?: emptyList(),
+                lastViewedAtMs = doc.safeLong("lastViewedAtMs") ?: 0L,
+                lastVideoTitle = doc.safeString("lastVideoTitle") ?: "",
+            )
+        }.getOrNull()
+    }
+}
 
 /**
  * 오늘의 안전 뉴스 항목 (공식 방송사 유튜브 뉴스 영상 · 저작권 안전 임베드용).

@@ -6,6 +6,7 @@ import {
   isValidPhone, isValidDate, isValidTime, parseMinutes, nowMinutes, monthLabel, monthKey,
   plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob, routeError,
   photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
+  newsViewBadge, newsViewRecentLine,
 } from "./util.js";
 import * as core from "./core.js";
 import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js";
@@ -174,13 +175,14 @@ export async function renderManager(root, { session, onLogout }) {
   /* ================= 탭 1: 오늘 현황 ================= */
   async function renderTodayTab(host, token) {
     const t0 = today();
-    let vehicles = [], subs = [], schedule = null, message = null, todaySchedules = [];
+    let vehicles = [], subs = [], schedule = null, message = null, todaySchedules = [], newsViews = [];
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
-      [vehicles, subs, todaySchedules] = await Promise.all([
+      [vehicles, subs, todaySchedules, newsViews] = await Promise.all([
         core.listVehicles(branchId).catch(() => []),
         core.listSubmissionsOfBranchOnDate(branchId, t0).catch(() => []),
         core.listSchedulesOnDate(branchId, t0).catch(() => []),
+        core.listNewsViewsOnDate(t0, branchId).catch(() => []),
       ]);
       schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
     } catch (e) { message = routeError(e); }
@@ -190,6 +192,7 @@ export async function renderManager(root, { session, onLogout }) {
     if (message) host.appendChild(banner(message, "error"));
     const subMap = latestSubmissionByVehicle(subs);
     const subsByVehicle = groupSubmissionsByVehicle(subs);
+    const newsViewMap = new Map((newsViews || []).map((n) => [n.vehicleId, n]));
     const done = vehicles.filter((v) => subMap.has(v.id)).length;
     host.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 현황" }),
@@ -277,11 +280,14 @@ export async function renderManager(root, { session, onLogout }) {
     for (const v of sorted) {
       const sub = subMap.get(v.id);
       const vc = card();
+      const nv = newsViewMap.get(v.id) || null;
       const info = el("div", { class: "grow" }, [
         el("div", { class: "title", style: { margin: 0 }, text: v.displayCallSign + (v.driverName ? " · " + v.driverName : "") }),
         el("div", { class: "small muted", text: prettyPhone(v.phone) }),
-        el("div", { class: "mt6" }, [vehicleJoinPill(v)]),
+        el("div", { class: "row row-wrap mt6" }, [vehicleJoinPill(v), newsViewBadge(nv)]),
       ]);
+      const newsRecent = newsViewRecentLine(nv);
+      if (newsRecent) info.appendChild(el("div", { class: "small muted mt6", text: newsRecent }));
       if (sub) {
         const totalMsgs = sub.safetyMessages.length;
         const checked = sub.checkedMessageIndices.filter((i) => i >= 0 && i < totalMsgs).length;

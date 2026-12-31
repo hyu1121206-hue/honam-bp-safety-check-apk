@@ -65,6 +65,7 @@ import com.namwon.safetycheck.data.DEFAULT_SAFETY_MESSAGES
 import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGE_LENGTH
 import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGES
+import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
@@ -469,6 +470,13 @@ private fun InfoLine(label: String, value: String) {
 // =====================================================================
 // 탭 1: 오늘 현황 (가입 완료 차량 우선 + 문구별 체크 진행도 + 원터치 전화)
 // =====================================================================
+private data class BranchTodayLoad(
+    val vehicles: List<Vehicle>,
+    val submissions: List<CheckSubmission>,
+    val schedules: List<DailySchedule>,
+    val newsViews: List<NewsView>,
+)
+
 @Composable
 private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch) {
     val context = LocalContext.current
@@ -477,6 +485,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     // v1.0.8: 하루에 주간·야간 여러 예약이 있을 수 있어 목록으로 불러온다
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    // v1.1.1: 오늘 차량별 안전 뉴스 시청 기록
+    var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -490,15 +500,16 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     LaunchedEffect(reloadKey) {
         loading = true
         runCatching {
-            Triple(
-                repo.listVehicles(branchId).filter { it.active },
-                repo.listSubmissionsOfBranchOnDate(branchId, today),
-                repo.listSchedulesOnDate(branchId, today),
-            )
-        }.onSuccess { (v, s, scs) ->
-            vehicles = v
-            submissions = s
-            schedules = scs
+            val v = repo.listVehicles(branchId).filter { it.active }
+            val s = repo.listSubmissionsOfBranchOnDate(branchId, today)
+            val scs = repo.listSchedulesOnDate(branchId, today)
+            val nvs = runCatching { repo.listNewsViewsOnDate(today, onlyBranchId = branchId) }.getOrDefault(emptyList())
+            BranchTodayLoad(v, s, scs, nvs)
+        }.onSuccess { load ->
+            vehicles = load.vehicles
+            submissions = load.submissions
+            schedules = load.schedules
+            newsViews = load.newsViews
             message = null
         }.onFailure { message = it.message ?: "불러오기 실패" }
         loading = false
@@ -506,6 +517,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
 
     val subsByVehicle = submissions.groupBy { it.vehicleId }
     val subMap = SafetyRepository.latestByVehicle(submissions)
+    val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
     val done = vehicles.count { it.id in subMap }
     val scs = schedules
     val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
@@ -680,6 +692,19 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (v.joinCompleted) StatusPill("가입 완료 · 앱 연결됨", PillGreenBg, PillGreenFg)
                             else StatusPill("미가입 · 설치 대기", PillAmberBg, PillAmberFg)
+                        }
+                        // v1.1.1: 안전 뉴스 시청 배지 — 안전뉴스 X/3건 (Y회) / 미시청
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val nv = newsViewByVehicle[v.id]
+                            NewsViewBadge(nv)
+                            newsViewRecentText(nv)?.let { recent ->
+                                Text(
+                                    recent,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(4.dp))
                         if (sub != null) {

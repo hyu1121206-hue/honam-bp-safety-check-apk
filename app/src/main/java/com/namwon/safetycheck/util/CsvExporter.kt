@@ -27,6 +27,7 @@ object CsvExporter {
         "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호",
         "예정 발송 시각", "수신 시각", "수신 확인 방법", "제출 상태",
         "제출시각", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
+        "안전뉴스 시청(건/회)",
     )
 
     /** CSV에 쓰는 소팀명: 예) 남원BP소팀 */
@@ -75,8 +76,14 @@ object CsvExporter {
             // v1.1.0: 하루에 여러 회차(주간·야간 등) 제출이 있으면 회차별로 한 줄씩 내보낸다(제출이 1건이면 기존과 동일)
             val subMap = day.submissions.groupBy { it.branchId + "_" + it.vehicleId }
             val receiptMap = day.receipts.associateBy { it.branchId + "_" + it.vehicleId }
+            // v1.1.1: 차량별 안전 뉴스 시청(건/회) — 기록 없으면 "0건 (0회)"
+            val newsViewMap = day.newsViews.associateBy { it.branchId + "_" + it.vehicleId }
             activeVehicles.forEach vehicleLoop@ { v ->
                 val key = v.branchId + "_" + v.id
+                val newsCell = newsViewMap[key]?.let { nv ->
+                    val d = if (nv.viewCount > 0) nv.distinctCount else 0
+                    "${d}건 (${nv.viewCount}회)"
+                } ?: "0건 (0회)"
                 val subs = (subMap[key] ?: emptyList()).sortedWith(compareBy({ it.scheduledTime ?: "" }, { it.submittedAt }))
                 val sched = day.schedules[v.branchId]
                 val rec = receiptMap[key]
@@ -94,7 +101,7 @@ object CsvExporter {
                             listOf(
                                 date, branchName[v.branchId] ?: v.branchId, v.displayCallSign, PhoneUtils.pretty(v.phone),
                                 scheduledTime, receivedAt, rec?.sourceLabel ?: "", status,
-                                "", "", "", "", "", "", "없음",
+                                "", "", "", "", "", "", "없음", newsCell,
                             )
                         )
                     )
@@ -122,6 +129,7 @@ object CsvExporter {
                                 sub.weather,
                                 sub.memo,
                                 if (sub.hasPhoto) "있음" else "없음",
+                                if (idx == 0) newsCell else "",
                             )
                         )
                     )

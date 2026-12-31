@@ -206,6 +206,16 @@ class SafetyRepository(private val appContext: Context? = null) {
     // ----------------------- ① 관리자 로그인 (본부 / 지사팀장) -----------------------
 
     /**
+     * v1.1.1: 로그인/입장 재시도 전 기존 바인딩 정리.
+     *  - 이전 차량 바인딩(role=vehicle)이 남아 있는 상태(자동 로그인 OFF 등)로 [가입/입장]을 누르면
+     *    규칙상 차량 역할은 vehicles 목록 조회가 막혀 PERMISSION_DENIED 가 났습니다.
+     *  - 자기 bindings/{uid} 삭제는 규칙상 항상 허용되므로 시도 전에 지워 재입장이 에러 없이 성공하게 합니다.
+     */
+    private suspend fun clearOwnBindingBeforeLogin(uid: String) {
+        runCatching { bindingRef(uid).delete().await() }
+    }
+
+    /**
      * 관리자(본부/지사팀장) 로그인 공개 래퍼.
      * - 로컬·원격 자동 잠금 확인 → 내부 로그인 → 실패 시 연속 실패 누적(5회에 15분 자동 잠금)
      */
@@ -247,6 +257,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         } catch (e: Exception) {
             return LoginOutcome.Failure("로그인 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
         }
+        clearOwnBindingBeforeLogin(uid)
         return try {
             // 1) 본부 관리자 (hq_admins 문서 ID = 핸드폰번호 숫자, 마스터가 사전 등록) — 소팀명 불필요
             val hqSnap = col("hq_admins").document(phone).get().await()
@@ -372,6 +383,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         } catch (e: Exception) {
             return LoginOutcome.Failure("가입 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
         }
+        clearOwnBindingBeforeLogin(uid)
         return try {
             // 1) 사전 등록 대조: 핸드폰번호 + 호출부호
             val snap = col("vehicles").whereEqualTo("phone", phone).whereEqualTo("active", true).get().await()
@@ -412,6 +424,13 @@ class SafetyRepository(private val appContext: Context? = null) {
 
             LoginOutcome.Success(Session(uid, Role.VEHICLE, matched.callsign, phone, matched.branchId, matched.id))
         } catch (e: Exception) {
+            // v1.1.1: 차량 로그인 화면에서 헷달리지 않도록 원인별 안내 (연속 실패 잠금 횟수에는 넣지 않음)
+            if ((e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                return LoginOutcome.Failure(
+                    "가입 확인 중 일시적인 권한 오류가 발생했습니다. 잠시 후 [가입/입장]을 다시 눌러 주세요. 계속되면 지사팀장에게 문의하세요.",
+                    credentialFailure = false,
+                )
+            }
             LoginOutcome.Failure("가입 실패: ${e.message ?: "네트워크/규칙을 확인하세요."}")
         }
     }
@@ -450,6 +469,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         } catch (e: Exception) {
             return LoginOutcome.Failure("로그인 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
         }
+        clearOwnBindingBeforeLogin(uid)
         return try {
             bindingRef(uid).set(
                 hashMapOf(
@@ -1675,7 +1695,16 @@ class SafetyRepository(private val appContext: Context? = null) {
             }
             query.get().await().documents.mapNotNull { PushReceipt.fromDoc(it) }
         }.getOrDefault(emptyList())
-        return CsvDayData(date = date, schedules = scheduleMap, submissions = subs, receipts = recs)
+        // v1.1.1: 안전 뉴스 시청 기록(건/회) — CSV '안전뉴스 시청(건/회)' 열
+        val views = runCatching {
+            val query = if (onlyBranchId != null) {
+                col("news_views").whereEqualTo("branchId", onlyBranchId).whereEqualTo("date", date)
+            } else {
+                col("news_views").whereEqualTo("date", date)
+            }
+            query.get().await().documents.mapNotNull { NewsView.fromDoc(it) }
+        }.getOrDefault(emptyList())
+        return CsvDayData(date = date, schedules = scheduleMap, submissions = subs, receipts = recs, newsViews = views)
     }
 
     /**
@@ -1808,6 +1837,67 @@ class SafetyRepository(private val appContext: Context? = null) {
             trySend(news)
         }
         awaitClose { registration.remove() }
+    }
+
+    // ======================= v1.1.1: 안전 뉴스 시청 횟수 (news_views/{date}_{branchId}_{vehicleId}) =======================
+
+    private fun newsViewRef(date: String, branchId: String, vehicleId: String) =
+        col("news_views").document("${date}_${branchId}_${vehicleId}")
+
+    suspend fun getNewsView(date: String, branchId: String, vehicleId: String): NewsView? =
+        runCatching { NewsView.fromDoc(newsViewRef(date, branchId, vehicleId).get().await()) }.getOrNull()
+
+    /** 해당 날짜의 안전 뉴스 시청 기록 (소팀장: 자기 지사만 · 본부/마스터: 전체) */
+    suspend fun listNewsViewsOnDate(date: String, onlyBranchId: String? = null): List<NewsView> = runCatching {
+        val query = if (onlyBranchId != null) {
+            col("news_views").whereEqualTo("branchId", onlyBranchId).whereEqualTo("date", date)
+        } else {
+            col("news_views").whereEqualTo("date", date)
+        }
+        query.get().await().documents.mapNotNull { NewsView.fromDoc(it) }
+    }.getOrDefault(emptyList())
+
+    /**
+     * 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 시청 기록 +1.
+     * news_views/{date}_{branchId}_{vehicleId}: viewCount 누적, videoIds 중복 제거, lastViewedAtMs(숫자), lastVideoTitle.
+     */
+    suspend fun recordNewsView(
+        session: Session,
+        date: String,
+        videoId: String,
+        title: String,
+        callsign: String,
+    ): Result<NewsView> = runCatching {
+        if (session.role != Role.VEHICLE) error("차량 계정만 시청 기록을 남길 수 있습니다.")
+        val branchId = session.branchId ?: error("지사 정보가 없습니다.")
+        val vehicleId = session.vehicleId ?: error("차량 정보가 없습니다.")
+        if (!TimeUtils.isValidDate(date)) error("날짜 형식이 올바르지 않습니다.")
+        val vid = videoId.trim().take(64)
+        if (vid.isEmpty()) error("영상 정보가 없습니다.")
+        val ref = newsViewRef(date, branchId, vehicleId)
+        val prev = runCatching { NewsView.fromDoc(ref.get().await()) }.getOrNull()
+        val now = System.currentTimeMillis()
+        val videoIds = ((prev?.videoIds ?: emptyList()) + vid).distinct().take(50)
+        val callSignValue = (prev?.callsign?.takeIf { it.isNotBlank() } ?: callsign.ifBlank { session.name }).take(40)
+        val titleValue = title.trim().ifBlank { prev?.lastVideoTitle ?: "" }.take(200)
+        val count = (prev?.viewCount ?: 0) + 1
+        ref.set(
+            mapOf(
+                "date" to date,
+                "branchId" to branchId,
+                "vehicleId" to vehicleId,
+                "callsign" to callSignValue,
+                "viewCount" to count,
+                "videoIds" to videoIds,
+                "lastViewedAtMs" to now,
+                "lastVideoTitle" to titleValue,
+            )
+        ).await()
+        NewsView(
+            id = ref.id, date = date, branchId = branchId, vehicleId = vehicleId,
+            callsign = callSignValue, viewCount = count, videoIds = videoIds,
+            lastViewedAtMs = now, lastVideoTitle = titleValue,
+        )
     }
 
     // ======================= 보안: 연속 실패 자동 차단 / 점검 모드 / 감사 로그 =======================

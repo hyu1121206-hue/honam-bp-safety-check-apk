@@ -1,6 +1,6 @@
 // 공용 유틸 — DOM 생성(항상 textContent 사용), 시간·전화번호·해시·CSV·사진 압축
 import {
-  SALT, MAX_SAFETY_MESSAGES, CONFIRM_TEXT, DEFAULT_SAFETY_MESSAGES,
+  SALT, MAX_SAFETY_MESSAGES, CONFIRM_TEXT, DEFAULT_SAFETY_MESSAGES, NEWS_VIEW_TARGET,
 } from "./config.js";
 
 /* ---------------- DOM (사용자 데이터는 textContent 로만 렌더) ---------------- */
@@ -346,6 +346,7 @@ const CSV_HEADERS = [
   "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호",
   "예정 발송 시각", "수신 시각", "수신 확인 방법", "제출 상태",
   "제출시각", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
+  "안전뉴스 시청(건/회)",
 ];
 function csvRow(cols) { return cols.map((c) => `"${String(c == null ? "" : c).replace(/"/g, '""')}"`).join(",") + "\r\n"; }
 export function sanitizeFileName(raw) { return String(raw).replace(/[\\/:*?"<>|\s]/g, "_").replace(/^_+|_+$/g, ""); }
@@ -373,8 +374,10 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
       byVehicle.get(k).push(s);
     }
     const recMap = new Map(day.receipts.map((r) => [r.branchId + "_" + r.vehicleId, r]));
+    const newsMap = new Map((day.newsViews || []).map((n) => [n.branchId + "_" + n.vehicleId, n]));
     for (const v of activeVehicles) {
       const key = v.branchId + "_" + v.id;
+      const newsCell = newsViewSummary(newsMap.get(key));
       const subs = (byVehicle.get(key) || []).slice().sort((a, b) => String(a.scheduledTime || "").localeCompare(String(b.scheduledTime || "")) || (a.submittedAt || 0) - (b.submittedAt || 0));
       const sched = day.schedules instanceof Map ? day.schedules.get(v.branchId) : (day.schedules || {})[v.branchId];
       const rec = recMap.get(key);
@@ -386,7 +389,7 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
         sb += csvRow([
           date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
           scheduledTime, receivedAt, rec ? rec.sourceLabel : "", status,
-          "", "", "", "", "", "", "없음",
+          "", "", "", "", "", "", "없음", newsCell,
         ]);
         continue;
       }
@@ -400,11 +403,42 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
           `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}`,
           sub.confirmText, sub.weather, sub.memo,
           sub.hasPhoto ? "있음" : "없음",
+          idx === 0 ? newsCell : "",
         ]);
       });
     }
   }
   return sb;
+}
+
+/* ---------------- v1.1.1: 안전 뉴스 시청 표시 (관리자 배지 · CSV) ---------------- */
+/** 시청한 건수(중복 제거 · 최대 3건) */
+export function newsViewDistinct(nv) {
+  if (!nv) return 0;
+  const ids = Array.isArray(nv.videoIds) ? nv.videoIds.filter(Boolean) : [];
+  const n = new Set(ids).size;
+  return Math.min(NEWS_VIEW_TARGET, Math.max(n, nv.viewCount > 0 && n === 0 ? 1 : 0));
+}
+/** CSV 열 값 예: "2건 (3회)" — 기록이 없으면 "0건 (0회)" */
+export function newsViewSummary(nv) {
+  const cnt = nv ? Math.max(0, nv.viewCount || 0) : 0;
+  const distinct = cnt > 0 ? newsViewDistinct(nv) : 0;
+  return `${distinct}건 (${cnt}회)`;
+}
+/** 관리자 차량 카드 배지 — 0회면 회색 '안전뉴스 미시청', 1건 이상이면 파란/초록 배지 */
+export function newsViewBadge(nv) {
+  const cnt = nv ? Math.max(0, nv.viewCount || 0) : 0;
+  if (!cnt) return Pill.gray("안전뉴스 미시청");
+  const distinct = newsViewDistinct(nv);
+  const label = `안전뉴스 ${distinct}/${NEWS_VIEW_TARGET}건 (${cnt}회)`;
+  return distinct >= NEWS_VIEW_TARGET ? Pill.green(label) : Pill.blue(label);
+}
+/** 최근 시청 한 줄 (예: "최근 시청 16:20 · 영상 제목") */
+export function newsViewRecentLine(nv) {
+  if (!nv || !nv.viewCount) return null;
+  const t = formatClock(nv.lastViewedAtMs);
+  const title = String(nv.lastVideoTitle || "").trim();
+  return `최근 시청 ${t || "-"}${title ? " · " + (title.length > 28 ? title.slice(0, 28) + "…" : title) : ""}`;
 }
 
 /** v1.1.0: 하루 여러 회차 제출이 있어도 현황 요약은 차량별 '가장 최근 제출' 기준 */

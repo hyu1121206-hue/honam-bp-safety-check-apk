@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 인앱 업데이트: 다운로드한 APK 설치 확인 창 실행 (사용자가 설정에서 허용 후 진행) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- v1.1.1: 주행 중(속도 15km/h 이상) 안전 뉴스 영상 시청 자동 차단 — 현재 위치 속도 확인용.
+         권한이 없거나 거부되면 크래시 없이 '정차 중입니다' 확인 체크로 폴백합니다. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <application
         android:name=".SafetyApp"

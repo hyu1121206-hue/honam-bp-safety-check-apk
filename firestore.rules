@@ -620,6 +620,52 @@ service cloud.firestore {
       allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
     }
 
+    // ---------------- v1.1.1: 안전 뉴스 시청 횟수 (news_views/{date}_{branchId}_{vehicleId}) ----------------
+    // 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 viewCount +1 · videoIds 추가(중복 제거).
+    //  - 차량 본인: 자기 문서만 get / create / update (다른 차량·다른 지사 문서·다른 문서 ID 는 403)
+    //  - 마스터 · 본부: 전체 get / list / delete
+    //  - 소팀장: 자기 지사 문서만 get / list
+    match /news_views/{docId} {
+      allow get: if dataAccessAllowed() && (
+        (resource == null && isActiveVehicle())
+        || isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') == branchOf())
+        || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
+            && resource.data.get('vehicleId', '') == vehicleOf()));
+
+      allow list: if dataAccessAllowed() && (isActiveMaster() || isActiveHq()
+        || (isActiveManager() && resource.data.get('branchId', '') != ''
+            && resource.data.get('branchId', '') == branchOf()));
+
+      allow create: if dataAccessAllowed() && isActiveVehicle()
+        && docId == request.resource.data.get('date', '') + '_' + request.resource.data.get('branchId', '') + '_' + request.resource.data.get('vehicleId', '')
+        && request.resource.data.get('branchId', '') == branchOf()
+        && request.resource.data.get('vehicleId', '') == vehicleOf()
+        && request.resource.data.keys().hasAll(['date', 'branchId', 'vehicleId', 'callsign', 'viewCount', 'videoIds', 'lastViewedAtMs', 'lastVideoTitle'])
+        && request.resource.data.date is string && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.callsign is string && request.resource.data.callsign.size() <= 40
+        && request.resource.data.viewCount is int && request.resource.data.viewCount >= 1 && request.resource.data.viewCount <= 1000
+        && request.resource.data.videoIds is list && request.resource.data.videoIds.size() <= 50
+        && request.resource.data.lastViewedAtMs is int && request.resource.data.lastViewedAtMs > 0
+        && request.resource.data.lastVideoTitle is string && request.resource.data.lastVideoTitle.size() <= 200;
+
+      allow update: if dataAccessAllowed() && isActiveVehicle()
+        && resource.data.get('branchId', '') == branchOf()
+        && resource.data.get('vehicleId', '') == vehicleOf()
+        && request.resource.data.get('branchId', '') == resource.data.get('branchId', '')
+        && request.resource.data.get('vehicleId', '') == resource.data.get('vehicleId', '')
+        && request.resource.data.get('date', '') == resource.data.get('date', '')
+        && request.resource.data.callsign is string && request.resource.data.callsign.size() <= 40
+        && request.resource.data.viewCount is int
+        && request.resource.data.viewCount == resource.data.get('viewCount', 0) + 1
+        && request.resource.data.videoIds is list && request.resource.data.videoIds.size() <= 50
+        && request.resource.data.lastViewedAtMs is int
+        && request.resource.data.lastViewedAtMs >= resource.data.get('lastViewedAtMs', 0)
+        && request.resource.data.lastVideoTitle is string && request.resource.data.lastVideoTitle.size() <= 200;
+
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
+    }
+
     // ---------------- 웹 푸시 구독 (PWA · Web Push · VAPID) ----------------
     // v1.0.7: 문서 ID = 익명 인증 uid. 본인 기기의 구독만 생성·수정·삭제할 수 있고,
     //   읽기는 본인(또는 마스터)만. 스케줄러(GitHub Actions · Admin SDK)는 규칙을 우회해 전체 발송합니다.
