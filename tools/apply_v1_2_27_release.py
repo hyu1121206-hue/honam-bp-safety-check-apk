@@ -56,8 +56,8 @@ def main() -> int:
     print("current app_release:", st, "minRequiredVersionCode =", min_req)
 
     release_fields = {
-        "latestVersionCode": i(39),
-        "latestVersionName": s("1.2.26"),
+        "latestVersionCode": i(40),
+        "latestVersionName": s("1.2.27"),
         "minRequiredVersionCode": i(min_req),
         "apkDownloadUrl": s(APK_URL),
         "sha256": s(APK_SHA256),
