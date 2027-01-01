@@ -25,6 +25,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -74,6 +77,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1680,6 +1685,7 @@ private fun CheckHistoryDetailDialog(sub: CheckSubmission, onDismiss: () -> Unit
 }
 
 /* ======================= 회차 작성 / 보기 / 수정 다이얼로그 ======================= */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CheckRoundDialog(
     repo: SafetyRepository,
@@ -1704,6 +1710,10 @@ private fun CheckRoundDialog(
     var error by remember(round.key) { mutableStateOf<String?>(null) }
     var zoomPhoto by remember(round.key) { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember(round.key) { mutableStateOf<Uri?>(null) }
+    // v1.2.29: 날씨 선택 필수 — 미선택 [제출] 시 안내 문구 + 날씨 선택 영역으로 스크롤/포커스
+    var weatherError by remember(round.key) { mutableStateOf(false) }
+    val weatherBring = remember { BringIntoViewRequester() }
+    val weatherFocus = remember { FocusRequester() }
 
     val confirmNormalized = form.confirmInput.filter { !it.isWhitespace() }
     val confirmOk = confirmNormalized == CONFIRM_TEXT
@@ -1788,8 +1798,20 @@ private fun CheckRoundDialog(
                 OutlinedButton(onClick = { onDismiss(false) }, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
             } else {
                 Button(
-                    onClick = doSubmit,
-                    enabled = isSubmitEnabled && !submitting,
+                    onClick = {
+                        // v1.2.29: 날씨 미선택이면 제출을 막고 "날씨를 선택해 주세요." 안내 + 날씨 선택 영역으로 스크롤/포커스
+                        if (isSubmitEnabled) {
+                            weatherError = false
+                            doSubmit()
+                        } else if (form.weather.isEmpty()) {
+                            weatherError = true
+                            scope.launch {
+                                runCatching { weatherBring.bringIntoView() }
+                                runCatching { weatherFocus.requestFocus() }
+                            }
+                        }
+                    },
+                    enabled = !submitting,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) {
                     Text(
@@ -1970,15 +1992,25 @@ private fun CheckRoundDialog(
 
                     Spacer(Modifier.height(10.dp))
                     // 날씨·환경 + 현장 사진
-                    SectionCard {
-                        Text("③ 오늘의 날씨·환경 (필수)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    // v1.2.29: 날씨 선택 필수 — 초기값 미선택("") · 라벨에 날씨 * 표시 · 미선택 [제출] 시 차단 + 안내 + 스크롤/포커스
+                    SectionCard(modifier = Modifier.bringIntoViewRequester(weatherBring)) {
+                        Text("③ 오늘의 날씨·환경 (날씨 * · 필수)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        if (weatherError && form.weather.isEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("날씨를 선택해 주세요.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        }
                         Spacer(Modifier.height(8.dp))
                         WEATHER_OPTIONS.chunked(4).forEach { chunk ->
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
                                 chunk.forEach { w ->
-                                    WeatherChip(text = w, selected = form.weather == w, onClick = {
-                                        form.weather = if (form.weather == w) "" else w
-                                    })
+                                    WeatherChip(
+                                        text = w, selected = form.weather == w,
+                                        onClick = {
+                                            form.weather = if (form.weather == w) "" else w
+                                            if (form.weather.isNotEmpty()) weatherError = false
+                                        },
+                                        modifier = if (w == WEATHER_OPTIONS.first()) Modifier.focusRequester(weatherFocus) else Modifier,
+                                    )
                                 }
                             }
                         }
@@ -2082,7 +2114,7 @@ private fun CheckRoundDialog(
                             if (form.workerName.isBlank()) add("BP근무자 이름 입력")
                             if (msgsRemaining > 0) add("안전 문구 체크 ${msgsRemaining}개 남음")
                             if (remaining > 0) add("체크리스트 ${remaining}개 남음")
-                            if (form.weather.isEmpty()) add("날씨·환경 선택")
+                            if (form.weather.isEmpty()) add("날씨 선택(필수)")
                             if (!confirmOk) add("'$CONFIRM_TEXT' 입력")
                         }
                         Text(

@@ -307,7 +307,7 @@ fun VehicleRoundBadges(
  *  v1.2.11: 배지 줄을 FlowRow 로 감싸 폭이 부족하면 배지 단위로 줄바꿈(글자 세로 찌그러짐 방지) */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RoundSubmissionDetailDialog(
+fun RoundSubmissionDetailDialog(
     round: SafetyRound,
     vehicle: Vehicle,
     date: String,

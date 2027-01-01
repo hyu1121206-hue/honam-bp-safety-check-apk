@@ -2309,8 +2309,14 @@ export async function recordPushReceipt(session, date, scheduledTime, source, op
 export async function loadCsvDayData(date, branches, onlyBranchId = null) {
   const targetBranches = onlyBranchId ? branches.filter((b) => b.id === onlyBranchId) : branches;
   const scheduleMap = new Map();
+  // v1.2.29: 하루에 여러 회차(주간·야간 등)가 있을 수 있어 그날 전체 회차 목록도 함께 — CSV 회차별 행에 사용
+  const scheduleLists = new Map();
   for (const b of targetBranches) {
-    try { scheduleMap.set(b.id, await getSchedule(b.id, date)); } catch { scheduleMap.set(b.id, null); }
+    try {
+      const list = await listSchedulesOnDate(b.id, date);
+      scheduleLists.set(b.id, list);
+      scheduleMap.set(b.id, pickScheduleOnDate(list));
+    } catch { scheduleLists.set(b.id, []); scheduleMap.set(b.id, null); }
   }
   let submissions = [];
   try { submissions = onlyBranchId ? await listSubmissionsOfBranchOnDate(onlyBranchId, date) : await listSubmissionsOnDate(date); } catch {}
@@ -2331,7 +2337,7 @@ export async function loadCsvDayData(date, branches, onlyBranchId = null) {
     const snap = await getDocs(qy);
     newsViews = snap.docs.map((d) => parseNewsView(d.id, d.data())).filter(Boolean);
   } catch {}
-  return { date, schedules: scheduleMap, submissions, receipts, newsViews };
+  return { date, schedules: scheduleMap, scheduleLists, submissions, receipts, newsViews };
 }
 
 /* ---------------- 오늘의 안전 뉴스 (system_config/safety_news — 공개 읽기) ---------------- */

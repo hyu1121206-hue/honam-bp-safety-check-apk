@@ -1218,6 +1218,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     let dialogError = null;
     let form = { workerName: "", checkedIds: new Set(), checkedMsg: new Set(), memo: "", weather: "", photoBase64: null, confirmInput: "" };
     let submitBtn = null, hintEl = null;
+    // v1.2.29: 날씨 선택 필수 — 미선택 상태로 [제출]을 누르면 안내 문구 표시 + 날씨 선택 영역으로 스크롤/포커스
+    let weatherErrorEl = null, weatherCardEl = null, firstWeatherChipEl = null;
     const body = el("div", {});
 
     const activeScheduleId = round.schedule ? round.schedule.id : null;
@@ -1335,7 +1337,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       body.appendChild(tplCard);
 
       // ---- ③ 날씨·환경 + 현장 사진(특이사항 있을 때만) ----
-      const wCard = card(el("div", { class: "title", text: "③ 오늘의 날씨·환경 (필수)" }));
+      // v1.2.29: 날씨 선택 필수 — 초기값은 항상 미선택("") · 라벨에 날씨 * 표시 · 미선택 [제출] 차단 + 안내 + 스크롤/포커스
+      const wCard = card(el("div", { class: "title", text: "③ 오늘의 날씨·환경 (날씨 * · 필수)" }));
+      weatherCardEl = wCard;
+      const weatherErrorElLocal = el("div", { class: "small", role: "alert", hidden: true, style: { color: "var(--red)", fontWeight: "800", marginTop: "6px" } });
+      weatherErrorEl = weatherErrorElLocal;
+      wCard.appendChild(weatherErrorElLocal);
       const chipWrap = el("div", { class: "wrap-gap" });
       const chipEls = [];
       const photoHintEl = el("div", { class: "small mt6", style: { color: "var(--amber)", fontWeight: "700" }, hidden: true });
@@ -1348,10 +1355,15 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
           : "특이사항이 적혀 있으면 현장 사진을 함께 첨부해 주세요 (선택)");
       };
       for (const w of WEATHER_OPTIONS) {
-        const btn = el("button", { type: "button", class: `chip${f.weather === w ? " selected" : ""}`, text: w, on: { click: () => { f.weather = f.weather === w ? "" : w; refreshWeatherUi(); updateSubmitState(); } } });
+        const btn = el("button", { type: "button", class: `chip${f.weather === w ? " selected" : ""}`, text: w, "data-weather": w, on: { click: () => {
+          f.weather = f.weather === w ? "" : w;
+          if (f.weather) { weatherErrorElLocal.hidden = true; weatherErrorElLocal.textContent = ""; }
+          refreshWeatherUi(); updateSubmitState();
+        } } });
         chipEls.push([w, btn]);
         chipWrap.appendChild(btn);
       }
+      firstWeatherChipEl = chipEls.length ? chipEls[0][1] : null;
       wCard.appendChild(chipWrap);
       refreshWeatherUi();
       wCard.appendChild(photoHintEl);
@@ -1411,7 +1423,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       const msgsRemaining = msgs.filter((_, i) => !f.checkedMsg.has(i)).length;
       const confirmOk = isConfirmValid(f.confirmInput);
       const enabled = !!f.workerName.trim() && state.templates.length > 0 && remaining === 0 && msgsRemaining === 0 && !!f.weather && confirmOk && !submitting;
-      submitBtn.disabled = !enabled;
+      // v1.2.29: 버튼은 항상 누를 수 있게 두고(제출 중만 잠금), 부족한 항목은 onSubmit 에서 막으며 명확히 안내합니다.
+      submitBtn.disabled = submitting;
       submitBtn.textContent = submitting ? "제출 중…" : (round.submission ? "수정 제출하기" : "제출하기");
       const ch = document.getElementById("confirmHint");
       if (ch) {
@@ -1435,6 +1448,23 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     async function onSubmit() {
       if (submitting) return;
       const f = form;
+      // v1.2.29: 날씨 미선택이면 제출을 막고 "날씨를 선택해 주세요." 안내 + 날씨 선택 영역으로 스크롤/포커스
+      if (!f.weather) {
+        if (weatherErrorEl) { weatherErrorEl.textContent = "날씨를 선택해 주세요."; weatherErrorEl.hidden = false; }
+        if (weatherCardEl) {
+          try { weatherCardEl.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { weatherCardEl.scrollIntoView(); }
+        }
+        if (firstWeatherChipEl) { try { firstWeatherChipEl.focus({ preventScroll: true }); } catch {} }
+        updateSubmitState();
+        return;
+      }
+      const remainingNow = state.templates.filter((t) => !f.checkedIds.has(t.id)).length;
+      const msgsRemainingNow = msgs.filter((_, i) => !f.checkedMsg.has(i)).length;
+      const confirmOkNow = isConfirmValid(f.confirmInput);
+      if (!f.workerName.trim() || state.templates.length === 0 || remainingNow > 0 || msgsRemainingNow > 0 || !confirmOkNow) {
+        updateSubmitState();
+        return;
+      }
       const sub = round.submission;
       submitting = true; dialogError = null; updateSubmitState();
       const checkedList = state.templates.filter((t) => f.checkedIds.has(t.id));

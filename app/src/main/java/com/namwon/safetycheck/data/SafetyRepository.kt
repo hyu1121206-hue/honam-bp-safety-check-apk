@@ -2331,7 +2331,11 @@ class SafetyRepository(private val appContext: Context? = null) {
         onlyBranchId: String? = null,
     ): CsvDayData {
         val targetBranches = if (onlyBranchId == null) branches else branches.filter { it.id == onlyBranchId }
-        val scheduleMap = targetBranches.associate { b -> b.id to runCatching { getSchedule(b.id, date) }.getOrNull() }
+        // v1.2.29: 하루에 여러 회차(주간·야간 등)가 있을 수 있어 그날 전체 회차 목록도 함께 — CSV 회차별 행에 사용
+        val scheduleLists = targetBranches.associate { b ->
+            b.id to runCatching { listSchedulesOnDate(b.id, date) }.getOrDefault(emptyList())
+        }
+        val scheduleMap = targetBranches.associate { b -> b.id to pickScheduleOnDate(scheduleLists[b.id] ?: emptyList()) }
         val subs = if (onlyBranchId != null) {
             listSubmissionsOfBranchOnDate(onlyBranchId, date)
         } else {
@@ -2354,7 +2358,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             }
             query.get().await().documents.mapNotNull { NewsView.fromDoc(it) }
         }.getOrDefault(emptyList())
-        return CsvDayData(date = date, schedules = scheduleMap, submissions = subs, receipts = recs, newsViews = views)
+        return CsvDayData(date = date, schedules = scheduleMap, submissions = subs, receipts = recs, newsViews = views, scheduleLists = scheduleLists)
     }
 
     /**

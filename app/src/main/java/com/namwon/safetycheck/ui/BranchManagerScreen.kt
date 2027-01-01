@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +91,7 @@ import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
+import com.namwon.safetycheck.data.SafetyRound
 import com.namwon.safetycheck.data.SafetyTemplate
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
@@ -242,7 +244,7 @@ fun BranchManagerScreen(
             when (sub) {
                 "today" -> BranchTodayTab(repo, branchId, b)
                 "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { sub = "requests"; lastSub = lastSub + ("alert" to "requests") })
-                "requests" -> BranchRequestListTab(repo, branchId)
+                "requests" -> BranchRequestListTab(repo, branchId, branchName = b.displayTeamName)
                 "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = branchId)
                 "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = branchId)
                 "vehicles" -> BranchVehiclesTab(repo, branchId)
@@ -541,6 +543,8 @@ private data class BranchTodayLoad(
 private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch) {
     val context = LocalContext.current
     val today = TimeUtils.today()
+    // v1.2.29: 날짜 선택기(◀ 이전날 · 날짜 · 다음날 ▶)에서 고른 날짜 — 상단 제출 현황·알림·차량 카드·엑셀(CSV) 이 모두 이 날짜 기준
+    var viewDate by remember { mutableStateOf(today) }
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     // v1.0.8: 하루에 주간·야간 여러 예약이 있을 수 있어 목록으로 불러온다
@@ -562,19 +566,18 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var logTarget by remember { mutableStateOf<Vehicle?>(null) }
     val scope = rememberCoroutineScope()
     var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
-    var csvDate by remember { mutableStateOf(today) }
     var csvBusy by remember { mutableStateOf(false) }
     var csvError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(reloadKey) {
+    LaunchedEffect(reloadKey, viewDate) {
         loading = true
         try {
             val v = repo.listVehicles(branchId).filter { it.active }
-            val s = repo.listSubmissionsOfBranchOnDate(branchId, today)
-            val scs = repo.listSchedulesOnDate(branchId, today)
-            val nvs = runCatching { repo.listNewsViewsOnDate(today, onlyBranchId = branchId) }.getOrDefault(emptyList())
+            val s = repo.listSubmissionsOfBranchOnDate(branchId, viewDate)
+            val scs = repo.listSchedulesOnDate(branchId, viewDate)
+            val nvs = runCatching { repo.listNewsViewsOnDate(viewDate, onlyBranchId = branchId) }.getOrDefault(emptyList())
             val insps = runCatching { repo.listInspectionsForOverview(branchId) }.getOrDefault(emptyList())
-            val rcs = runCatching { repo.listPushReceiptsOfBranchOnDate(branchId, today) }.getOrDefault(emptyList())
+            val rcs = runCatching { repo.listPushReceiptsOfBranchOnDate(branchId, viewDate) }.getOrDefault(emptyList())
             vehicles = v
             submissions = s
             schedules = scs
@@ -595,26 +598,26 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
     }
 
-    // v1.2.6: 오늘 알림 일정·제출 실시간 구독 — 관리자가 발송 알림을 [삭제]하거나 차량이 제출하면
+    // v1.2.6: 선택한 날짜(viewDate)의 알림 일정·제출 실시간 구독 — 관리자가 발송 알림을 [삭제]하거나 차량이 제출하면
     //  차량 카드의 X / N회 완료·회차 배지가 새로고침 없이 즉시 갱신됩니다(현재 존재하는 daily_schedules 회차 기준·시간순).
-    LaunchedEffect(today) {
+    LaunchedEffect(viewDate) {
         runCatching {
-            repo.observeSchedules(branchId).collect { list ->
-                schedules = list.filter { it.date == today }.sortedBy { it.time }
+            repo.observeSchedulesOfBranchOnDate(branchId, viewDate).collect { list ->
+                schedules = list.sortedBy { it.time }
             }
         }
     }
-    LaunchedEffect(today) {
+    LaunchedEffect(viewDate) {
         runCatching {
-            repo.observeSubmissionsOfBranchOnDate(branchId, today).collect { list ->
+            repo.observeSubmissionsOfBranchOnDate(branchId, viewDate).collect { list ->
                 submissions = list
             }
         }
     }
     // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신 (지사 범위)
-    LaunchedEffect(today) {
+    LaunchedEffect(viewDate) {
         runCatching {
-            repo.observePushReceiptsOfBranchOnDate(branchId, today).collect { list ->
+            repo.observePushReceiptsOfBranchOnDate(branchId, viewDate).collect { list ->
                 receipts = list
             }
         }
@@ -634,7 +637,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     // v1.2.8: 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다
     // v1.2.10: 오늘 대상 스케줄이 0건인 차량은 미제출이 아니라 '발송 알림 없음'(회색)으로 따로 집계
     val roundsByVehicle = vehicles.associate { v ->
-        v.id to vehicleRoundsOf(repo, branchId, today, v.id, schedules, subsByVehicle[v.id] ?: emptyList())
+        v.id to vehicleRoundsOf(repo, branchId, viewDate, v.id, schedules, subsByVehicle[v.id] ?: emptyList())
     }
     val noAlarm = vehicles.count { (roundsByVehicle[it.id] ?: emptyList()).isEmpty() }
     val targetTotal = vehicles.size - noAlarm
@@ -657,7 +660,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                TimeUtils.dayLabel(today) + " 현황",
+                TimeUtils.dayLabel(viewDate) + " 현황",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
@@ -671,10 +674,10 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(6.dp))
         }
 
-        // 오늘의 알림 + 안전 문구 (v1.0.8: 오늘 예약이 여러 건이면 모두 표시)
+        // 알림 + 안전 문구 (v1.0.8: 예약이 여러 건이면 모두 표시 · v1.2.29: 선택한 날짜 기준)
         SectionCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("오늘의 알림", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                Text(if (viewDate == today) "오늘의 알림" else TimeUtils.dateTitle(viewDate) + "의 알림", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 when {
                     scs.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
                     scs.size > 1 -> StatusPill("${scs.size}건", PillBlueBg, PillBlueFg)
@@ -686,7 +689,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(4.dp))
             if (scs.isEmpty()) {
                 Text(
-                    "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요.",
+                    if (viewDate == today) "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요."
+                    else "이 날짜에는 등록된 안전 알림이 없습니다.",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -729,7 +733,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         Spacer(Modifier.height(8.dp))
         SectionCard {
             Text(
-                "오늘 제출 현황  $done/$targetTotal" + (if (noAlarm > 0) " · 발송 알림 없음 ${noAlarm}대" else ""),
+                (if (viewDate == today) "오늘 제출 현황" else TimeUtils.dateTitle(viewDate) + " 제출 현황") +
+                    "  $done/$targetTotal" + (if (noAlarm > 0) " · 발송 알림 없음 ${noAlarm}대" else ""),
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(6.dp))
@@ -751,25 +756,28 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(6.dp))
             if (csvMode == "daily") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { csvDate = TimeUtils.minusDay(csvDate); csvError = null }) { Text("◀ 이전날") }
+                    OutlinedButton(onClick = { viewDate = TimeUtils.minusDay(viewDate); csvError = null }) { Text("◀ 이전날") }
                     Text(
-                        TimeUtils.dayLabel(csvDate),
+                        TimeUtils.dayLabel(viewDate),
                         modifier = Modifier.weight(1f),
                         textAlign = TextAlign.Center,
                         fontWeight = FontWeight.Bold,
                     )
-                    OutlinedButton(onClick = { csvDate = TimeUtils.plusDays(csvDate, 1); csvError = null }) { Text("다음날 ▶") }
+                    OutlinedButton(onClick = { if (viewDate < today) viewDate = TimeUtils.plusDays(viewDate, 1); csvError = null }, enabled = viewDate < today) { Text("다음날 ▶") }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { csvDate = TimeUtils.plusMonths(csvDate, -1); csvError = null }) { Text("◀ 이전 달") }
+                    OutlinedButton(onClick = { viewDate = TimeUtils.plusMonths(viewDate, -1); csvError = null }) { Text("◀ 이전 달") }
                     Text(
-                        TimeUtils.monthLabel(csvDate),
+                        TimeUtils.monthLabel(viewDate),
                         modifier = Modifier.weight(1f),
                         textAlign = TextAlign.Center,
                         fontWeight = FontWeight.Bold,
                     )
-                    OutlinedButton(onClick = { csvDate = TimeUtils.plusMonths(csvDate, 1); csvError = null }) { Text("다음 달 ▶") }
+                    OutlinedButton(
+                        onClick = { if (TimeUtils.monthKey(viewDate) < TimeUtils.monthKey(today)) viewDate = TimeUtils.plusMonths(viewDate, 1); csvError = null },
+                        enabled = TimeUtils.monthKey(viewDate) < TimeUtils.monthKey(today),
+                    ) { Text("다음 달 ▶") }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -778,8 +786,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                 onClick = {
                     val monthly = csvMode == "monthly"
                     val dates = if (monthly) {
-                        TimeUtils.daysOfMonth(csvDate).filter { it <= TimeUtils.today() }
-                    } else listOf(csvDate)
+                        TimeUtils.daysOfMonth(viewDate).filter { it <= today }
+                    } else listOf(viewDate)
                     if (dates.isEmpty()) {
                         csvError = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."
                         return@OutlinedButton
@@ -793,7 +801,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                                 dates.map { d -> async { d to repo.loadCsvDayData(d, bList, onlyBranchId = branchId) } }.awaitAll().toMap()
                             }
                             val csv = CsvExporter.buildPeriodCsv(dates, bList, vehicles, data)
-                            val key = if (monthly) TimeUtils.monthKey(csvDate) else csvDate
+                            val key = if (monthly) TimeUtils.monthKey(viewDate) else viewDate
                             CsvExporter.shareCsv(context, CsvExporter.periodFileName(branch, key), csv)
                         }.onFailure { csvError = it.message ?: "CSV를 만들지 못했습니다." }
                         csvBusy = false
@@ -804,8 +812,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                 Text(
                     when {
                         csvBusy -> "엑셀(CSV) 만드는 중…"
-                        csvMode == "monthly" -> "${TimeUtils.monthLabel(csvDate)} 월별 엑셀(CSV) 다운로드"
-                        else -> "$csvDate 일별 엑셀(CSV) 다운로드"
+                        csvMode == "monthly" -> "${TimeUtils.monthLabel(viewDate)} 월별 엑셀(CSV) 다운로드"
+                        else -> "$viewDate 일별 엑셀(CSV) 다운로드"
                     } + " · " + CsvExporter.branchDisplayName(branch)
                 )
             }
@@ -840,7 +848,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                 VehicleCardSections(
                     repo = repo,
                     branchId = branchId,
-                    date = today,
+                    date = viewDate,
                     branchName = branch.displayTeamName,
                     vehicle = v,
                     schedules = scs,
@@ -1347,9 +1355,11 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 // =====================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
+private fun BranchRequestListTab(repo: SafetyRepository, branchId: String, branchName: String = "") {
     val scope = rememberCoroutineScope()
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
+    // v1.2.29: 그 날짜의 submissions 실시간 구독 — 회차별 제출/미제출 현황 표시
+    var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
     // v1.2.7: 발송 대상 배지("대상: 전체" / "대상: 선택 N대 (999호, 998호)")의 호출부호 표시용
     var vehicles by remember { mutableStateOf<List<Vehicle>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -1388,6 +1398,16 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             message = if (msg.contains("coroutine scope left the composition", ignoreCase = true) || msg.contains("LeftCompositionCancellation", ignoreCase = true)) null
                 else (msg.ifBlank { "불러오기 실패" })
         }
+    }
+
+    // v1.2.29: 같은 날짜의 submissions 도 실시간 구독 — 대원이 제출·삭제하면 새로고침 없이 즉시 반영
+    LaunchedEffect(branchId, selectedDate) {
+        submissions = emptyList()
+        try {
+            repo.observeSubmissionsOfBranchOnDate(branchId, selectedDate).collect { list -> submissions = list }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) { }
     }
 
     val timeKey = { t: String -> TimeUtils.parseMinutes(t) ?: Int.MAX_VALUE }
@@ -1485,7 +1505,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("예정 (${upcoming.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             upcoming.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, submissions = submissions, branchId = branchId, branchName = branchName, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
             }
         }
         if (sent.isNotEmpty()) {
@@ -1493,7 +1513,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("발송 완료 (${sent.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             sent.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, submissions = submissions, branchId = branchId, branchName = branchName, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
             }
         }
         if (missed.isNotEmpty()) {
@@ -1501,7 +1521,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             Text("놓침 (${missed.size}건)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             missed.forEach { item ->
                 Spacer(Modifier.height(8.dp))
-                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
+                ScheduleRequestCard(repo = repo, schedule = item, vehicles = vehicles, submissions = submissions, branchId = branchId, branchName = branchName, expanded = isExpanded(item), onToggle = { expandedById = expandedById + (item.id to !isExpanded(item)) }, onCancel = { cancelTarget = it })
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1571,18 +1591,35 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
 }
 
 /** 요청 리스트 카드 하나 — v1.2.11: 아코디언
- *  헤더 한 줄(날짜 · 시각 · 주간/야간 · 상태 배지 · 대상 대수 · ▼/▲)을 누르면
- *  본문(안전 문구 전체 · 발송 대상 · 취소/삭제 버튼)이 접혔다 펼쳐집니다. */
+ *  헤더 한 줄(날짜 · 시각 · 주간/야간 · 상태 배지 · 대상 대수 · 제출 현황 요약 · ▼/▲)을 누르면
+ *  본문(안전 문구 전체 · 발송 대상 · 대상 차량별 제출/미제출 · 취소/삭제 버튼)이 접혔다 펼쳐집니다.
+ *  v1.2.29: 접힌 헤더에 제출 현황 요약 배지(제출 N/M · 미제출 N · 발송 전) · 펼친 본문에 대상 차량(대원)별
+ *           ✅ 제출(MM-DD HH:MM · 탭 → 제출 상세) / ⏳ 미제출 1줄 목록 — 웹 manager.js 요청 리스트와 동일 규칙. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleRequestCard(
     repo: SafetyRepository,
     schedule: DailySchedule,
     vehicles: List<Vehicle> = emptyList(),
+    submissions: List<CheckSubmission> = emptyList(),
+    branchId: String = schedule.branchId,
+    branchName: String = "",
     expanded: Boolean,
     onToggle: () -> Unit,
     onCancel: (DailySchedule) -> Unit,
 ) {
+    // v1.2.29: 제출은 scheduleId 엄격 매칭(repo.submissionMatchesSchedule)만 인정 — 삭제 후 같은 ID 로 다시 만든 회차의 예전 제출 제외
+    val matchedSubs = submissions.filter { repo.submissionMatchesSchedule(it, schedule) }
+    val targets: List<Vehicle> = if (schedule.targetsAllVehicles) vehicles else schedule.targetVehicleIds.map { id ->
+        vehicles.firstOrNull { it.id == id } ?: Vehicle(id = id, branchId = branchId, callsign = id)
+    }
+    val targetIds = targets.map { it.id }.toSet()
+    val subByVehicle = matchedSubs.filter { it.vehicleId in targetIds }.associateBy { it.vehicleId }
+    val extras = matchedSubs.filter { it.vehicleId !in targetIds }
+    val total = targets.size
+    val done = subByVehicle.size
+    var detailTarget by remember(schedule.id) { mutableStateOf<Pair<SafetyRound, Vehicle>?>(null) }
+
     SectionCard {
         Column(
             Modifier
@@ -1616,6 +1653,7 @@ private fun ScheduleRequestCard(
                     }
                     if (schedule.targetsAllVehicles) StatusPill("대상: 전체", PillGrayBg, PillGrayFg)
                     else StatusPill("대상: ${schedule.targetVehicleIds.size}대", PillBlueBg, PillBlueFg)
+                    RequestSubmitSummaryPill(schedule, total, done)
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -1641,6 +1679,38 @@ private fun ScheduleRequestCard(
             } else {
                 StatusPill("대상: ${schedule.targetLabel(vehicles)}", PillBlueBg, PillBlueFg)
             }
+            // v1.2.29: 대상 차량(대원)별 확인/미확인 목록 — ✅ 제출 + MM-DD HH:MM(탭 → 제출 상세) / ⏳ 미제출 / ⏰ 발송 전 / ⚠ 발송 놓침
+            if (total > 0 || extras.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                val infoLabel = when {
+                    schedule.status == "scheduled" -> "대원 확인 현황 (발송 전)"
+                    schedule.isMissed && done == 0 -> "대원 확인 현황 (발송 놓침)"
+                    else -> "대원 확인 현황 (제출 $done/$total)"
+                }
+                Text(infoLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                targets.forEach { v ->
+                    val sub = subByVehicle[v.id]
+                    RequestTargetRow(schedule, v, sub) {
+                        val s0 = sub ?: return@RequestTargetRow
+                        detailTarget = SafetyRound(
+                            schedule = schedule, submission = s0, docId = s0.id,
+                            messages = schedule.safetyMessages.takeIf { it.isNotEmpty() } ?: s0.safetyMessages,
+                            isLegacySlot = false,
+                        ) to v
+                    }
+                }
+                extras.forEach { s0 ->
+                    val v = Vehicle(id = s0.vehicleId, branchId = branchId, callsign = s0.callsign.ifBlank { s0.vehicleId }, driverName = s0.driverName)
+                    RequestTargetRow(schedule, v, s0) {
+                        detailTarget = SafetyRound(
+                            schedule = schedule, submission = s0, docId = s0.id,
+                            messages = schedule.safetyMessages.takeIf { it.isNotEmpty() } ?: s0.safetyMessages,
+                            isLegacySlot = false,
+                        ) to v
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 if (schedule.status == "scheduled") {
@@ -1652,7 +1722,81 @@ private fun ScheduleRequestCard(
             }
         }
     }
+    detailTarget?.let { pair ->
+        RoundSubmissionDetailDialog(
+            round = pair.first, vehicle = pair.second,
+            date = schedule.date, branchName = branchName,
+            onDismiss = { detailTarget = null },
+        )
+    }
 }
+
+/** v1.2.29: 요청 리스트 헤더 제출 현황 요약 배지 — 발송 전 / 미제출 N / 제출 N/M (전원 완료 초록 · 일부 주황 · 전원 미제출 빨강) */
+@Composable
+private fun RequestSubmitSummaryPill(schedule: DailySchedule, total: Int, done: Int) {
+    when {
+        schedule.status == "scheduled" -> StatusPill("발송 전", PillGrayBg, PillGrayFg)
+        schedule.isMissed && done == 0 -> StatusPill("발송 놓침", PillRedBg, PillRedFg)
+        total <= 0 -> Unit
+        done == 0 -> StatusPill("미제출 $total", PillRedBg, PillRedFg)
+        done >= total -> StatusPill("제출 $done/$total", PillGreenBg, PillGreenFg)
+        else -> StatusPill("제출 $done/$total", PillAmberBg, PillAmberFg)
+    }
+}
+
+/** v1.2.29: 요청 리스트 대상 차량 1줄 — ✅ 호출부호 [지역] · 제출 + MM-DD HH:MM (탭 → 제출 상세) / ⏳ 미제출 / ⏰ 발송 전 / ⚠ 발송 놓침 */
+@Composable
+private fun RequestTargetRow(
+    schedule: DailySchedule,
+    vehicle: Vehicle,
+    sub: CheckSubmission?,
+    onOpenDetail: () -> Unit,
+) {
+    val isWaiting = schedule.status == "scheduled"
+    val isMissedRow = sub == null && !isWaiting && schedule.isMissed
+    val stateText = when {
+        sub != null -> "제출"
+        isWaiting -> "발송 전"
+        isMissedRow -> "발송 놓침"
+        else -> "미제출"
+    }
+    val bg = when {
+        sub != null -> Color(0xFFF0FDF4)
+        isWaiting -> PillGrayBg
+        else -> Color(0xFFFFFBEB)
+    }
+    val stateColor = when {
+        sub != null -> Color(0xFF15803D)
+        isWaiting -> PillGrayFg
+        else -> Color(0xFFB45309)
+    }
+    val rowModifier = Modifier.fillMaxWidth().then(if (sub != null) Modifier.clickable { onOpenDetail() } else Modifier)
+    Surface(color = bg, shape = RoundedCornerShape(10.dp), modifier = rowModifier) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (sub != null) "✅" else if (isWaiting) "⏰" else if (isMissedRow) "⚠" else "⏳",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                vehicle.displayTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(" · $stateText", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = stateColor)
+            Spacer(Modifier.weight(1f))
+            if (sub != null) {
+                StatusPill(TimeUtils.formatStamp(sub.submittedAt), PillBlueBg, PillBlueFg)
+                Spacer(Modifier.width(4.dp))
+                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 
 /** 안전 문구 편집기: v1.2.5 최대 7개, 멀티라인 넉넉한 칸(minLines 3 / maxLines 8 / 높이 최소 100dp) + 글자 수 표시 */
 @Composable

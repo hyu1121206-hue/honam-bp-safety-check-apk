@@ -15,7 +15,7 @@ import { openSendLinkModal, buildVehicleMessage } from "./messages.js";
 import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
-import { roundsOfVehicle, roundStatusSummary } from "./rounds.js";
+import { roundsOfVehicle, roundStatusSummary, openRoundDetailModal } from "./rounds.js";
 import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclecard.js";
 import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
@@ -37,6 +37,8 @@ export async function renderManager(root, { session, onLogout }) {
   let initialSub = "today";
   try { if (new URLSearchParams(location.search).get("go") === "disaster") initialSub = "disaster"; } catch {}
   let branch = null, loading = true, sub = initialSub, groupKey = groupOfSub(initialSub).key, lastPopupKey = null, renderedKey = "", tabToken = 0, tabCleanup = null;
+  // v1.2.29: 오늘 현황 날짜 선택기에서 고른 날짜(기본 오늘 · null=오늘) — 상단 제출 현황·차량 카드·CSV 가 모두 이 날짜 기준
+  let todayViewDate = null;
   const lastSubByGroup = { [groupKey]: sub };
 
   clear(root);
@@ -86,6 +88,7 @@ export async function renderManager(root, { session, onLogout }) {
 
   async function renderTabContent() {
     if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
+    if (sub !== "today") todayViewDate = null; // v1.2.29: 다른 탭에 갔다 오면 오늘 현황 날짜는 오늘로 초기화
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
@@ -223,21 +226,33 @@ export async function renderManager(root, { session, onLogout }) {
     renderTabContent();
   }
 
-  /* ================= 탭 1: 오늘 현황 (v1.2.6: daily_schedules·submissions 실시간 구독 + 회차 배지 카드 하단 컴팩트 시간순) ================= */
+  /* ================= 탭 1: 오늘 현황 (v1.2.6: daily_schedules·submissions 실시간 구독 + 회차 배지 카드 하단 컴팩트 시간순) =================
+   *  v1.2.29: 날짜 선택기(◀ 이전날 · 날짜 · 다음날 ▶)에서 고른 날짜(viewDate) 기준으로
+   *           상단 제출 현황(제목·숫자·진행률) · 알림 카드 · 차량 카드 · 일별/월별 엑셀(CSV) 이 모두 함께 바뀝니다. */
   async function renderTodayTab(host, token) {
     const t0 = today();
+    const viewDate = todayViewDate || t0;
+    const isToday = viewDate === t0;
+    const shortDay = dayLabel(viewDate).replace(/^(오늘|어제|내일) · /, "");
+    const setViewDate = (d) => {
+      const v = String(d || "").slice(0, 10);
+      if (!v) return;
+      todayViewDate = v === t0 ? null : v;
+      renderedKey = "";
+      onBranchUpdate();
+    };
     let vehicles = [], subs = [], todaySchedules = [], newsViews = [], inspections = [], receipts = [];
     let message = null;
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
       [vehicles, subs, todaySchedules, newsViews, inspections, receipts] = await Promise.all([
         core.listVehicles(branchId).catch(() => []),
-        core.listSubmissionsOfBranchOnDate(branchId, t0).catch(() => []),
-        core.listSchedulesOnDate(branchId, t0).catch(() => []),
-        core.listNewsViewsOnDate(t0, branchId).catch(() => []),
+        core.listSubmissionsOfBranchOnDate(branchId, viewDate).catch(() => []),
+        core.listSchedulesOnDate(branchId, viewDate).catch(() => []),
+        core.listNewsViewsOnDate(viewDate, branchId).catch(() => []),
         core.listInspectionsForOverview(branchId).catch(() => []),
         // v1.2.8: 확인(앱 열기)/수신 시각을 안전메시지 체크 구역 서브 정보로 표시(지사 범위 조회 — 규칙상 같은 지사만 허용)
-        core.listPushReceiptsOfBranchOnDate(branchId, t0).catch(() => []),
+        core.listPushReceiptsOfBranchOnDate(branchId, viewDate).catch(() => []),
       ]);
     } catch (e) { message = routeError(e); }
     if (token !== tabToken) return;
@@ -256,11 +271,11 @@ export async function renderManager(root, { session, onLogout }) {
     };
     rebuildInspByVehicle();
     host.appendChild(el("div", { class: "row row-between" }, [
-      el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 현황" }),
+      el("div", { class: "title", style: { margin: 0 }, text: dayLabel(viewDate) + " 현황" }),
       button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
 
-    // 오늘의 알림 — v1.2.6: daily_schedules 실시간 구독으로 발송·삭제 즉시 다시 그림
+    // 알림 — v1.2.6: daily_schedules 실시간 구독으로 발송·삭제 즉시 다시 그림 (v1.2.29: 선택한 날짜 기준)
     const tcardHost = el("div", {});
     host.appendChild(tcardHost);
     const drawScheduleCard = () => {
@@ -268,19 +283,20 @@ export async function renderManager(root, { session, onLogout }) {
       const schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
       const sc = schedule;
       const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
-      const tcard = card(el("div", { class: "row row-between" }, [el("span", { class: "small muted", text: "오늘의 알림" }), scPill]));
-      if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." }));
+      const tcardTitle = isToday ? "오늘의 알림" : `${shortDay}의 알림`;
+      const tcard = card(el("div", { class: "row row-between" }, [el("span", { class: "small muted", text: tcardTitle }), scPill]));
+      if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: isToday ? "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." : "이 날짜에는 등록된 안전 알림이 없습니다." }));
       else {
         tcard.appendChild(el("div", { class: "big-time", text: sc.time }));
-        tcard.appendChild(el("div", { class: "field-label", text: `오늘의 안전 문구 ${sc.safetyMessages.length}개` }));
+        tcard.appendChild(el("div", { class: "field-label", text: `${isToday ? "오늘의 " : ""}안전 문구 ${sc.safetyMessages.length}개` }));
         sc.safetyMessages.forEach((m, i) => tcard.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
         tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `발송 대상: ${core.scheduleTargetLabel(sc, vehicles)}` }));
         tcard.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
         if (todaySchedules.length > 1) {
-          // v1.1.0: 오늘 여러 회차가 있으면 회차별 발송 상태를 함께 표시 (시간순)
+          // v1.1.0: 그날 여러 회차가 있으면 회차별 발송 상태를 함께 표시 (시간순)
           const roundLine = [...todaySchedules].sort((a, b) => String(a.time).localeCompare(String(b.time)))
             .map((s) => `${s.time} ${s.isSent ? "발송" : s.isMissed ? "놓침" : "예정"}`).join(" · ");
-          tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `오늘 ${todaySchedules.length}회차: ${roundLine}` }));
+          tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `${isToday ? "오늘" : shortDay} ${todaySchedules.length}회차: ${roundLine}` }));
           tcard.appendChild(el("div", { class: "small muted", text: "회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다." }));
         }
       }
@@ -291,8 +307,8 @@ export async function renderManager(root, { session, onLogout }) {
     // 알림 받기 (웹 푸시 · 소팀장 본인 기기도 예약 시각 알림 수신)
     host.appendChild(buildWebPushCard(session, { branchName: branch ? branch.name : "" }));
 
-    // 오늘 제출 현황 + CSV
-    const csvState = { mode: "daily", date: t0, busy: false, error: null };
+    // 제출 현황 + CSV — v1.2.29: 날짜 선택기가 고른 날짜(viewDate) 하나로 현황·카드·엑셀이 함께 움직임
+    const csvState = { mode: "daily", busy: false, error: null };
     const csvArea = el("div", {});
     const renderCsvArea = () => {
       clear(csvArea);
@@ -303,29 +319,30 @@ export async function renderManager(root, { session, onLogout }) {
       csvArea.appendChild(chips);
       if (csvState.mode === "daily") {
         csvArea.appendChild(el("div", { class: "row mt6" }, [
-          button("◀ 이전날", () => { csvState.date = minusDay(csvState.date); csvState.error = null; renderCsvArea(); }, "outline", { class: "btn btn-outline btn-sm" }),
-          el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(csvState.date) }),
-          button("다음날 ▶", () => { csvState.date = plusDays(csvState.date, 1); csvState.error = null; renderCsvArea(); }, "outline", { class: "btn btn-outline btn-sm" }),
+          button("◀ 이전날", () => setViewDate(minusDay(viewDate)), "outline", { class: "btn btn-outline btn-sm" }),
+          el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(viewDate) }),
+          button("다음날 ▶", () => { if (viewDate < t0) setViewDate(plusDays(viewDate, 1)); }, "outline", { class: "btn btn-outline btn-sm", disabled: viewDate >= t0 }),
         ]));
       } else {
+        const curMonth = monthKey(viewDate), thisMonth = monthKey(t0);
         csvArea.appendChild(el("div", { class: "row mt6" }, [
-          button("◀ 이전 달", () => { csvState.date = plusMonths(csvState.date, -1); csvState.error = null; renderCsvArea(); }, "outline", { class: "btn btn-outline btn-sm" }),
-          el("strong", { class: "grow", style: { textAlign: "center" }, text: monthLabel(csvState.date) }),
-          button("다음 달 ▶", () => { csvState.date = plusMonths(csvState.date, 1); csvState.error = null; renderCsvArea(); }, "outline", { class: "btn btn-outline btn-sm" }),
+          button("◀ 이전 달", () => setViewDate(plusMonths(viewDate, -1)), "outline", { class: "btn btn-outline btn-sm" }),
+          el("strong", { class: "grow", style: { textAlign: "center" }, text: monthLabel(viewDate) }),
+          button("다음 달 ▶", () => { if (curMonth < thisMonth) setViewDate(plusMonths(viewDate, 1)); }, "outline", { class: "btn btn-outline btn-sm", disabled: curMonth >= thisMonth }),
         ]));
       }
       csvArea.appendChild(el("div", { class: "mt6" }, [button(
-        csvState.busy ? "엑셀(CSV) 만드는 중…" : (csvState.mode === "monthly" ? `${monthLabel(csvState.date)} 월별 엑셀(CSV) 다운로드` : `${csvState.date} 일별 엑셀(CSV) 다운로드`) + " · " + branch.displayTeamName,
+        csvState.busy ? "엑셀(CSV) 만드는 중…" : (csvState.mode === "monthly" ? `${monthLabel(viewDate)} 월별 엑셀(CSV) 다운로드` : `${viewDate} 일별 엑셀(CSV) 다운로드`) + " · " + branch.displayTeamName,
         async () => {
           const monthly = csvState.mode === "monthly";
-          const dates = monthly ? daysOfMonth(csvState.date).filter((d) => d <= today()) : [csvState.date];
+          const dates = monthly ? daysOfMonth(viewDate).filter((d) => d <= today()) : [viewDate];
           if (!dates.length) { csvState.error = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."; renderCsvArea(); return; }
           csvState.busy = true; csvState.error = null; renderCsvArea();
           try {
             const data = {};
             for (const d of dates) data[d] = await core.loadCsvDayData(d, [branch], branchId);
             const csv = buildPeriodCsv(dates, [branch], vehicles, data);
-            const key = monthly ? monthKey(csvState.date) : csvState.date;
+            const key = monthly ? monthKey(viewDate) : viewDate;
             downloadBlob(periodFileName(branch, key), csv);
             toast("엑셀(CSV) 파일을 만들었습니다.", "ok");
           } catch (e) { csvState.error = routeError(e); }
@@ -344,14 +361,14 @@ export async function renderManager(root, { session, onLogout }) {
     sumCard.appendChild(el("div", { class: "mt10" }, [csvArea]));
     renderCsvArea();
     host.appendChild(sumCard);
-    // v1.2.6: 제출 현황 요약을 실시간 데이터로 갱신
+    // v1.2.6: 제출 현황 요약을 실시간 데이터로 갱신 (v1.2.29: 선택한 날짜 viewDate 기준)
     // v1.2.8: 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다
-    // v1.2.10: 오늘 대상 스케줄이 0건인 차량은 미제출이 아니라 '발송 알림 없음'(회색)으로 따로 집계
+    // v1.2.10: 대상 스케줄이 0건인 차량은 미제출이 아니라 '발송 알림 없음'(회색)으로 따로 집계
     const updateSummary = () => {
       let doneNow = 0, noAlarmNow = 0;
       for (const v of vehicles) {
         const vSubs = subs.filter((s) => s.vehicleId === v.id);
-        const vRounds = roundsOfVehicle(branchId, t0, v.id, todaySchedules, vSubs);
+        const vRounds = roundsOfVehicle(branchId, viewDate, v.id, todaySchedules, vSubs);
         if (!vRounds.length) { noAlarmNow += 1; continue; }
         const vst = roundStatusSummary(vRounds);
         // v1.2.18: 삭제된 회차의 예전 제출은 제외 — 현재 회차에 scheduleId 가 짝지어진 제출만 완료로 인정
@@ -359,14 +376,14 @@ export async function renderManager(root, { session, onLogout }) {
       }
       const targetNow = vehicles.length - noAlarmNow;
       const pctNow = targetNow ? Math.round((doneNow / targetNow) * 100) : 0;
-      sumTitleEl.textContent = `오늘 제출 현황  ${doneNow}/${targetNow}` + (noAlarmNow ? ` · 발송 알림 없음 ${noAlarmNow}대` : "");
+      sumTitleEl.textContent = (isToday ? "오늘 제출 현황" : `${shortDay} 제출 현황`) + `  ${doneNow}/${targetNow}` + (noAlarmNow ? ` · 발송 알림 없음 ${noAlarmNow}대` : "");
       sumBarEl.style.width = pctNow + "%";
       joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
     };
     updateSummary();
 
     // v1.2.2: 차량 카드 목록 — vehicles 실시간 구독(onSnapshot)으로 로그인 상태 배지가 새로고침 없이 바로 바뀜
-    // v1.2.6: submissions 실시간 구독으로 오늘 현황이 새로고침 없이 즉시 갱신
+    // v1.2.6: submissions 실시간 구독으로 현황이 새로고침 없이 즉시 갱신
     // v1.2.21: 컴팩트 아코디언 — 기본 접힘 요약 · [전체 펼치기]/[전체 접기]
     host.appendChild(el("div", { class: "row row-between", style: { marginBottom: "8px" } }, [
       el("span", { class: "small muted", text: "차량 카드 ▼ 상세" }),
@@ -387,7 +404,7 @@ export async function renderManager(root, { session, onLogout }) {
       for (const v of sorted) {
         // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
         const vc = card(buildVehicleCardSections(v, {
-          branchId, date: t0, branchName: branch ? branch.displayTeamName : "",
+          branchId, date: viewDate, branchName: branch ? branch.displayTeamName : "",
           schedules: todaySchedules, submissions: subsByVehicle.get(v.id) || [],
           receipt: receiptByVehicle.get(v.id) || null,
           newsView: newsViewMap.get(v.id) || null,
@@ -407,19 +424,20 @@ export async function renderManager(root, { session, onLogout }) {
     // v1.2.6: daily_schedules 실시간 구독 — 관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 줄어듦
     const unsubSchedules = core.observeSchedules(branchId, (list) => {
       if (token !== tabToken) { try { unsubSchedules(); } catch {} return; }
-      todaySchedules = (list || []).filter((s) => s.date === t0).sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      todaySchedules = (list || []).filter((s) => s.date === viewDate).sort((a, b) => String(a.time).localeCompare(String(b.time)));
       drawScheduleCard();
+      updateSummary();
       drawCards();
     });
-    // v1.2.6: submissions 실시간 구독 — 차량이 제출하면 오늘 제출 현황·카드가 즉시 갱신
-    const unsubSubs = core.observeSubmissionsOfBranchOnDate(branchId, t0, (list) => {
+    // v1.2.6: submissions 실시간 구독 — 차량이 제출하면 제출 현황·카드가 즉시 갱신
+    const unsubSubs = core.observeSubmissionsOfBranchOnDate(branchId, viewDate, (list) => {
       if (token !== tabToken) { try { unsubSubs(); } catch {} return; }
       subs = list || [];
       updateSummary();
       drawCards();
     });
     // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신 (지사 범위)
-    const unsubReceipts = core.observePushReceiptsOfBranchOnDate(branchId, t0, (list) => {
+    const unsubReceipts = core.observePushReceiptsOfBranchOnDate(branchId, viewDate, (list) => {
       if (token !== tabToken) { try { unsubReceipts(); } catch {} return; }
       receipts = list || [];
       drawCards();
@@ -669,7 +687,8 @@ export async function renderManager(root, { session, onLogout }) {
   /* ================= 탭 2-2: 요청 리스트 (v1.2.6 — 안전 점검스케줄에서 별도 탭으로 분리 · 실시간 구독) ================= */
   async function renderRequestsTab(host, token) {
     // v1.2.15: 날짜 선택기 — 기본 오늘(KST) · 선택한 날짜의 daily_schedules만 실시간 구독해 표시
-    const state = { date: today(), schedules: [], loading: true, message: null, info: null, vehicles: [] };
+    // v1.2.29: 그 날짜의 submissions 도 실시간 구독해 회차별 제출/미제출 현황 표시
+    const state = { date: today(), schedules: [], submissions: [], loading: true, message: null, info: null, vehicles: [] };
     const rootEl = el("div", {});
     host.appendChild(rootEl);
 
@@ -687,11 +706,68 @@ export async function renderManager(root, { session, onLogout }) {
     };
     const targetShort = (s) => core.scheduleTargetsAll(s) ? "대상: 전체" : `대상: ${(s.targetVehicleIds || []).length}대`;
 
+    // ---- v1.2.29: 회차별 대상 차량·제출 현황 ----
+    //   제출은 scheduleId 엄격 매칭(core.submissionMatchesSchedule)만 인정 — 삭제 후 같은 ID 로 다시 만든 회차의 예전 제출 제외
+    const matchedSubsOf = (s) => (state.submissions || []).filter((sub) => core.submissionMatchesSchedule(sub, s));
+    const targetVehiclesOf = (s) => {
+      const active = state.vehicles || [];
+      if (core.scheduleTargetsAll(s)) return active.slice();
+      return (s.targetVehicleIds || []).map((id) => active.find((v) => v.id === id) || { id, callsign: id, area: "", driverName: "" });
+    };
+    const submitInfoOf = (s) => {
+      const targets = targetVehiclesOf(s);
+      const matched = matchedSubsOf(s);
+      const targetIds = new Set(targets.map((v) => v.id));
+      const subByVehicle = new Map();
+      for (const sub of matched) if (targetIds.has(sub.vehicleId) && !subByVehicle.has(sub.vehicleId)) subByVehicle.set(sub.vehicleId, sub);
+      const extras = matched.filter((sub) => !targetIds.has(sub.vehicleId));
+      return { targets, matched, subByVehicle, extras, total: targets.length, done: subByVehicle.size };
+    };
+    // 헤더 요약 배지 — 발송 전 / 미제출 N / 제출 N/M (전원 완료 초록 · 일부 주황 · 전원 미제출 빨강)
+    const submitSummaryPill = (s, info) => {
+      if (s.status === "scheduled") return Pill.gray("발송 전");
+      if (s.isMissed && info.done === 0) return Pill.red("발송 놓침");
+      if (info.total <= 0) return null;
+      if (info.done === 0) return Pill.red(`미제출 ${info.total}`);
+      if (info.done >= info.total) return Pill.green(`제출 ${info.done}/${info.total}`);
+      return Pill.amber(`제출 ${info.done}/${info.total}`);
+    };
+    const submitInfoLabel = (s, info) => {
+      if (s.status === "scheduled") return "대원 확인 현황 (발송 전)";
+      if (s.isMissed && info.done === 0) return "대원 확인 현황 (발송 놓침)";
+      return `대원 확인 현황 (제출 ${info.done}/${info.total})`;
+    };
+    // 대상 차량 1줄 — ✅ 제출 + MM-DD HH:MM(탭 → 제출 상세) / ⏳ 미제출 / ⏰ 발송 전 / ⚠ 발송 놓침
+    const targetRow = (s, v, sub) => {
+      const name = vehicleTitle(v) || v.callsign || v.id || "";
+      const isWaiting = s.status === "scheduled";
+      const isMissedRow = !sub && !isWaiting && s.isMissed;
+      const stateText = sub ? "제출" : (isWaiting ? "발송 전" : (isMissedRow ? "발송 놓침" : "미제출"));
+      const cls = sub ? "is-done" : (isWaiting ? "is-waiting" : "is-pending");
+      const timeTxt = sub ? formatStamp(sub.submittedAt) : "";
+      const inner = [
+        el("span", { class: "req-sub-icon", text: sub ? "✅" : (isWaiting ? "⏰" : (isMissedRow ? "⚠" : "⏳")), "aria-hidden": "true" }),
+        el("span", { class: "req-sub-name", text: name }),
+        el("span", { class: "req-sub-state", text: `· ${stateText}` }),
+      ];
+      if (sub) {
+        inner.push(el("span", { class: "req-sub-time", text: timeTxt || "-" }));
+        inner.push(el("span", { class: "req-sub-arrow", text: "›", "aria-hidden": "true" }));
+        return el("button", {
+          type: "button", class: `req-sub-row ${cls}`, "data-vehicle-id": v.id, "data-submitted": "1",
+          "aria-label": `${name} ${stateText} ${timeTxt} — 제출 상세 보기`,
+          on: { click: () => openRoundDetailModal(v, { schedule: s, submission: sub, time: s.time, messages: (s.safetyMessages && s.safetyMessages.length) ? s.safetyMessages : (sub.safetyMessages || []) }, { branchName: branch ? (branch.displayTeamName || branch.name || "") : "", date: s.date || state.date }) },
+        }, ...inner);
+      }
+      return el("div", { class: `req-sub-row ${cls}`, "data-vehicle-id": v.id, "data-submitted": "0" }, ...inner);
+    };
+
     const scheduleCard = (s) => {
       const open = isExpanded(s);
       const toggle = () => { expandedMap.set(s.id, !isExpanded(s)); render(); };
       const isPlanned = s.status === "scheduled";
       const pillEl = s.isSent ? Pill.green("발송 완료" + (s.sentAt ? " " + formatClock(s.sentAt) : "")) : s.isMissed ? Pill.red("놓침") : Pill.blue("예정");
+      const subInfo = submitInfoOf(s);
       const c = card(
         el("div", { class: "small muted", text: `${dayLabel(s.date)} (${s.date})` }),
         el("div", {
@@ -706,6 +782,7 @@ export async function renderManager(root, { session, onLogout }) {
             dayNightPill(s.time),
             pillEl,
             core.scheduleTargetsAll(s) ? Pill.gray(targetShort(s)) : Pill.blue(targetShort(s)),
+            submitSummaryPill(s, subInfo),
           ]),
           el("span", { class: "acc-arrow", text: open ? "▲" : "▼", "aria-hidden": "true" }),
         ]),
@@ -719,6 +796,14 @@ export async function renderManager(root, { session, onLogout }) {
         body.appendChild(el("div", { class: "row row-wrap mt6" }, [
           core.scheduleTargetsAll(s) ? Pill.gray(targetLabel) : Pill.blue(targetLabel),
         ]));
+        // v1.2.29: 대상 차량(대원)별 확인/미확인 목록 — 제출 시각·미제출 구분 · 실시간 갱신
+        if (subInfo.total > 0 || subInfo.extras.length) {
+          body.appendChild(el("div", { class: "field-label mt10", text: submitInfoLabel(s, subInfo) }));
+          const rows = el("div", { class: "req-sub-rows" });
+          subInfo.targets.forEach((v) => rows.appendChild(targetRow(s, v, subInfo.subByVehicle.get(v.id) || null)));
+          subInfo.extras.forEach((sub) => rows.appendChild(targetRow(s, { id: sub.vehicleId, callsign: sub.callsign || sub.vehicleId, area: "", driverName: sub.driverName || "" }, sub)));
+          body.appendChild(rows);
+        }
         body.appendChild(el("div", { class: "row row-wrap mt6" }, [
           isPlanned ? button("취소", async () => {
             const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.\n취소하면 해당 회차의 대원 제출 기록도 함께 숨겨집니다(삭제).`, { okLabel: "예약 취소", danger: true });
@@ -801,9 +886,11 @@ export async function renderManager(root, { session, onLogout }) {
     };
 
     // v1.2.15: 선택한 날짜의 daily_schedules만 실시간 구독(onSnapshot) — 날짜를 바꾸면 이전 구독을 해지하고 새 날짜로 다시 구독
-    let unsub = null;
+    // v1.2.29: 같은 날짜의 submissions 도 함께 실시간 구독 — 대원이 제출·삭제하면 새로고침 없이 즉시 반영
+    let unsub = null, unsubSubs = null;
     const subscribe = () => {
       if (unsub) { try { unsub(); } catch {} unsub = null; }
+      if (unsubSubs) { try { unsubSubs(); } catch {} unsubSubs = null; }
       const date = state.date;
       unsub = core.observeSchedulesOfBranchOnDate(branchId, date, (list) => {
         if (token !== tabToken) { try { unsub && unsub(); } catch {} return; }
@@ -817,12 +904,19 @@ export async function renderManager(root, { session, onLogout }) {
         state.message = routeError(err);
         render();
       });
+      unsubSubs = core.observeSubmissionsOfBranchOnDate(branchId, date, (list) => {
+        if (token !== tabToken) { try { unsubSubs && unsubSubs(); } catch {} return; }
+        if (date !== state.date) return;
+        state.submissions = list || [];
+        render();
+      }, (err) => { console.warn("observeSubmissionsOfBranchOnDate", err && err.code); });
     };
     const setDate = (d) => {
       const v = String(d || "").slice(0, 10);
       if (!v || v === state.date) return;
       state.date = v;
       state.schedules = [];
+      state.submissions = [];
       state.loading = true;
       state.message = null;
       state.info = null;
@@ -838,7 +932,7 @@ export async function renderManager(root, { session, onLogout }) {
       if (token === tabToken) render();
     });
     subscribe();
-    return () => { try { unsub && unsub(); } catch {} try { unsubVehicles(); } catch {} };
+    return () => { try { unsub && unsub(); } catch {} try { unsubSubs && unsubSubs(); } catch {} try { unsubVehicles(); } catch {} };
   }
 
   /* ================= 탭 3: 차량 관리 ================= */

@@ -543,12 +543,12 @@ fun SelectableRow(text: String, selected: Boolean, onClick: () -> Unit) {
 
 /** 날씨·환경 선택 칩 */
 @Composable
-fun WeatherChip(text: String, selected: Boolean, onClick: () -> Unit) {
+fun WeatherChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(
         color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant,
         contentColor = if (selected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
         shape = RoundedCornerShape(50),
-        modifier = Modifier.clickable { onClick() },
+        modifier = modifier.clickable { onClick() },
     ) {
         Text(
             text,

@@ -417,6 +417,22 @@ export function periodFileName(branch, periodKey) {
   const scope = branch ? sanitizeFileName(branch.displayTeamName) + "_" : "";
   return `호남안전ON_안전점검_${scope}${periodKey}.csv`;
 }
+/** v1.2.29: CSV 회차 매칭 — core.submissionMatchesSchedule 과 동일 규칙(엄격 scheduleId 매칭) */
+function csvSubmissionMatchesSchedule(sub, sc) {
+  if (!sub || !sc) return false;
+  if (!sub.scheduleId || sub.scheduleId !== sc.id) return false;
+  const st = sub.scheduledTime;
+  if (st && sc.time && st !== sc.time) return false;
+  const created = sc.createdAt;
+  if (created && created > 0 && sub.submittedAt && sub.submittedAt > 0 && sub.submittedAt < created) return false;
+  return true;
+}
+/** v1.2.29: 스케줄 발송 대상 여부 — targetVehicleIds 가 비어 있으면 전체 대상 */
+function csvScheduleTargetsVehicle(sc, vehicleId) {
+  const ids = Array.isArray(sc && sc.targetVehicleIds) ? sc.targetVehicleIds : [];
+  return !ids.length || ids.includes(vehicleId);
+}
+
 export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
   const branchName = new Map(branches.map((b) => [b.id, b.displayTeamName]));
   const scopeLabel = branches.length === 1 ? branches[0].displayTeamName : "전체BP소팀";
@@ -440,33 +456,65 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
     const newsMap = new Map((day.newsViews || []).map((n) => [n.branchId + "_" + n.vehicleId, n]));
     for (const v of activeVehicles) {
       const key = v.branchId + "_" + v.id;
-      const newsCell = newsViewSummary(newsMap.get(key));
-      const subs = (byVehicle.get(key) || []).slice().sort((a, b) => String(a.scheduledTime || "").localeCompare(String(b.scheduledTime || "")) || (a.submittedAt || 0) - (b.submittedAt || 0));
-      const sched = day.schedules instanceof Map ? day.schedules.get(v.branchId) : (day.schedules || {})[v.branchId];
       const rec = recMap.get(key);
-      const sent = sched && sched.isSent;
-      if (!subs.length) {
-        const status = rec ? "수신 대기" : sent ? "미수신" : "미발송";
-        const scheduledTime = (sched && sched.time) || "";
-        const receivedAt = rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+      let newsCell = newsViewSummary(newsMap.get(key));
+      const legacySched = day.schedules instanceof Map ? day.schedules.get(v.branchId) : (day.schedules || {})[v.branchId];
+      const allScheds = day.scheduleLists instanceof Map ? day.scheduleLists.get(v.branchId) : (day.scheduleLists || {})[v.branchId];
+      // v1.2.29: 그날 이 차량 대상 회차 전체(여러 회차면 회차별 1줄) — 회차마다 제출 여부·제출 시각·근무자·날씨를 그 회차 제출로 채움
+      const roundScheds = Array.isArray(allScheds) && allScheds.length
+        ? allScheds.filter((sc) => csvScheduleTargetsVehicle(sc, v.id)).slice().sort((a, b) => String(a.time || "").localeCompare(String(b.time || "")))
+        : (legacySched && csvScheduleTargetsVehicle(legacySched, v.id) ? [legacySched] : []);
+      const vehicleSubs = (byVehicle.get(key) || []).slice().sort((a, b) => String(a.scheduledTime || "").localeCompare(String(b.scheduledTime || "")) || (a.submittedAt || 0) - (b.submittedAt || 0));
+      const usedSubIds = new Set();
+      const unmatchedSubs = vehicleSubs.filter((sub) => !roundScheds.some((sc) => csvSubmissionMatchesSchedule(sub, sc)));
+      let recUsed = false;
+      const takeNews = () => { const c = newsCell; newsCell = ""; return c; };
+      if (roundScheds.length) {
+        roundScheds.forEach((sc) => {
+          const sub = vehicleSubs.find((s) => !usedSubIds.has(s.id) && csvSubmissionMatchesSchedule(s, sc)) || null;
+          if (sub) usedSubIds.add(sub.id);
+          const receivedAt = !recUsed && rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+          const sourceCell = !recUsed && rec ? rec.sourceLabel : "";
+          if (!recUsed && rec) recUsed = true;
+          const sent = !!(sc.isSent || sc.status === "sent");
+          const missed = !!(sc.isMissed || sc.status === "missed");
+          const status = sub ? "제출 완료" : sent ? (rec ? "수신 대기" : "미수신") : missed ? "발송 놓침" : "미발송";
+          if (!sub) {
+            sb += csvRow([
+              date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
+              sc.time || "", receivedAt, sourceCell, status,
+              "", "", "", "", "", "", "없음", takeNews(),
+            ]);
+          } else {
+            sb += csvRow([
+              date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
+              sc.time || sub.scheduledTime || "", receivedAt, sourceCell, status,
+              fullDateTime(sub.submittedAt), sub.workerName,
+              `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}`,
+              sub.confirmText, sub.weather, sub.memo,
+              sub.hasPhoto ? "있음" : "없음", takeNews(),
+            ]);
+          }
+        });
+      } else if (!unmatchedSubs.length) {
         sb += csvRow([
           date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-          scheduledTime, receivedAt, rec ? rec.sourceLabel : "", status,
-          "", "", "", "", "", "", "없음", newsCell,
+          "", rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "", rec ? rec.sourceLabel : "", "미발송",
+          "", "", "", "", "", "", "없음", takeNews(),
         ]);
-        continue;
       }
-      subs.forEach((sub, idx) => {
-        const scheduledTime = (sub.scheduledTime || "").trim() || (sched && sched.time) || "";
-        const receivedAt = idx === 0 && rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+      // 어떤 현재 회차와도 짝지어지지 않은 제출(예: 이미 삭제된 회차의 예전 제출) — 기록 보존용으로 그대로 한 줄씩 내보냄
+      unmatchedSubs.forEach((sub) => {
+        const receivedAt = !recUsed && rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "";
+        const sourceCell = !recUsed && rec ? rec.sourceLabel : "";
+        if (!recUsed && rec) recUsed = true;
         sb += csvRow([
           date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-          scheduledTime, receivedAt, idx === 0 && rec ? rec.sourceLabel : "", "제출 완료",
+          (sub.scheduledTime || "").trim() || (legacySched && legacySched.time) || "", receivedAt, sourceCell, "제출 완료",
           fullDateTime(sub.submittedAt), sub.workerName,
           `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}`,
           sub.confirmText, sub.weather, sub.memo,
-          sub.hasPhoto ? "있음" : "없음",
-          idx === 0 ? newsCell : "",
+          sub.hasPhoto ? "있음" : "없음", takeNews(),
         ]);
       });
     }

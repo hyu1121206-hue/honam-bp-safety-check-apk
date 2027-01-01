@@ -115,6 +115,12 @@ object TimeUtils {
         return "$prefix${d.monthValue}월 ${d.dayOfMonth}일 (${weekdayKo(d.dayOfWeek)})"
     }
 
+    /** v1.2.29: "1월 1일 (금)" — 오늘/어제/내일 접두어 없는 짧은 날짜 라벨 (오늘 현황 요약 제목용) */
+    fun dateTitle(date: String): String {
+        val d = runCatching { LocalDate.parse(date, DATE_FMT) }.getOrNull() ?: return date
+        return "${d.monthValue}월 ${d.dayOfMonth}일 (${weekdayKo(d.dayOfWeek)})"
+    }
+
     private fun weekdayKo(day: DayOfWeek): String = when (day) {
         DayOfWeek.MONDAY -> "월"
         DayOfWeek.TUESDAY -> "화"

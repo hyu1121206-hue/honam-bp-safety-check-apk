@@ -1192,6 +1192,8 @@ data class CsvDayData(
     val receipts: List<PushReceipt> = emptyList(),
     /** v1.1.1: 그날 차량별 안전 뉴스 시청 기록 (news_views/{date}_{branchId}_{vehicleId}) */
     val newsViews: List<NewsView> = emptyList(),
+    /** v1.2.29: branchId -> 그날 daily_schedules 전체 회차(시간순) — CSV 회차별 행에 사용 */
+    val scheduleLists: Map<String, List<DailySchedule>> = emptyMap(),
 )
 
 /**
