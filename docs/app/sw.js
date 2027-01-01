@@ -73,10 +73,12 @@
            차량 자동 긴급 팝업(닫기 없음 · '확인했습니다 안전하게 근무하겠습니다' 타이핑 확인) · [즉시발송처리 결과] 일별 조회·삭제 ·
            구버전 차량 업데이트 안내 푸시(버전당 최대 5회 · 1시간 간격) · 현황 카드 차량 버전 표시.
    v1224-2: v1.2.24 — 현황 차량 카드 접힘에 알림 허용 초록 칩(● 알림 켜짐 — 소팀장·본부·마스터 공용)
-           v1224-1: 긴급 발송 확인 방식 2종 선택(간편 확인: 버튼만 눌러 확인 / 문구 입력 확인: 기본값) ·
+           v1225-1: v1.2.25 — ⚠️ 중대재해 알림 메뉴(차량·소팀장·본부·마스터 공통 · system_config/major_disaster_alerts 2시간 자동 갱신) ·
+           사고 유형 배지·요약·재발 방지 수칙·공식 원문 링크 · 새 중대재해 자동 푸시(클릭 → /app/?go=disaster 로 '중대재해' 탭 직행).
+   v1224-1: 긴급 발송 확인 방식 2종 선택(간편 확인: 버튼만 눌러 확인 / 문구 입력 확인: 기본값) ·
            ackMode 저장(urgent_messages.ackMode: "button"|"text") · 차량 긴급 팝업 버튼 모드(입력창 없이 [확인 완료]) ·
            즉시발송처리 결과 발송 방식 배지(버튼 확인/문구 입력) · 발송 화면 로그아웃 차량 안내 1줄. */
-const CACHE = 'honam-safety-on-pwa-v1224-2';
+const CACHE = 'honam-safety-on-pwa-v1225-1';
 const SHELL = [
   './',
   './index.html',
@@ -90,6 +92,7 @@ const SHELL = [
   './js/vehicle.js',
   './js/weather.js',
   './js/news.js',
+  './js/disaster.js',
   './js/inspection.js',
   './js/loginlog.js',
   './js/manager.js',

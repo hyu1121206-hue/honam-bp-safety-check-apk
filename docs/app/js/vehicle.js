@@ -20,6 +20,8 @@ import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPu
 import { openInspectionPhotoModal } from "./inspection.js";
 import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } from "./weather.js";
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
+// v1.2.25: ⚠️ 중대재해 알림 탭 (차량·소팀장·본부·마스터 공용 컴포넌트)
+import { renderDisasterTab } from "./disaster.js";
 
 const TAB_LIST = [
   ["home", "🏠 홈"],
@@ -28,6 +30,7 @@ const TAB_LIST = [
   ["inspect_ladder", "사다리 점검"],
   ["inspect_extinguisher", "차량용 소화기 점검"],
   ["news", "📺 안전뉴스"],
+  ["disaster", "⚠️ 중대재해"], // v1.2.25: 중대재해 알림 (안전뉴스 바로 옆)
   ["history", "📋 제출기록"],
 ];
 
@@ -83,9 +86,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   function setInspPopupDismissed(now = new Date()) {
     try { localStorage.setItem(INSP_POPUP_DISMISS_KEY, kstDateStr(now)); } catch {}
   }
+  // v1.2.25: 중대재해 알림 클릭(?go=disaster) → '중대재해' 탭 직행
+  let pendingOpenDisaster = false;
   try {
     const p = new URLSearchParams(location.search);
     if (p.get("go") === "check" || p.get("push") === "1") pendingOpenCheck = true;
+    if (p.get("go") === "disaster") { pendingOpenDisaster = true; state.tab = "disaster"; }
   } catch { pendingOpenCheck = !!openCheckOnStart; }
 
   clear(root);
@@ -380,6 +386,17 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return true;
   }
 
+  /** v1.2.25: 알림 클릭 → '중대재해' 탭 직행 (?go=disaster · 서비스워커 OPEN_SAFETY_CHECK 메시지) */
+  function runOpenDisaster() {
+    if (state.loading) { pendingOpenDisaster = true; return true; }
+    pendingOpenDisaster = false;
+    try { history.replaceState(null, "", location.pathname); } catch {}
+    state.tab = "disaster"; state.message = null; state.info = null;
+    render();
+    window.scrollTo({ top: 0 });
+    return true;
+  }
+
   /** 특정 날짜(YYYY-MM-DD)의 알림 회차 + 내 제출 상태 목록 (v1.2.4: 날짜별 넘김)
    *  v1.2.10: 소팀장이 등록한 스케줄이 없는 날은 임의의 기본 회차를 만들지 않는다 — 발송 알림 없음(빈 상태) */
   function roundsForDate(date) {
@@ -448,6 +465,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (state.tab === "check") renderCheckList();
     else if (state.tab.startsWith("inspect_")) renderInspect(state.tab.slice("inspect_".length));
     else if (state.tab === "news") renderNews();
+    else if (state.tab === "disaster") renderDisaster();
     else if (state.tab === "history") renderHistory();
     else renderHome(rs);
   }
@@ -1034,6 +1052,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     });
   }
 
+  /* ---------------- 탭: ⚠️ 중대재해 (v1.2.25 · 차량·관리자 공용 컴포넌트) ---------------- */
+  function renderDisaster() {
+    const host = el("div", {});
+    bodyEl.appendChild(host);
+    renderDisasterTab(host, { isAlive: () => state.tab === "disaster" });
+  }
+
   /* ---------------- 탭: 제출기록 (v1.2.0: 일일 안전체크 + 정기점검 3종 카드 → 상세 팝업 · 내용 수정) ---------------- */
   function makeClickableCard(node, onClick) {
     node.classList.add("card-clickable");
@@ -1514,6 +1539,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   // 서비스워커(알림 클릭) 메시지 수신용 핸들러 — 다른 화면으로 이동하면 app.js 가 정리
   window.__honamOpenCheck = () => runOpenCheck();
+  window.__honamOpenDisaster = () => runOpenDisaster();
 
   /* ---------------- v1.2.4: 차량 삭제·비활성 → 즉시 강제 로그아웃 ----------------
      내 vehicles/{vehicleId} 문서를 실시간 구독(onSnapshot):
@@ -1673,5 +1699,6 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     try { closeUrgentModal(); } catch {}
     try { weatherOff(); } catch {}
     try { if (!forceLoggedOut) window.__honamOpenCheck = null; } catch {}
+    try { if (!forceLoggedOut) window.__honamOpenDisaster = null; } catch {}
   };
 }

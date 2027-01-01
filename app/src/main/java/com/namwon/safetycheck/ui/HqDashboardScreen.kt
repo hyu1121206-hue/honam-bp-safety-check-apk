@@ -85,13 +85,17 @@ fun HqDashboardScreen(
     session: Session,
     onLogout: () -> Unit,
     logoutLabel: String = "로그아웃",
+    // v1.2.25: 중대재해 알림 푸시 클릭(go=disaster) → [중대재해] 탭(7번) 직행
+    openDisasterOnStart: Boolean = false,
+    onConsumedDisaster: () -> Unit = {},
 ) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(if (openDisasterOnStart) 7 else 0) }
     var showGuide by remember { mutableStateOf(false) }
     // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
     // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
     // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(본부 = 전체 소팀·전체 차량)
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 7번) — 차량·소팀장·본부·마스터 공통
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
 
     Scaffold(
         topBar = {
@@ -119,15 +123,24 @@ fun HqDashboardScreen(
                 5 -> UrgentSendTab(repo, session, onlyBranchId = null)
                 6 -> UrgentResultsTab(repo, session, onlyBranchId = null)
                 7 -> NewsPreviewTab(repo)
-                8 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                9 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                10 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                8 -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
+                9 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                10 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                11 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
     }
     if (showGuide) {
         UserGuideDialog(role = Role.HQ, onDismiss = { showGuide = false })
+    }
+
+    // v1.2.25: 중대재해 알림 푸시 클릭으로 진입하면 [중대재해] 탭을 연다
+    LaunchedEffect(openDisasterOnStart) {
+        if (openDisasterOnStart) {
+            tab = 7
+            onConsumedDisaster()
+        }
     }
 }
 

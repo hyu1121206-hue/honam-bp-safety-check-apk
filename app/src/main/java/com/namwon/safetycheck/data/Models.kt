@@ -1251,6 +1251,73 @@ data class SafetyNews(
 }
 
 /**
+ * v1.2.25: ⚠️ 중대재해 알림 항목 — Firestore system_config/major_disaster_alerts.alerts[] 한 건.
+ * (GitHub Actions 스케줄러가 Google News RSS + 고용노동부 보도자료에서 2시간마다 자동 수집)
+ */
+data class MajorDisasterAlert(
+    val id: String = "",
+    val title: String = "",
+    val date: String = "",
+    val region: String = "",
+    val industry: String = "",
+    val accidentType: String = "기타",
+    val summary: String = "",
+    val prevention: String = "",
+    val source: String = "",
+    val url: String = "",
+    val fetchedAt: Long = 0L,
+) {
+    /** 사고 유형(비어 있으면 기타) — 추락 / 끼임 / 감전 / 질식 / 화재·폭발 / 기타 */
+    val type: String get() = accidentType.ifBlank { "기타" }
+    /** 지역 · 업종 한 줄 */
+    val locationLine: String get() = listOf(region, industry).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/**
+ * v1.2.25: ⚠️ 중대재해 알림 문서 (Firestore system_config/major_disaster_alerts).
+ *  · alerts: 최신 최대 15건 · latestAlertId · updatedAt(epoch millis, 정수)
+ *  · alertNotifiedIds: 자동 푸시로 이미 알린 글 id (중복 푸시 방지용 — 앱에서는 읽지 않음)
+ */
+data class MajorDisasterFeed(
+    val alerts: List<MajorDisasterAlert> = emptyList(),
+    val latestAlertId: String = "",
+    val updatedAt: Long? = null,
+) {
+    companion object {
+        const val DOC_ID = "major_disaster_alerts"
+        const val MAX_ALERTS = 15
+
+        fun fromDoc(doc: DocumentSnapshot): MajorDisasterFeed? = runCatching {
+            if (!doc.exists()) return null
+            val raw = doc.get("alerts")
+            val alerts = (raw as? List<*>)?.mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val title = (m["title"] as? String)?.trim().orEmpty()
+                if (title.isEmpty()) return@mapNotNull null
+                MajorDisasterAlert(
+                    id = (m["id"] as? String)?.trim().orEmpty(),
+                    title = title,
+                    date = (m["date"] as? String)?.trim().orEmpty(),
+                    region = (m["region"] as? String)?.trim().orEmpty(),
+                    industry = (m["industry"] as? String)?.trim().orEmpty(),
+                    accidentType = (m["accidentType"] as? String)?.trim().orEmpty().ifEmpty { "기타" },
+                    summary = (m["summary"] as? String)?.trim().orEmpty(),
+                    prevention = (m["prevention"] as? String)?.trim().orEmpty(),
+                    source = (m["source"] as? String)?.trim().orEmpty(),
+                    url = (m["url"] as? String)?.trim().orEmpty(),
+                    fetchedAt = (m["fetchedAt"] as? Number)?.toLong() ?: 0L,
+                )
+            }?.take(MAX_ALERTS) ?: emptyList()
+            MajorDisasterFeed(
+                alerts = alerts,
+                latestAlertId = doc.safeString("latestAlertId") ?: "",
+                updatedAt = doc.safeLong("updatedAt"),
+            )
+        }.getOrNull()
+    }
+}
+
+/**
  * 로그인 화면에서 기억해 두는 비민감 식별 정보 (이 기기의 SharedPreferences 에만 저장).
  * - 마스터: 이름 · 핸드폰번호 (비밀번호는 절대 저장하지 않음)
  * - 관리자(본부/소팀장): 소팀명 · 이름(명칭) · 핸드폰번호 (PIN 은 절대 저장하지 않음)

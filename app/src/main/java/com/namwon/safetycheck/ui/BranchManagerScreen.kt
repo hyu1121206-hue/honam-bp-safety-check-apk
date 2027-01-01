@@ -111,11 +111,14 @@ fun BranchManagerScreen(
     session: Session,
     onLogout: () -> Unit,
     logoutLabel: String = "로그아웃",
+    // v1.2.25: 중대재해 알림 푸시 클릭(go=disaster) → [중대재해] 탭(10번) 직행
+    openDisasterOnStart: Boolean = false,
+    onConsumedDisaster: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val branchId = session.branchId
     var branch by remember { mutableStateOf<Branch?>(null) }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(if (openDisasterOnStart) 10 else 0) }
     var showGuide by remember { mutableStateOf(false) }
     // v1.0.6: 내 PIN 변경 다이얼로그 / 재승인 팝업 닫기 상태
     var showPinDialog by remember { mutableStateOf(false) }
@@ -125,6 +128,14 @@ fun BranchManagerScreen(
         val id = branchId ?: return@LaunchedEffect
         runCatching {
             repo.observeBranch(id).collect { b -> branch = b }
+        }
+    }
+
+    // v1.2.25: 중대재해 알림 푸시 클릭으로 진입하면 [중대재해] 탭을 연다
+    LaunchedEffect(openDisasterOnStart) {
+        if (openDisasterOnStart) {
+            tab = 10
+            onConsumedDisaster()
         }
     }
 
@@ -187,7 +198,8 @@ fun BranchManagerScreen(
     // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
     // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
     // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(소팀장 = 자기 소팀 차량만)
-    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "🚨 긴급 발송", "즉시발송처리 결과", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금")
+    // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 10번) — 차량·소팀장·본부·마스터 공통
+    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "🚨 긴급 발송", "즉시발송처리 결과", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "중대재해", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -218,6 +230,7 @@ fun BranchManagerScreen(
                 7 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
                 8 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
                 9 -> NewsPreviewTab(repo)
+                10 -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
                 else -> SecurityBlocksTab(repo, session)
             }
         }

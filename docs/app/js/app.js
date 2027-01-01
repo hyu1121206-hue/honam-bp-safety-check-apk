@@ -152,6 +152,16 @@ function onServiceWorkerMessage(event) {
     if (port) { try { port.postMessage({ type: "OPEN_SAFETY_CHECK_ACK", opened: true }); } catch {} }
     return;
   }
+  // v1.2.25: 중대재해 알림 클릭 — 열려 있는 차량 화면이면 '중대재해' 탭으로 바로 이동(ACK). 아니면 go=disaster 주소로 이동
+  if (d.go === "disaster" || String(d.url || "").includes("go=disaster")) {
+    let openedDisaster = false;
+    if (typeof window.__honamOpenDisaster === "function") {
+      try { openedDisaster = window.__honamOpenDisaster(d) !== false; } catch { openedDisaster = false; }
+    }
+    const dport = event.ports && event.ports[0];
+    if (dport) { try { dport.postMessage({ type: "OPEN_SAFETY_CHECK_ACK", opened: openedDisaster }); } catch {} }
+    return;
+  }
   let opened = false;
   if (typeof window.__honamOpenCheck === "function") {
     try { opened = window.__honamOpenCheck(d) !== false; } catch { opened = false; }
@@ -190,6 +200,7 @@ async function route(force = false) {
   lastRouteKey = key;
   if (currentCleanup) { try { currentCleanup(); } catch {} currentCleanup = null; }
   window.__honamOpenCheck = null;
+  window.__honamOpenDisaster = null;
   if (maintenanceOn && (!session || session.role !== "master")) { renderMaintenance(); return; }
   if (!session) { renderLogin(); return; }
   try {

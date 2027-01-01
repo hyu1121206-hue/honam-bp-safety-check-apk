@@ -80,9 +80,12 @@ fun MasterDashboardScreen(
     repo: SafetyRepository,
     session: Session,
     onLogout: () -> Unit,
+    // v1.2.25: 중대재해 알림 푸시 클릭(go=disaster) → [중대재해] 탭(8번) 직행
+    openDisasterOnStart: Boolean = false,
+    onConsumedDisaster: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(if (openDisasterOnStart) 8 else 0) }
     var preview by remember { mutableStateOf<PreviewTarget?>(null) }
     var showGuide by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
@@ -182,14 +185,15 @@ fun MasterDashboardScreen(
         }
     }
 
-    // 보안 관리 탭 인덱스 (알림 배지에서 바로 이동)
-    val securityTabIndex = 10
+    // 보안 관리 탭 인덱스 (알림 배지에서 바로 이동) — v1.2.25 [중대재해] 탭 추가로 13 → 14
+    val securityTabIndex = 14
     val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
     val maintenanceOn = securityPolicy?.maintenanceMode == true
     // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
     // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
     // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(마스터 = 전체 소팀·전체 차량)
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 8번) — 차량·소팀장·본부·마스터 공통
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {
@@ -345,12 +349,13 @@ fun MasterDashboardScreen(
                     5 -> UrgentSendTab(repo, session, onlyBranchId = null)
                     6 -> UrgentResultsTab(repo, session, onlyBranchId = null)
                     7 -> NewsPreviewTab(repo)
-                    8 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                    9 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                    10 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
-                    11 -> PushLogsTab(repo)
-                    12 -> AppReleaseTab(repo)
-                    13 -> SecurityAdminTab(repo, session)
+                    8 -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
+                    9 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                    10 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                    11 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                    12 -> PushLogsTab(repo)
+                    13 -> AppReleaseTab(repo)
+                    14 -> SecurityAdminTab(repo, session)
                     else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
                 }
             }

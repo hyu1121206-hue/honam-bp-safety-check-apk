@@ -134,7 +134,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** v1.2.0: 차량 화면 7개 탭 (홈 · 안전체크 · 블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검 · 안전뉴스 · 제출기록) */
+/** v1.2.0: 차량 화면 탭 (홈 · 안전체크 · 정기점검 3종 · 안전뉴스 · ⚠️ 중대재해 · 제출기록) — v1.2.25 중대재해 탭 추가 */
 private enum class VehicleTab(val label: String, val icon: String) {
     HOME("홈", "🏠"),
     CHECK("안전체크", "✅"),
@@ -142,6 +142,7 @@ private enum class VehicleTab(val label: String, val icon: String) {
     INSPECT_LADDER("사다리 점검", "🪜"),
     INSPECT_EXTINGUISHER("차량용 소화기 점검", "🧯"),
     NEWS("안전뉴스", "📺"),
+    DISASTER("중대재해", "⚠️"),
     HISTORY("제출기록", "📋"),
 }
 
@@ -188,6 +189,9 @@ fun VehicleChecklistScreen(
     onLogout: () -> Unit,
     logoutLabel: String = "로그아웃",
     onForceLogout: ((String) -> Unit)? = null,
+    // v1.2.25: 중대재해 알림 푸시 클릭(go=disaster) → [중대재해] 탭 직행
+    openDisasterOnStart: Boolean = false,
+    onConsumedDisaster: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -217,7 +221,7 @@ fun VehicleChecklistScreen(
     // v1.0.9: 소속 팀명으로 소팀장 호칭(예: 남원BP소팀장)을 표시하기 위해 자기 지사 문서 1건만 조회
     var branchName by remember { mutableStateOf("") }
 
-    var tab by remember { mutableStateOf(VehicleTab.HOME) }
+    var tab by remember { mutableStateOf(if (openDisasterOnStart) VehicleTab.DISASTER else VehicleTab.HOME) }
     // 회차 다이얼로그: 열려 있는 회차의 key(docId) — null 이면 닫힘
     var dialogRoundKey by remember { mutableStateOf<String?>(null) }
     var dialogStartEdit by remember { mutableStateOf(false) }
@@ -365,6 +369,14 @@ fun VehicleChecklistScreen(
             autoOpenCheck = true
             onConsumedDeepLink()
             reloadKey++
+        }
+    }
+
+    // v1.2.25: 중대재해 알림 푸시 클릭으로 진입하면 [중대재해] 탭을 연다
+    LaunchedEffect(openDisasterOnStart) {
+        if (openDisasterOnStart) {
+            tab = VehicleTab.DISASTER
+            onConsumedDisaster()
         }
     }
 
@@ -715,6 +727,8 @@ fun VehicleChecklistScreen(
                     onPlay = requestNewsPlay,
                     onOpenWeatherDetail = { showWeatherDetail = true },
                 )
+                // v1.2.25: ⚠️ 중대재해 알림 (차량·관리자 공용 화면)
+                VehicleTab.DISASTER -> MajorDisasterTab(repo)
                 VehicleTab.HISTORY -> HistoryTabContent(
                     history = history,
                     inspections = inspections,

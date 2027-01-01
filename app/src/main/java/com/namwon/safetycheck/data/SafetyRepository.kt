@@ -2467,6 +2467,15 @@ class SafetyRepository(private val appContext: Context? = null) {
         awaitClose { registration.remove() }
     }
 
+    // ======================= v1.2.25: 중대재해 알림 (system_config/major_disaster_alerts) =======================
+    //  · 로그인한 모든 차량·관리자가 읽을 수 있습니다(규칙: get 허용 · 클라이언트 쓰기 전면 차단).
+    //  · 아래 자동 갱신은 GitHub Actions 스케줄러가 Firebase Admin SDK 로만 기록합니다.
+
+    private fun majorDisasterRef() = col("system_config").document(MajorDisasterFeed.DOC_ID)
+
+    suspend fun getMajorDisasterAlerts(): MajorDisasterFeed? =
+        runCatching { MajorDisasterFeed.fromDoc(majorDisasterRef().get().await()) }.getOrNull()
+
     // ======================= v1.1.1: 안전 뉴스 시청 횟수 (news_views/{date}_{branchId}_{vehicleId}) =======================
 
     private fun newsViewRef(date: String, branchId: String, vehicleId: String) =

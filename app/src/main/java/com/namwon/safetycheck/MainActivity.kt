@@ -73,6 +73,9 @@ class MainActivity : ComponentActivity() {
 
     private val checkAlertState = mutableStateOf<CheckAlert?>(null)
 
+    /** v1.2.25: 중대재해 알림 푸시 클릭 → [중대재해] 탭으로 바로 열기 (차량·소팀장·본부·마스터 공통) */
+    private val disasterOpenState = mutableStateOf(false)
+
     /** 초대 링크로 열 때 이동할 가입 탭: "vehicle" | "admin" (자동 채움 없음) */
     private val inviteTabState = mutableStateOf<String?>(null)
 
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
 
                 val checkAlert = checkAlertState.value
                 val inviteTab = inviteTabState.value
+                val disasterOpen = disasterOpenState.value
 
                 // 전역 크래시 캐처(SafetyApp)가 저장해 둔 "이전 오류 보고서" — 있으면 첫 화면에 다이얼로그로 보여 줍니다.
                 var lastCrash by remember { mutableStateOf(CrashLog.peek(applicationContext)) }
@@ -208,6 +212,8 @@ class MainActivity : ComponentActivity() {
                                         session = null
                                     }
                                 },
+                                openDisasterOnStart = disasterOpen,
+                                onConsumedDisaster = { disasterOpenState.value = false },
                             )
                             Role.HQ -> HqDashboardScreen(
                                 repo = repo,
@@ -218,6 +224,8 @@ class MainActivity : ComponentActivity() {
                                         session = null
                                     }
                                 },
+                                openDisasterOnStart = disasterOpen,
+                                onConsumedDisaster = { disasterOpenState.value = false },
                             )
                             Role.BRANCH_MANAGER -> BranchManagerScreen(
                                 repo = repo,
@@ -228,6 +236,8 @@ class MainActivity : ComponentActivity() {
                                         session = null
                                     }
                                 },
+                                openDisasterOnStart = disasterOpen,
+                                onConsumedDisaster = { disasterOpenState.value = false },
                             )
                             Role.VEHICLE -> VehicleChecklistScreen(
                                 repo = repo,
@@ -251,6 +261,9 @@ class MainActivity : ComponentActivity() {
                                         session = null
                                     }
                                 },
+                                // v1.2.25: 중대재해 알림 푸시 클릭 → [중대재해] 탭 직행
+                                openDisasterOnStart = disasterOpen,
+                                onConsumedDisaster = { disasterOpenState.value = false },
                             )
                         }
                     }
@@ -332,6 +345,10 @@ class MainActivity : ComponentActivity() {
         // v1.2.3: 알림 탭 → 차량 '안전체크' 탭 직행 (type=daily_check 또는 go=check extra)
         if (extras != null && (extras.getString("type") == "daily_check" || extras.getString("go") == "check")) {
             checkAlertState.value = CheckAlert(extras.getString("date"), extras.getString("time"))
+        }
+        // v1.2.25: 중대재해 알림 탭 → '중대재해' 탭 직행 (type=major_disaster 또는 go=disaster extra)
+        if (extras != null && (extras.getString("go") == "disaster" || extras.getString("type") == "major_disaster")) {
+            disasterOpenState.value = true
         }
     }
 

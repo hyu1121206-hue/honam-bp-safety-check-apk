@@ -2216,6 +2216,40 @@ export async function getSafetyNews() {
   } catch { return null; }
 }
 
+/* ---------------- v1.2.25: 중대재해 알림 조회 (로그인한 차량·관리자 모두 읽기 가능 · 쓰기는 서버만) ---------------- */
+export async function getMajorDisasterAlerts() {
+  const snap = await getDoc(doc(db, "system_config", "major_disaster_alerts"));
+  return snap.exists() ? parseMajorDisasterAlerts(snap.data()) : { alerts: [], latestAlertId: "", updatedAt: 0 };
+}
+
+/* ---------------- v1.2.25: 중대재해 알림 (system_config/major_disaster_alerts) ----------------
+export function parseMajorDisasterAlerts(d) {
+  if (!d) return null;
+  const raw = Array.isArray(d.alerts) ? d.alerts : [];
+  const alerts = raw.map((m) => {
+    if (!m || typeof m !== "object") return null;
+    const title = safeStr(m.title) || "";
+    if (!title) return null;
+    return {
+      id: safeStr(m.id) || "", title,
+      date: safeStr(m.date) || "",
+      region: safeStr(m.region) || "",
+      industry: safeStr(m.industry) || "",
+      accidentType: safeStr(m.accidentType) || "기타",
+      summary: safeStr(m.summary) || "",
+      prevention: safeStr(m.prevention) || "",
+      source: safeStr(m.source) || "",
+      url: safeStr(m.url) || "",
+      fetchedAt: safeLong(m.fetchedAt),
+    };
+  }).filter(Boolean).slice(0, 15); // 최신 최대 15건
+  return {
+    alerts,
+    latestAlertId: safeStr(d.latestAlertId) || "",
+    updatedAt: safeLong(d.updatedAt),
+  };
+}
+
 /* ---------------- v1.1.1: 안전 뉴스 시청 횟수 기록/조회 ---------------- */
 export const newsViewDocId = (date, branchId, vehicleId) => `${date}_${branchId}_${vehicleId}`;
 export async function getNewsView(date, branchId, vehicleId) {

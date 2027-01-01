@@ -274,7 +274,10 @@ service cloud.firestore {
       // master_admin: isActiveMaster() 외 접근 전면 차단(클라이언트 쓰기 불가)
       // app_release / security_policy: 인증(비차단) 사용자 읽기 허용 — 업데이트 안내·점검 화면용
       // safety_news: 공개 뉴스(공식 방송사 유튜브 영상)라 공개 읽기, 쓰기는 마스터만
+      // v1.2.25 major_disaster_alerts: 중대재해 알림 — 로그인한 모든 차량·관리자 읽기 허용, 클라이언트 쓰기는 전면 차단
+      //   (GitHub Actions 스케줄러가 Firebase Admin SDK 서비스 계정으로만 기록합니다)
       allow get: if (docId == 'safety_news')
+        || (docId == 'major_disaster_alerts' && isSignedIn() && !isBlocked())
         || (docId == 'master_admin' && isActiveMaster())
         || (docId == 'app_distribution' && dataAccessAllowed())
         || (docId == 'app_release' && isSignedIn() && !isBlocked())

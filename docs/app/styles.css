@@ -408,3 +408,30 @@ select.input { padding-right: 30px; }
 .round-row-status { font-size: 11px; padding: 2px 8px; }
 .round-row-sub { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
 .round-row-arrow { color: var(--muted); font-weight: 800; flex: none; }
+
+/* ================= v1.2.25: ⚠️ 중대재해 알림 (차량·소팀장·본부·마스터 공용) ================= */
+.disaster-header { border: 1px solid var(--line); }
+.disaster-updated {
+  display: inline-block; font-size: 12.5px; font-weight: 800; color: var(--blue);
+  background: var(--blue-bg); border-radius: 999px; padding: 5px 10px;
+}
+.disaster-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.disaster-card { border-left: 5px solid var(--red); }
+.disaster-card[data-type="끼임"], .disaster-card[data-type="감전"] { border-left-color: #D97706; }
+.disaster-card[data-type="질식"] { border-left-color: var(--royal); }
+.disaster-card[data-type="기타"] { border-left-color: #667085; }
+.disaster-top { align-items: center; gap: 6px; margin-bottom: 6px; }
+.disaster-type-pill { font-weight: 800; }
+.disaster-date { font-size: 13px; font-weight: 800; color: var(--navy); }
+.disaster-loc { margin-left: auto; }
+.disaster-title { font-size: 16px; font-weight: 800; line-height: 1.35; color: var(--text); word-break: keep-all; }
+.disaster-summary { margin-top: 4px; color: #344054; line-height: 1.45; word-break: keep-all; }
+.disaster-prevention {
+  margin-top: 8px; background: #FFF7E6; border: 1px solid #F5D08A; border-radius: 10px; padding: 8px 10px;
+}
+.disaster-prevention-label { font-size: 12px; font-weight: 800; color: #8A5A00; margin-bottom: 2px; }
+.disaster-prevention-text { font-size: 13.5px; font-weight: 700; color: #5C3D00; line-height: 1.4; word-break: keep-all; }
+.disaster-foot { margin-top: 8px; align-items: center; gap: 8px; }
+.disaster-link { font-size: 13px; font-weight: 800; color: var(--royal); text-decoration: none; white-space: nowrap; }
+.disaster-link:hover { text-decoration: underline; }
+.disaster-empty { white-space: pre-line; }

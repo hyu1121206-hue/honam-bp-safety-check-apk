@@ -98,12 +98,23 @@ object NotificationHelper {
         showInfoNoticeNotification(context, title, body, "gps_notice", NOTIFICATION_ID + 2)
     }
 
-    private fun showInfoNoticeNotification(context: Context, title: String, body: String, type: String, notifyId: Int) {
+    /**
+     * v1.2.25: ⚠️ 중대재해 알림(포그라운드 수신용) — 일반 채널(safety_daily_check) · 탭하면 앱의 [중대재해] 탭이 열립니다.
+     *  스케줄러(update_major_disasters.py)의 자동 푸시와 같은 제목·본문을 띄웁니다.
+     */
+    fun showMajorDisasterNotification(context: Context, title: String, body: String) {
+        showInfoNoticeNotification(context, title, body, "major_disaster", NOTIFICATION_ID + 3, extraGo = "disaster")
+    }
+
+    private fun showInfoNoticeNotification(
+        context: Context, title: String, body: String, type: String, notifyId: Int, extraGo: String? = null,
+    ) {
         if (!canPostNotifications(context)) return
         createChannel(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("type", type)
+            if (extraGo != null) putExtra("go", extraGo) // v1.2.25: 중대재해 알림 → [중대재해] 탭 직행
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

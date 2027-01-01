@@ -18,12 +18,16 @@ import {
   renderInspectionAdminTab, buildVehicleInspectionBadges, vehicleInspectionStatuses, buildBranchFilterChips,
 } from "./inspection.js";
 import { renderAdminNewsTab } from "./news.js";
+import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 import { renderAdminScheduleTab } from "./adminschedule.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
-  let tab = 0, tabToken = 0, tabCleanup = null;
+  // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → [중대재해] 탭(7번) 직행
+  let initialTab = 0;
+  try { if (new URLSearchParams(location.search).get("go") === "disaster") initialTab = 7; } catch {}
+  let tab = initialTab, tabToken = 0, tabCleanup = null;
 
   clear(root);
   const barTitle = el("div", { class: "bar-title", text: isMaster ? "호남안전ON · 마스터" : "호남안전ON · 본부" });
@@ -36,13 +40,14 @@ export async function renderAdmin(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
-  const INSPECT_TYPES = [null, null, null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
+  // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 7번) → 정기점검 3종·마스터 전용 탭 인덱스가 하나씩 뒤로 밀림
+  const INSPECT_TYPES = [null, null, null, null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
   // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경 (소팀장 화면의 안전 점검스케줄과 같은 이름)
   // v1.2.12: 관리자·본부·마스터 메뉴에 [안전뉴스] 탭 추가 — 대원이 보는 안전뉴스(영상 4건 + 날씨 1건 = 5건) + GPS 날씨 카드 미리보기
   // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(본부·마스터 = 전체 소팀·전체 차량)
   const TABS = isMaster
-    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
-    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
+    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
+    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
 
   function renderTabs() {
     clear(tabsEl);
@@ -73,10 +78,11 @@ export async function renderAdmin(root, { session, onLogout }) {
     else if (tab === 4) cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
     else if (tab === 5) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
     else if (tab === 6) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
-    else if (tab >= 7 && tab <= 9) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
+    else if (tab === 7) await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
+    else if (tab >= 8 && tab <= 10) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
     else if (isMaster) {
-      if (tab === 10) cleanup = await renderPushLogsTab(contentEl);
-      else if (tab === 11) await renderAppReleaseTab(contentEl);
+      if (tab === 11) cleanup = await renderPushLogsTab(contentEl);
+      else if (tab === 12) await renderAppReleaseTab(contentEl);
       else await renderSecurityAdminTab(contentEl, { session });
     } else {
       await renderSecurityBlocksTab(contentEl, { session });

@@ -41,6 +41,11 @@ class SafetyMessagingService : FirebaseMessagingService() {
             NotificationHelper.showGpsNoticeNotification(this, title, body)
             return
         }
+        // v1.2.25: ⚠️ 중대재해 알림 — 일반 채널의 안내 알림, 탭하면 [중대재해] 탭으로 이동
+        if (data["type"] == "major_disaster") {
+            NotificationHelper.showMajorDisasterNotification(this, title, body)
+            return
+        }
         NotificationHelper.showDailyCheckNotification(this, date, time, title, body)
         // 포그라운드에서 실제로 FCM 을 받은 순간을 push_receipts 에 기록 (실패해도 알림에는 영향 없음)
         if (data["type"] == "daily_check" || data["type"] == null) {
