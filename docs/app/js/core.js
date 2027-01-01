@@ -2222,7 +2222,7 @@ export async function getMajorDisasterAlerts() {
   return snap.exists() ? parseMajorDisasterAlerts(snap.data()) : { alerts: [], latestAlertId: "", updatedAt: 0 };
 }
 
-/* ---------------- v1.2.25: 중대재해 알림 (system_config/major_disaster_alerts) ----------------
+/* ---------------- v1.2.25: 중대재해 알림 (system_config/major_disaster_alerts) ---------------- */
 export function parseMajorDisasterAlerts(d) {
   if (!d) return null;
   const raw = Array.isArray(d.alerts) ? d.alerts : [];
