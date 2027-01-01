@@ -48,6 +48,18 @@ export const Pill = {
   loginOff: (t) => el("span", { class: "pill pill-offline", text: t }),
 };
 
+/** v1.2.14: 'A · B' 형태로 이름·직함·부제 등을 합칠 때, 같은 값(앞뒤 공백 무시)이나 빈 값이 두 번 찍히지 않도록 중복 제거 후 합칩니다.
+ *  예) joinDistinct("전휴성", "전휴성") → "전휴성" · joinDistinct("남원BP소팀", "") → "남원BP소팀" */
+export function joinDistinct(...parts) {
+  const out = [];
+  for (const p of parts) {
+    const t = String(p == null ? "" : p).trim();
+    if (!t) continue;
+    if (!out.includes(t)) out.push(t);
+  }
+  return out.join(" · ");
+}
+
 /** v1.2.2: 차량 카드 제목 — 호출부호 [지역] · 대상자이름 (이름이 호출부호와 같으면 한 번만 표시) */
 export function vehicleTitle(v) {
   if (!v) return "";

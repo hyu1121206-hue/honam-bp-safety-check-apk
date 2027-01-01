@@ -194,7 +194,7 @@ fun MasterDashboardScreen(
         topBar = {
             AppTopBar(
                 title = "호남안전ON · 마스터",
-                subtitle = "${session.name} · 개발자 마스터 (최고 권한)",
+                subtitle = joinDistinct(session.name, "개발자 마스터 (최고 권한)"),
                 onLogout = onLogout,
                 onHelp = { showGuide = true },
             )

@@ -78,6 +78,21 @@ val PillLoginOnFg = Color(0xFF16A34A)
 val PillLoginOffBg = Color(0xFFFEE2E2)
 val PillLoginOffFg = Color(0xFFDC2626)
 
+/**
+ * v1.2.14: 'A · B' 형태로 이름·직함·부제 등을 합쳐 표시할 때,
+ *  같은 값(앞뒤 공백 무시)이나 빈 값이 두 번 찍히지 않도록 중복을 제거해 합칩니다.
+ *  예) joinDistinct("전휴성", "전휴성") → "전휴성", joinDistinct("남원BP소팀", "") → "남원BP소팀"
+ */
+fun joinDistinct(vararg parts: String?, sep: String = " · "): String {
+    val out = ArrayList<String>(parts.size)
+    for (p in parts) {
+        val t = p?.trim().orEmpty()
+        if (t.isEmpty()) continue
+        if (out.none { it == t }) out.add(t)
+    }
+    return out.joinToString(sep)
+}
+
 /** 상단 앱 바 (딥 네이비 + 라이트 블루 포인트) */
 @Composable
 fun AppTopBar(

@@ -150,7 +150,7 @@ fun BranchManagerScreen(
         Column(Modifier.fillMaxSize()) {
             AppTopBar(
                 title = "${b.displayTeamName} · " + if (b.isRejected) "재승인 필요" else "승인 대기",
-                subtitle = "${b.managerDisplayTitle} · ${PhoneUtils.pretty(session.phone)}",
+                subtitle = joinDistinct(b.managerDisplayTitle, PhoneUtils.pretty(session.phone)),
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,
             )
@@ -187,7 +187,7 @@ fun BranchManagerScreen(
         topBar = {
             AppTopBar(
                 title = "${b.displayTeamName} · 안전체크",
-                subtitle = "${b.managerDisplayTitle} · ${session.name}",
+                subtitle = joinDistinct(b.managerDisplayTitle, session.name),
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,
                 onHelp = { showGuide = true },
@@ -1702,6 +1702,10 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     var editing by remember { mutableStateOf<Vehicle?>(null) }
     var deleteTarget by remember { mutableStateOf<Vehicle?>(null) }
     var linkTarget by remember { mutableStateOf<Vehicle?>(null) }
+    // v1.2.14: 소팀장이 차량 등록/수정에서 **방금 지정한** PIN 4자리(메모리 평문) — 차량 id → PIN.
+    //  Firestore 에는 pinHash(SHA-256)만 저장되어 복원할 수 없으므로, 이 화면이 살아 있는 동안(= 직후)에만
+    //  가입 안내 문자에 `· PIN 번호: ...` 줄을 넣습니다. 화면을 벗어나거나 앱을 다시 열면 사라집니다.
+    var recentPins by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // v1.2.2: [로그인 기록] 팝업 대상 차량
     var logTarget by remember { mutableStateOf<Vehicle?>(null) }
 
@@ -1798,25 +1802,20 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
 
     linkTarget?.let { v ->
-        val url = apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL }
+        // v1.2.14: 차량 가입 안내는 웹앱 전용 링크(?mode=vehicle) 하나만 안내 — 링크 종류 칩 없음.
+        //  PIN 은 방금 지정한 직후(메모리 recentPins)에만 포함되고, 저장된 차량에서 나중에 다시 보낼 때는
+        //  Firestore 에 해시만 있어 알 수 없으므로 그 줄을 생략합니다.
         SendLinkDialog(
             title = "${v.displayCallSign} 가입 링크 보내기",
             phone = v.phone,
             message = JoinMessages.forVehicle(
                 branchName,
-                branchId,
                 v.callsign,
                 v.area,
                 v.phone,
-                url,
-                JoinMessages.LinkKind.VEHICLE_WEB,
+                pin = recentPins[v.id],
             ),
             onDismiss = { linkTarget = null },
-            kindOptions = JoinMessages.VEHICLE_LINK_KINDS,
-            initialKind = JoinMessages.LinkKind.VEHICLE_WEB,
-            messageFor = { kind ->
-                JoinMessages.forVehicle(branchName, branchId, v.callsign, v.area, v.phone, url, kind)
-            },
         )
     }
     if (showNew) {
@@ -1825,7 +1824,10 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
             branchId = branchId,
             vehicle = null,
             onDismiss = { showNew = false },
-            onSaved = { saved ->
+            onSaved = { saved, justPin ->
+                if (justPin != null) {
+                    recentPins = if (justPin.isEmpty()) recentPins - saved.id else recentPins + (saved.id to justPin)
+                }
                 showNew = false
                 message = null
                 info = "${saved.displayCallSign} 차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."
@@ -1839,7 +1841,10 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
             branchId = branchId,
             vehicle = v,
             onDismiss = { editing = null },
-            onSaved = {
+            onSaved = { saved, justPin ->
+                if (justPin != null) {
+                    recentPins = if (justPin.isEmpty()) recentPins - saved.id else recentPins + (saved.id to justPin)
+                }
                 editing = null
                 message = null
                 info = "차량 정보를 수정했습니다."
@@ -1863,7 +1868,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                         deleteTarget = null
                         scope.launch {
                             repo.deleteVehicle(target.id)
-                                .onSuccess { info = "차량을 삭제했습니다."; message = null; reloadKey++ }
+                                .onSuccess { info = "차량을 삭제했습니다."; message = null; recentPins = recentPins - target.id; reloadKey++ }
                                 .onFailure { message = it.message ?: "삭제 실패" }
                         }
                     },
@@ -1880,7 +1885,8 @@ private fun VehicleEditDialog(
     branchId: String,
     vehicle: Vehicle?,
     onDismiss: () -> Unit,
-    onSaved: (Vehicle) -> Unit,
+    // v1.2.14: justPin = 방금 입력한 PIN 평문(4자리) · "" = PIN 해제 · null = 변경 안 함(기존 PIN 유지)
+    onSaved: (Vehicle, String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -2042,7 +2048,14 @@ private fun VehicleEditDialog(
                     error = null
                     scope.launch {
                         repo.saveVehicle(branchId, vehicle?.id, callsign, area, driverName, phone, pinParam, active)
-                            .onSuccess { onSaved(it) }
+                            .onSuccess { saved ->
+                                val justPin: String? = when {
+                                    pinParam == null -> null      // 기존 PIN 유지 — 평문은 알 수 없음(해시만 저장)
+                                    pinParam.isEmpty() -> ""      // PIN 해제
+                                    else -> pinParam             // 방금 지정한 PIN 4자리(평문) — 가입 문자에만 사용
+                                }
+                                onSaved(saved, justPin)
+                            }
                             .onFailure { error = it.message ?: "저장 실패" }
                         saving = false
                     }

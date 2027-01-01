@@ -6,4 +6,12 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!-- v1.2.14: 안전뉴스 유튜브 영상 전용 플레이어(순수 View Activity) — 어두운 배경 · 상태바 흰색 아이콘 -->
+    <style name="Theme.SafetyCheck.Player" parent="Theme.SafetyCheck">
+        <item name="android:windowBackground">@color/player_bg</item>
+        <item name="android:statusBarColor">@color/player_bg</item>
+        <item name="android:navigationBarColor">@color/player_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 </resources>

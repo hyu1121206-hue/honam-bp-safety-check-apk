@@ -226,7 +226,6 @@ fun VehicleChecklistScreen(
 
     // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
     var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
-    var playingNews by remember { mutableStateOf<SafetyNewsItem?>(null) }
     // v1.1.1: 오늘 내 안전 뉴스 시청 기록 · 주행 중(GPS 15km/h 이상) 차단 / 정차 확인 체크 폴백
     var newsView by remember { mutableStateOf<NewsView?>(null) }
     var blockedSpeedKmh by remember { mutableStateOf<Float?>(null) }
@@ -476,9 +475,11 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // 실제 재생 모달을 열 때마다 news_views viewCount +1 · videoIds 추가 (재생 열람 횟수 기준)
+    // 실제 재생할 때마다 news_views viewCount +1 · videoIds 추가 (재생 열람 횟수 기준)
     val startPlayNews: (SafetyNewsItem) -> Unit = { item ->
-        playingNews = item
+        // v1.2.14: Compose Dialog(서브윈도우) 안 WebView 재생 → 음성만 나오고 영상이 검게 가려지는 문제(Surface 충돌)를 막기 위해
+        //  하드웨어 가속 전용 Activity(순수 View)로 재생합니다.
+        YoutubePlayerActivity.start(context, item)
         scope.launch {
             val vid = item.videoId.ifBlank {
                 Regex("v=([A-Za-z0-9_-]{11})").find(item.youtubeUrl)?.groupValues?.getOrNull(1) ?: ""
@@ -618,10 +619,6 @@ fun VehicleChecklistScreen(
                 }
             },
         )
-    }
-
-    playingNews?.let { item ->
-        YoutubePlayerDialog(item = item, onDismiss = { playingNews = null })
     }
 
     // v1.2.12: 오늘의 날씨 안전뉴스 상세 팝업 (날씨 카드 · 4번째 뉴스 카드 · 홈 4번째 줄)
@@ -1803,235 +1800,6 @@ private fun CheckRoundDialog(
     }
 
     zoomPhoto?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null }) }
-}
-
-/** v1.2.13: 공식 유튜브 영상 재생 다이얼로그 — 실제 https origin(호스팅 player.html)에서 YouTube IFrame API 로 재생
- *  · 로딩 중 인디케이터/안내 표시
- *  · 페이지 내 IFrame onError(100/101/150/153 등) · API 로드 실패 · 타임아웃 → 브리지(AndroidPlayer)로 전달받아
- *    까만 화면 대신 썸네일(hqdefault.jpg) + "방송사 정책으로 앱 내 재생이 제한된 영상입니다" + [▶ 유튜브 앱에서 바로 재생] 폴백
- *  · onReceivedError / onReceivedHttpError (메인 프레임) → 같은 폴백
- *  · 닫기(onRelease) 시 onPause → stopLoading → about:blank → removeAllViews → destroy (백그라운드 소리 누수 방지) */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-internal fun YoutubePlayerDialog(
-    item: SafetyNewsItem,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val videoId = item.videoId.ifBlank {
-        Regex("v=([A-Za-z0-9_-]{11})").find(item.youtubeUrl)?.groupValues?.getOrNull(1) ?: ""
-    }
-    val watchUrl = item.youtubeUrl.ifBlank { "https://www.youtube.com/watch?v=$videoId" }
-    var loading by remember { mutableStateOf(videoId.isNotBlank()) }
-    var showFallback by remember { mutableStateOf(videoId.isBlank()) }
-    var fallbackReason by remember { mutableStateOf(if (videoId.isBlank()) "invalid" else "") }
-
-    // 네이티브 2차 안전 타임아웃: 16초 안에 플레이어 준비 신호가 없으면 폴백 (페이지 자체 타임아웃 10초)
-    LaunchedEffect(videoId) {
-        if (videoId.isBlank()) return@LaunchedEffect
-        delay(16000)
-        if (loading && !showFallback) {
-            loading = false
-            fallbackReason = "timeout"
-            showFallback = true
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF0B1220),
-            contentColor = Color.White,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-        ) {
-            Column(Modifier.padding(12.dp)) {
-                Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(Modifier.height(4.dp))
-                Text("※ 출발 전·정차 중에만 시청해 주세요", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFB4AB), fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                if (videoId.isNotBlank() && !showFallback) {
-                    Box(
-                        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black),
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.mediaPlaybackRequiresUserGesture = false
-                                    settings.loadWithOverviewMode = true
-                                    settings.useWideViewPort = true
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                    settings.setSupportZoom(false)
-                                    CookieManager.getInstance().setAcceptCookie(true)
-                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                    setBackgroundColor(android.graphics.Color.BLACK)
-                                    webChromeClient = WebChromeClient()
-                                    addJavascriptInterface(NewsPlayerBridge { state, detail ->
-                                        post {
-                                            when (state) {
-                                                "ready", "playing" -> loading = false
-                                                "fallback" -> {
-                                                    loading = false
-                                                    fallbackReason = detail.ifBlank { "fallback" }
-                                                    showFallback = true
-                                                }
-                                            }
-                                        }
-                                    }, "AndroidPlayer")
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                                            if (request?.isForMainFrame == true) post {
-                                                loading = false
-                                                fallbackReason = "network"
-                                                showFallback = true
-                                            }
-                                        }
-                                        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
-                                            if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) post {
-                                                loading = false
-                                                fallbackReason = "http"
-                                                showFallback = true
-                                            }
-                                        }
-                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                            val url = request?.url?.toString() ?: return false
-                                            if (url.startsWith("about:blank")) return true
-                                            val host = request?.url?.host ?: ""
-                                            if (host.contains("youtube.com") || host.contains("youtu.be")) {
-                                                openExternalUrl(ctx, url)
-                                                return true
-                                            }
-                                            return false
-                                        }
-                                    }
-                                    loadUrl(
-                                        "https://honam-safety-on.web.app/app/player.html?id=$videoId&from=android",
-                                        mapOf("Referer" to "https://honam-safety-on.web.app/"),
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            onRelease = { wv ->
-                                runCatching {
-                                    wv.onPause()
-                                    wv.stopLoading()
-                                    wv.loadUrl("about:blank")
-                                    wv.removeAllViews()
-                                    wv.destroy()
-                                }
-                            },
-                        )
-                        if (loading) {
-                            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
-                                Spacer(Modifier.height(8.dp))
-                                Text("영상 불러오는 중…", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                if (showFallback) {
-                    NewsVideoFallbackCard(
-                        videoId = videoId,
-                        reason = fallbackReason,
-                        onOpenYoutube = {
-                            openExternalUrl(context, watchUrl)
-                            onDismiss()
-                        },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-                Button(
-                    onClick = {
-                        openExternalUrl(context, watchUrl)
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("유튜브 앱·브라우저에서 열기") }
-                Spacer(Modifier.height(4.dp))
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                    Text("닫기", color = Color.White)
-                }
-            }
-        }
-    }
-}
-
-/** v1.2.13: WebView → Kotlin 상태 브리지 (player.html 의 window.AndroidPlayer.onState) */
-private class NewsPlayerBridge(private val handler: (String, String) -> Unit) {
-    @JavascriptInterface
-    fun onState(state: String?, detail: String?) {
-        handler(state ?: "", detail ?: "")
-    }
-}
-
-/** v1.2.13: 외부(유튜브 앱·브라우저)로 영상 URL 열기 */
-private fun openExternalUrl(context: Context, url: String) {
-    runCatching {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    }
-}
-
-/** v1.2.13: 앱 내 재생이 제한된 영상 폴백 카드 — 썸네일(hqdefault.jpg) + 안내 + [▶ 유튜브 앱에서 바로 재생] */
-@Composable
-private fun NewsVideoFallbackCard(videoId: String, reason: String, onOpenYoutube: () -> Unit) {
-    var thumb by remember(videoId) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(videoId) {
-        if (videoId.isBlank()) return@LaunchedEffect
-        thumb = withContext(Dispatchers.IO) {
-            runCatching {
-                val conn = (URL("https://i.ytimg.com/vi/$videoId/hqdefault.jpg").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                }
-                conn.inputStream.use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
-            }.getOrNull()
-        }
-    }
-    val isNetwork = reason == "network" || reason == "http"
-    Box(
-        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B1220)),
-    ) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb!!,
-                contentDescription = "영상 썸네일",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.45f),
-            )
-        }
-        Column(
-            Modifier.fillMaxSize().padding(12.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                if (isNetwork) "네트워크 오류로 앱 내 재생이 어렵습니다" else "방송사 정책으로 앱 내 재생이 제한된 영상입니다",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "아래 버튼을 누르면 유튜브 앱에서 바로 재생됩니다.",
-                color = Color(0xFFFFD7D2),
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onOpenYoutube, modifier = Modifier.fillMaxWidth()) {
-                Text("▶ 유튜브 앱에서 바로 재생")
-            }
-        }
-    }
 }
 
 /* ======================= v1.1.1: 주행 중 안전 뉴스 영상 시청 차단 ======================= */

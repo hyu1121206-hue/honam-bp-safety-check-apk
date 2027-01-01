@@ -43,9 +43,6 @@ object JoinMessages {
     /** 관리자(소팀장·본부) 초대 문자에서 고를 수 있는 링크 종류 */
     val ADMIN_LINK_KINDS = listOf(LinkKind.ALL, LinkKind.ANDROID, LinkKind.IPHONE)
 
-    /** 차량(호출부) 가입 문자에서 고를 수 있는 링크 종류 — 웹앱이 기본 */
-    val VEHICLE_LINK_KINDS = listOf(LinkKind.VEHICLE_WEB, LinkKind.ALL, LinkKind.ANDROID)
-
     /** honambpsafety://join?tab=vehicle (파라미터에 개인정보 없음) */
     fun vehicleJoinLink(): String = "$DEEP_LINK_SCHEME://$DEEP_LINK_HOST?tab=vehicle"
 
@@ -91,48 +88,50 @@ object JoinMessages {
                 "· 아이폰·업무폰 웹앱: 홈 화면의 호남안전ON을 열고 [$tabLabel] 탭을 눌러 주세요."
     }
 
-    /** v1.2.1: 차량 안내 문자 전용 ② 단계 — 웹앱은 차량 전용 화면(?mode=vehicle)으로 바로 열림 */
-    private fun vehicleJoinStepSection(kind: LinkKind): String = when (kind) {
-        LinkKind.ANDROID ->
-            "② 앱 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n${vehicleJoinLink()}"
-        LinkKind.VEHICLE_WEB ->
-            "② 홈 화면에 추가한 호남안전ON을 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다."
-        else ->
-            "② 가입·로그인 방법\n" +
-                "· 안드로이드 앱: 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n  ${vehicleJoinLink()}\n" +
-                "· 아이폰·업무폰 웹앱: 아래 주소로 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다.\n  $VEHICLE_WEB_APP_URL"
-    }
-
     /**
-     * 차량 대상자에게 보내는 가입 안내 문자 (소팀명 예: 남원BP소팀)
-     * 기본값은 웹앱(차량 업무폰의 모바일키퍼 제한 대응) 직행 안내입니다.
+     * v1.2.14: 차량 대상자에게 보내는 가입 안내 문자 (소팀명 예: 남원BP소팀)
+     *  - 웹앱 전용 링크(?mode=vehicle) 하나만 안내합니다. (안드로이드 APK·선택 페이지 줄 제거)
+     *  - pin: 소팀장이 차량 등록/수정에서 **방금 지정한** PIN 4자리(메모리의 평문).
+     *    Firestore 에는 pinHash(SHA-256)만 저장되어 나중에 복원할 수 없으므로,
+     *    지정된 직후에만 pin 을 넘겨 `· PIN 번호: {pin}` 줄을 포함하고,
+     *    저장된 차량에서 나중에 다시 보낼 때(pin = null)는 그 줄을 생략합니다. (임의 값 넣지 않음)
      */
     fun forVehicle(
         teamNameInput: String,
-        branchId: String,
         callsign: String,
         area: String,
         phone: String,
-        apkDownloadUrl: String,
-        kind: LinkKind = LinkKind.VEHICLE_WEB,
+        pin: String? = null,
     ): String {
         val teamName = toTeamName(teamNameInput)
         val target = displayTarget(callsign, area)
         val plainCallSign = formatCallSign(callsign)
+        val pinText = pin?.trim().orEmpty()
         return buildString {
             appendLine("[$APP_NAME] $teamName 차량 안전체크 가입 안내")
             appendLine()
-            appendLine(installSection(kind, apkDownloadUrl))
+            appendLine("① 웹앱 바로 열기 (설치 없음 · 업무폰 OK):")
+            appendLine(VEHICLE_WEB_APP_URL)
+            appendLine("· 브라우저(크롬·사파리)에서 열고 메뉴/공유 → [홈 화면에 추가]하면 앱처럼 바로 열립니다.")
             appendLine()
-            appendLine(vehicleJoinStepSection(kind))
+            appendLine("② 홈 화면에 추가한 호남안전ON을 열면 차량 전용 화면이 바로 열립니다.")
             appendLine()
-            appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (지사팀장이 미리 등록한 정보와 일치해야 가입)")
+            appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (소팀장이 미리 등록한 정보와 일치해야 가입)")
             appendLine("· 소팀명: $teamName")
             appendLine("· 호출부호: $plainCallSign")
             if (area.isNotBlank()) appendLine("· 담당지역: $area")
             appendLine("· 핸드폰번호: ${PhoneUtils.pretty(phone)}")
+            if (pinText.isNotEmpty()) appendLine("· PIN 번호: $pinText")
             appendLine()
-            appendLine("가입하면 매일 정해진 시간에 $target 안전 문구와 체크리스트 알림이 울립니다.")
+            appendLine("[주요 메뉴 안내]")
+            appendLine("· 홈: 오늘 날씨(GPS·최저/최고)와 안전 소식 한눈에 보기")
+            appendLine("· 안전체크: 알림 온 안전 문구 확인·체크 후 제출 (최근 24시간·날짜별 조회)")
+            appendLine("· 안전뉴스: 오늘의 안전 영상 3개 + 날씨·기상 안전뉴스 (정차 중에만 시청)")
+            appendLine("· 정기점검: 블랙박스·사다리(매월), 차량용 소화기(1·4·7·10월) 점검 등록")
+            appendLine("  ※ 장비 이상 시 추가 등록할 수 있으며, 이상 유무를 바로 확인·조치하기 위함입니다.")
+            appendLine("· 제출기록: 내가 올린 안전체크·점검 내역 확인 및 수정")
+            appendLine()
+            appendLine("가입 후 알림 허용까지 눌러 주시면 정해진 시간에 $target 안전 문구 알림이 울립니다.")
         }.trim()
     }
 

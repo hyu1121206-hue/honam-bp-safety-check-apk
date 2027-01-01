@@ -51,8 +51,10 @@
            소팀장·본부·마스터 [안전뉴스] 탭 추가(대원 화면 공용 컴포넌트) · 로그인 직후 첫 화면은 항상 홈 탭.
    v1213-1: v1.2.13 — 안전뉴스 영상 재생 수정(Android WebView 전용 player.html · IFrame API 오류 감지 → 썸네일+유튜브 바로 열기 폴백 ·
            로딩 안내 · 웹 모달 referrerpolicy/allow/폴백 보강) · 정기점검 통합 미제출 팝업(매월 1~2일 · 블랙박스·사다리 매월 + 소화기 1·4·7·10월 ·
-           이미 제출한 항목 자동 제외 · [오늘 그만 보기] 로컬 저장 · 전부 제출 시 팝업 없음). */
-const CACHE = 'honam-safety-on-pwa-v1213-1';
+           이미 제출한 항목 자동 제외 · [오늘 그만 보기] 로컬 저장 · 전부 제출 시 팝업 없음).
+   v1214-1: v1.2.14 — 상단 헤더 중복 표시 제거(소팀장 이름·명칭이 같으면 '전휴성 · 전휴성' 대신 한 번만 · joinDistinct 공통 헬퍼) ·
+           Android 안전뉴스 영상 전용 플레이어(YoutubePlayerActivity · 순수 View) 준비. */
+const CACHE = 'honam-safety-on-pwa-v1214-1';
 const SHELL = [
   './',
   './index.html',

@@ -8,4 +8,7 @@
     <!-- 런처 아이콘 배경 -->
     <color name="ic_launcher_background">#092049</color>
     <color name="white">#FFFFFF</color>
+
+    <!-- v1.2.14: 영상 플레이어 Activity 배경(어두운 네이비) -->
+    <color name="player_bg">#0B1220</color>
 </resources>

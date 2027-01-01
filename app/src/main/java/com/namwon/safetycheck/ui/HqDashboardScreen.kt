@@ -96,7 +96,7 @@ fun HqDashboardScreen(
         topBar = {
             AppTopBar(
                 title = "호남안전ON · 본부",
-                subtitle = "${session.name} · 본부 관리자(최종관리자)",
+                subtitle = joinDistinct(session.name, "본부 관리자(최종관리자)"),
                 onLogout = onLogout,
                 logoutLabel = logoutLabel,
                 onHelp = { showGuide = true },

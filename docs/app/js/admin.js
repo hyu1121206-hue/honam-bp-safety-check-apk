@@ -5,7 +5,7 @@ import {
   dayLabel, today, plusDays, minusDay, formatClock, formatStamp, prettyPhone, normalizePhone,
   monthLabel, monthKey, plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob,
   routeError, photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
-  newsViewBadge, newsViewRecentLine, vehicleTitle,
+  newsViewBadge, newsViewRecentLine, vehicleTitle, joinDistinct,
 } from "./util.js";
 import * as core from "./core.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
@@ -25,7 +25,7 @@ export async function renderAdmin(root, { session, onLogout }) {
 
   clear(root);
   const barTitle = el("div", { class: "bar-title", text: isMaster ? "호남안전ON · 마스터" : "호남안전ON · 본부" });
-  const barSub = el("div", { class: "bar-sub", text: isMaster ? `${session.name} · 개발자 마스터 (최고 권한)` : `${session.name} · 본부 관리자` });
+  const barSub = el("div", { class: "bar-sub", text: isMaster ? joinDistinct(session.name, "개발자 마스터 (최고 권한)") : joinDistinct(session.name, "본부 관리자") });
   const bar = el("header", { class: "app-bar" }, [
     el("div", { class: "bar-text" }, [barTitle, barSub]),
     el("button", { type: "button", class: "bar-btn", text: "로그아웃", on: { click: onLogout } }),

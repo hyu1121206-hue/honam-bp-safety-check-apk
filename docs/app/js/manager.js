@@ -6,12 +6,12 @@ import {
   isValidPhone, isValidDate, isValidTime, parseMinutes, nowMinutes, monthLabel, monthKey,
   plusMonths, daysOfMonth, buildPeriodCsv, periodFileName, downloadBlob, routeError,
   photoSrc, latestSubmissionByVehicle, groupSubmissionsByVehicle,
-  newsViewBadge, newsViewRecentLine, vehicleTitle,
+  newsViewBadge, newsViewRecentLine, vehicleTitle, joinDistinct,
 } from "./util.js";
 import * as core from "./core.js";
 import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js";
 import { renderSecurityBlocksTab } from "./security.js";
-import { openSendLinkModal, buildVehicleMessage, VEHICLE_LINK_KINDS } from "./messages.js";
+import { openSendLinkModal, buildVehicleMessage } from "./messages.js";
 import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
@@ -101,7 +101,7 @@ export async function renderManager(root, { session, onLogout }) {
     contentEl.appendChild(banner("마스터 재승인이 필요합니다. 승인되면 화면이 바로 열립니다.", "info"));
     contentEl.appendChild(card(
       el("div", { class: "title", text: b.displayTeamName + " · " + (b.isRejected ? "신청 거절" : "승인 대기") }),
-      el("div", { class: "small muted", text: `${b.managerDisplayTitle} · ${prettyPhone(session.phone)}` }),
+      el("div", { class: "small muted", text: joinDistinct(b.managerDisplayTitle, prettyPhone(session.phone)) }),
       el("hr", { class: "divider" }),
       el("div", { class: "kv" }, [el("span", { class: "k", text: "상태" }), el("span", { class: "v" }, [b.isRejected ? Pill.red("거절됨 — 재승인 요청 필요") : (b.isApprovalWaiting ? Pill.amber("승인 대기(신청함)") : Pill.amber("승인 대기(신청 전)"))])]),
       b.isApprovalWaiting ? el("div", { class: "kv" }, [el("span", { class: "k", text: "신청 시각" }), el("span", { class: "v", text: formatStamp(b.requestedAt) })]) : null,
@@ -165,7 +165,7 @@ export async function renderManager(root, { session, onLogout }) {
       return;
     }
     barTitle.textContent = `${branch.displayTeamName} · 안전체크`;
-    barSub.textContent = `${branch.managerDisplayTitle} · ${session.name}`;
+    barSub.textContent = joinDistinct(branch.managerDisplayTitle, session.name);
     pinBtn.hidden = !branch.isApproved;
 
     if (!branch.isApproved) {
@@ -813,7 +813,9 @@ export async function renderManager(root, { session, onLogout }) {
           const r = await core.saveVehicle(branchId, vehicle ? vehicle.id : null, callsign, area, driverName, phone, pinParam, active);
           if (!r.ok) { errEl.textContent = r.message || "저장 실패"; errEl.hidden = false; return true; }
           toast(vehicle ? "차량 정보를 수정했습니다." : "차량을 등록했습니다.", "ok");
-          savedCb();
+          // v1.2.14: 방금 지정한 PIN 평문(4자리) · "" = PIN 해제 · null = 변경 안 함(평문 알 수 없음)
+          const justPin = pinParam == null ? null : (pinParam === "" ? "" : pinParam);
+          savedCb(r.id || (vehicle && vehicle.id) || null, justPin);
         } },
       ],
     });
@@ -821,6 +823,14 @@ export async function renderManager(root, { session, onLogout }) {
 
   async function renderVehiclesTab(host, token) {
     let vehicles = [], message = null, info = null, loading = true;
+    // v1.2.14: 소팀장이 차량 등록/수정에서 **방금 지정한** PIN 4자리(메모리 평문) — 차량 id → PIN.
+    //  Firestore 에는 pinHash(SHA-256)만 저장되어 복원할 수 없으므로, 이 탭이 살아 있는 동안(직후)에만
+    //  가입 안내 문자에 `· PIN 번호: ...` 줄을 넣습니다. 탭을 벗어나거나 새로고침하면 사라집니다.
+    const pinMemo = new Map();
+    const rememberPin = (id, justPin) => {
+      if (!id || justPin == null) return;
+      if (justPin === "") pinMemo.delete(id); else pinMemo.set(id, justPin);
+    };
     const rootEl = el("div", {});
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     const reload = async () => {
@@ -837,7 +847,7 @@ export async function renderManager(root, { session, onLogout }) {
           el("div", { class: "title", style: { margin: 0 }, text: "차량 등록 (사전 등록)" }),
           el("div", { class: "small muted", text: "호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호로 미리 등록해야 해당 차량이 가입할 수 있습니다." }),
         ]),
-        button("＋ 차량", () => openVehicleDialog(null, async () => { await reload(); info = "차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."; render(); }), "primary", { class: "btn btn-primary btn-sm" }),
+        button("＋ 차량", () => openVehicleDialog(null, async (id, justPin) => { rememberPin(id, justPin); await reload(); info = "차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."; render(); }), "primary", { class: "btn btn-primary btn-sm" }),
       ]));
       if (message) rootEl.appendChild(banner(message, "error"));
       if (info) rootEl.appendChild(banner(info, "ok"));
@@ -858,16 +868,17 @@ export async function renderManager(root, { session, onLogout }) {
         c.appendChild(el("div", { class: "row row-wrap mt10" }, [
           button("가입 링크 보내기", () => openSendLinkModal({
             title: `${v.displayCallSign} 가입 링크 보내기`, phone: v.phone,
-            build: (kind, apkUrl) => buildVehicleMessage(branch.displayTeamName, v.callsign, v.area, v.phone, apkUrl, kind),
-            kinds: VEHICLE_LINK_KINDS, initialKind: "vehicle_web",
+            // v1.2.14: 웹앱 전용 링크 하나만 안내(링크 종류 칩 없음 · kinds: []) · PIN은 방금 지정한 직후에만
+            build: () => buildVehicleMessage(branch.displayTeamName, v.callsign, v.area, v.phone, pinMemo.get(v.id) || null),
+            kinds: [], initialKind: "vehicle_web",
           }), "primary", { class: "btn btn-primary btn-sm grow" }),
           loginLogButton(v, branchId, { class: "btn btn-outline btn-sm" }),
-          button("수정", () => openVehicleDialog(v, async () => { await reload(); info = "차량 정보를 수정했습니다."; render(); }), "outline", { class: "btn btn-outline btn-sm" }),
+          button("수정", () => openVehicleDialog(v, async (id, justPin) => { rememberPin(id || v.id, justPin); await reload(); info = "차량 정보를 수정했습니다."; render(); }), "outline", { class: "btn btn-outline btn-sm" }),
           button("삭제", async () => {
             const ok = await confirmDialog("차량 삭제", `'${v.displayCallSign}' 차량을 삭제할까요?\n지금까지의 제출 기록은 남지만, 이 차량은 더 이상 로그인·알림을 받을 수 없습니다.`, { okLabel: "삭제", danger: true });
             if (!ok) return;
             const r = await core.deleteVehicle(v.id);
-            if (r.ok) { toast("차량을 삭제했습니다.", "ok"); info = "차량을 삭제했습니다."; message = null; await reload(); }
+            if (r.ok) { pinMemo.delete(v.id); toast("차량을 삭제했습니다.", "ok"); info = "차량을 삭제했습니다."; message = null; await reload(); }
             else { message = r.message || "삭제 실패"; render(); }
           }, "ghost", { class: "btn btn-ghost btn-sm", style: { color: "var(--red)" } }),
         ]));

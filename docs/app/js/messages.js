@@ -15,12 +15,7 @@ export const LINK_KINDS = [
   { key: "android", label: "안드로이드 APK" },
   { key: "iphone", label: "아이폰 웹앱" },
 ];
-// 차량(호출부)은 모바일키퍼 업무폰에서 APK 설치가 막히므로 웹앱을 기본으로 고른다
-export const VEHICLE_LINK_KINDS = [
-  { key: "vehicle_web", label: "차량용 웹앱" },
-  { key: "all", label: "선택 페이지(전체)" },
-  { key: "android", label: "안드로이드 APK" },
-];
+// 차량(호출부) 가입 안내 문자는 v1.2.14부터 웹앱 전용 링크 하나만 안내하므로 링크 종류 칩이 없습니다.
 
 export function vehicleWebUrl() {
   // v1.2.1: 차량 전용 로그인 화면 (?mode=vehicle) — 관리자·마스터 탭 숨김
@@ -51,36 +46,46 @@ function joinStepSection(kind, deepLink, tabLabel) {
   return `② 가입·로그인 방법\n· 안드로이드 앱: 설치 후 아래 링크를 누르면 [${tabLabel}] 탭이 바로 열립니다.\n  ${deepLink}\n· 아이폰·업무폰 웹앱: 홈 화면의 호남안전ON을 열고 [${tabLabel}] 탭을 눌러 주세요.`;
 }
 
-// v1.2.1: 차량 안내 문자 전용 ② 단계 — 웹앱은 차량 전용 화면(?mode=vehicle)으로 바로 열림
-function vehicleJoinStepSection(kind) {
-  if (kind === "android") {
-    return `② 앱 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n${DEEP_LINK_VEHICLE}`;
-  }
-  if (kind === "vehicle_web") {
-    return "② 홈 화면에 추가한 호남안전ON을 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다.";
-  }
-  return `② 가입·로그인 방법\n· 안드로이드 앱: 설치 후 아래 링크를 누르면 [차량 가입/입장] 탭이 바로 열립니다.\n  ${DEEP_LINK_VEHICLE}\n· 아이폰·업무폰 웹앱: 아래 주소로 열면 차량 전용 화면(안전체크 · 정기점검)이 바로 열립니다.\n  ${vehicleWebUrl()}`;
-}
-
-export function buildVehicleMessage(teamNameInput, callsign, area, phone, apkUrl, kind = "vehicle_web") {
+/**
+ * v1.2.14: 차량 가입 안내 문자 — Android JoinMessages.forVehicle 과 같은 문구.
+ *  - 웹앱 전용 링크(?mode=vehicle) 하나만 안내 (안드로이드 APK·선택 페이지 줄 제거)
+ *  - pin: 소팀장이 차량 등록/수정에서 **방금 지정한** PIN 4자리(메모리 평문)일 때만 넘김.
+ *    Firestore 에는 pinHash(SHA-256)만 저장되어 복원할 수 없으므로, 저장된 차량에서 나중에 다시 보낼 때(pin 없음)는
+ *    `· PIN 번호` 줄을 생략합니다. (임의 값 넣지 않음)
+ */
+export function buildVehicleMessage(teamNameInput, callsign, area, phone, pin = null) {
   const teamName = toTeamName(teamNameInput);
   const target = displayTarget(callsign, area);
   const plainCallSign = formatCallSign(callsign);
+  const pinText = String(pin == null ? "" : pin).trim();
   const lines = [
     `[${APP_NAME}] ${teamName} 차량 안전체크 가입 안내`,
     "",
-    installSection(kind, apkUrl),
+    "① 웹앱 바로 열기 (설치 없음 · 업무폰 OK):",
+    vehicleWebUrl(),
+    "· 브라우저(크롬·사파리)에서 열고 메뉴/공유 → [홈 화면에 추가]하면 앱처럼 바로 열립니다.",
     "",
-    vehicleJoinStepSection(kind),
+    "② 홈 화면에 추가한 호남안전ON을 열면 차량 전용 화면이 바로 열립니다.",
     "",
-    "③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (지사팀장이 미리 등록한 정보와 일치해야 가입)",
+    "③ 가입 화면에서 아래 정보를 직접 입력해 주세요. (소팀장이 미리 등록한 정보와 일치해야 가입)",
     `· 소팀명: ${teamName}`,
     `· 호출부호: ${plainCallSign}`,
   ];
-  if (area) lines.push(`· 담당지역: ${area}`);
+  if (String(area || "").trim()) lines.push(`· 담당지역: ${String(area).trim()}`);
   lines.push(`· 핸드폰번호: ${prettyPhone(phone)}`);
-  lines.push("");
-  lines.push(`가입하면 매일 정해진 시간에 ${target} 안전 문구와 체크리스트 알림이 울립니다.`);
+  if (pinText) lines.push(`· PIN 번호: ${pinText}`);
+  lines.push(
+    "",
+    "[주요 메뉴 안내]",
+    "· 홈: 오늘 날씨(GPS·최저/최고)와 안전 소식 한눈에 보기",
+    "· 안전체크: 알림 온 안전 문구 확인·체크 후 제출 (최근 24시간·날짜별 조회)",
+    "· 안전뉴스: 오늘의 안전 영상 3개 + 날씨·기상 안전뉴스 (정차 중에만 시청)",
+    "· 정기점검: 블랙박스·사다리(매월), 차량용 소화기(1·4·7·10월) 점검 등록",
+    "  ※ 장비 이상 시 추가 등록할 수 있으며, 이상 유무를 바로 확인·조치하기 위함입니다.",
+    "· 제출기록: 내가 올린 안전체크·점검 내역 확인 및 수정",
+    "",
+    `가입 후 알림 허용까지 눌러 주시면 정해진 시간에 ${target} 안전 문구 알림이 울립니다.`,
+  );
   return lines.join("\n").trim();
 }
 
@@ -149,9 +154,12 @@ export async function openSendLinkModal({ title, phone, build, initialKind = "al
   const smsLink = el("a", { class: "btn btn-primary btn-block", href: smsHref(phone, currentMessage()), text: "문자(SMS)로 보내기" });
   body.appendChild(el("div", { class: "field-label", text: "보낼 대상" }));
   body.appendChild(el("div", { class: "small mb6", text: `${title} · ${prettyPhone(phone)}` }));
-  body.appendChild(el("div", { class: "field-label", text: "링크 종류 (탭해서 선택)" }));
-  body.appendChild(chips);
-  body.appendChild(el("div", { class: "field-label mt10", text: "보낼 문구 미리보기" }));
+  // v1.2.14: kinds 가 비어 있으면(차량 가입 안내 = 웹앱 링크 하나만) 링크 종류 칩 줄을 숨깁니다.
+  if (kinds.length) {
+    body.appendChild(el("div", { class: "field-label", text: "링크 종류 (탭해서 선택)" }));
+    body.appendChild(chips);
+  }
+  body.appendChild(el("div", { class: `field-label${kinds.length ? " mt10" : ""}`, text: "보낼 문구 미리보기" }));
   body.appendChild(preview);
   body.appendChild(el("div", { class: "col mt10" }, [
     smsLink,

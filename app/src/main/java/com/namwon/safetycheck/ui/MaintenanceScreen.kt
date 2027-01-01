@@ -35,7 +35,7 @@ fun MaintenanceScreen(
     Column(Modifier.fillMaxSize()) {
         AppTopBar(
             title = "호남안전ON · 점검 중",
-            subtitle = "${session.name} · ${session.role.label}",
+            subtitle = joinDistinct(session.name, session.role.label),
             onLogout = onLogout,
         )
         Column(

@@ -1241,7 +1241,8 @@ export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput,
       data.joinedAtMs = null; data.linkedUid = null; data.isLoggedIn = false; data.lastLoginAtMs = null;
     }
     await setDoc(ref, data, { merge: true });
-    return { ok: true };
+    // v1.2.14: 방금 지정한 PIN 평문을 가입 안내 문자에만 쓸 수 있도록 새 문서 id를 돌려줍니다(저장은 pinHash만).
+    return { ok: true, id: ref.id };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 export async function deleteVehicle(vehicleId) {

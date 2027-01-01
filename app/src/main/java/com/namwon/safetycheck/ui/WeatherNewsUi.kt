@@ -455,9 +455,9 @@ private fun NewsHomeRow(idx: Int, title: String, highlight: Boolean, onClick: ()
 /* ---------------- 소팀장 · 본부 · 마스터 [안전뉴스] 탭 (대원 화면 그대로 미리보기) ---------------- */
 @Composable
 fun NewsPreviewTab(repo: SafetyRepository) {
+    val context = LocalContext.current
     val weather = rememberWeatherState()
     var news by remember { mutableStateOf<SafetyNews?>(null) }
-    var playing by remember { mutableStateOf<SafetyNewsItem?>(null) }
     var showWeatherDetail by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { news = runCatching { repo.getSafetyNews() }.getOrNull() }
     LaunchedEffect(Unit) {
@@ -477,7 +477,7 @@ fun NewsPreviewTab(repo: SafetyRepository) {
             vehicleMode = false,
             newsView = null,
             weather = weather,
-            onPlay = { playing = it },
+            onPlay = { item -> YoutubePlayerActivity.start(context, item) },
             onOpenWeatherDetail = { showWeatherDetail = true },
         )
         Text(
@@ -486,6 +486,5 @@ fun NewsPreviewTab(repo: SafetyRepository) {
         )
         Spacer(Modifier.height(24.dp))
     }
-    playing?.let { item -> YoutubePlayerDialog(item = item, onDismiss = { playing = null }) }
     if (showWeatherDetail) WeatherDetailDialog(state = weather, onDismiss = { showWeatherDetail = false })
 }
