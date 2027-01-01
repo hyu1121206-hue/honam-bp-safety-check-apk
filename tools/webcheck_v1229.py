@@ -16,7 +16,7 @@
   · 01:00 (첫 회차 · legacy id) sent [991,992] → 제출 2/2 (991 01:05 · 992 01:05)
   · 01:02 sent [991,992] → 제출 1/2 (991 01:06 · 992 미제출)  ← 실시간 제출/취소 검증 대상
   · 03:00 sent [991,992] → 미제출 2 (991 03:07 제출)
-  · 04:30 sent [993]     → 제출 1/1 (처음엔 미제출 1 · 차량 993 날씨 선택 테스트로 제출)
+  · 04:30 sent [992,993] → 미제출 2 (처음엔 전원 미제출 · 차량 993 날씨 선택 테스트로 제출 → 1/2)
   · 22:00 scheduled [991,992] → 발송 전
   ⇒ 오늘 제출 현황 1/3 · 발송 알림 없음 1대
 
@@ -154,7 +154,7 @@ def create(token):
         (s2, schedule_fields(BRANCH_ID, TODAY, "01:02", "sent", kst_ms(TODAY, 1, 2, 10), [V1, V2], MSGS_T, created)),
         (s3, schedule_fields(BRANCH_ID, TODAY, "03:00", "sent", kst_ms(TODAY, 3, 0, 5), [V1, V2], MSGS_T, created)),
         (s4, schedule_fields(BRANCH_ID, TODAY, "22:00", "scheduled", None, [V1, V2], MSGS_T, created)),
-        (s5, schedule_fields(BRANCH_ID, TODAY, "04:30", "sent", kst_ms(TODAY, 4, 30, 5), [V3], MSGS_T, created)),
+        (s5, schedule_fields(BRANCH_ID, TODAY, "04:30", "sent", kst_ms(TODAY, 4, 30, 5), [V2, V3], MSGS_T, created)),
     ]
     for sid, f in puts:
         print("schedule", sid, put(token, "daily_schedules", sid, f))
