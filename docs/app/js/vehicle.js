@@ -15,7 +15,7 @@ import {
   monthLabel, formatCallSign,
 } from "./util.js";
 import * as core from "./core.js";
-import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush } from "./webpush.js";
+import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPush, pushSupported, isIOS, isStandalone } from "./webpush.js";
 import { openInspectionPhotoModal } from "./inspection.js";
 import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } from "./weather.js";
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
@@ -29,6 +29,14 @@ const TAB_LIST = [
   ["news", "📺 안전뉴스"],
   ["history", "📋 제출기록"],
 ];
+
+// v1.2.22: 화면으로 돌아왔을 때(visibilitychange) 현재 차량 화면의 권한을 다시 검사
+let activePermRecheck = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && typeof activePermRecheck === "function") { try { activePermRecheck(); } catch {} }
+  });
+}
 
 function timeBadge(time) {
   if (!time) return null;
@@ -54,6 +62,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     allSchedules: [], allSubmissions: [], checkDate: null,
     // v1.2.11: 차량 안전체크 회차 카드 아코디언 펼침 상태
     checkExpanded: new Map(),
+    // v1.2.22: 홈 상단 권한 유도 배너용 현재 권한 상태(알림 · GPS)
+    permNoti: (typeof Notification !== "undefined" && Notification.permission) ? String(Notification.permission) : "default",
+    permGps: "prompt",
   };
   let dialogOpen = false;
   // v1.2.5: 현재 열려 있는 회차 모달 { modal, scheduleId, close } — 관리자가 해당 알림을 삭제하면 안전하게 닫습니다.
@@ -144,9 +155,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (pendingOpenCheck) runOpenCheck();
     if (!pushPromptChecked) {
       pushPromptChecked = true;
-      showPushOnboardingPrompt(session, { onEnabled: () => { render(); reportPermissions(true); } }).catch(() => {});
+      // v1.2.22: 권한 게이트가 떠 있으면 별도 알림 유도 팝업을 겹쳐 띄우지 않습니다(게이트에서 바로 알림 허용).
+      if (!permGate().open) showPushOnboardingPrompt(session, { onEnabled: () => { render(); reportPermissions(true); } }).catch(() => {});
     }
-    if (state.tab === "home") maybeShowMonthlyInspectionPopup();
+    if (state.tab === "home" && !permGate().open) maybeShowMonthlyInspectionPopup();
   }
 
   /* ---------------- v1.2.21: 차량 권한 상태(알림·GPS) Firestore 보고 ----------------
@@ -166,9 +178,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         } catch { lp = "prompt"; }
       }
       const sig = `${np}|${lp}`;
-      if (!force && sig === lastPermSig) return;
+      const changed = np !== state.permNoti || lp !== state.permGps;
+      state.permNoti = np; state.permGps = lp;
+      if (!force && sig === lastPermSig) { if (changed && !state.loading && state.tab === "home") render(); return; }
       lastPermSig = sig;
       await core.updateVehiclePermissions(vehicleId, { notificationPermission: np, locationPermission: lp });
+      // v1.2.22: 권한이 바뀌면 홈 상단 유도 배너를 바로 갱신
+      if (changed && !state.loading && state.tab === "home") render();
     } catch {}
   }
   try {
@@ -176,6 +192,172 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       navigator.permissions.query({ name: "geolocation" }).then((st) => { st.onchange = () => reportPermissions(true); }).catch(() => {});
     }
   } catch {}
+  // v1.2.22: 설정 화면에서 권한을 켜고 돌아오면 자동으로 다시 검사(게이트가 바로 닫히도록)
+  activePermRecheck = () => { if (!state.loading) reportPermissions(true); };
+
+  /* ---------------- v1.2.22: 홈 상단 권한 유도 배너 (🔔 알림 켜기 · 📍 GPS 켜기) + 어디서 켜는지 단계별 안내 ---------------- */
+  const PERM_GUIDE_STEPS = {
+    noti: {
+      title: "🔔 알림 켜는 방법",
+      lines: [
+        "📱 안드로이드(크롬)",
+        "· 홈 화면의 호남안전ON 아이콘을 길게 누르기 → ⓘ 앱 정보 → 알림 → 알림 허용",
+        "· 또는 크롬 ⋮ → 설정 → 사이트 설정 → 알림 → 허용",
+        "",
+        "🍎 아이폰(Safari)",
+        "· 설정 → 알림 → 호남안전ON(또는 Safari) → 알림 허용",
+        "· 홈 화면에 추가한 앱이 아니면 Safari 공유(□↑) → [홈 화면에 추가] 후 다시 시도해 주세요.",
+      ],
+    },
+    gps: {
+      title: "📍 위치(GPS) 켜는 방법",
+      lines: [
+        "📱 안드로이드(크롬)",
+        "· 크롬 ⋮ → 설정 → 사이트 설정 → 위치 → honam-safety-on.web.app → 허용",
+        "· 또는 휴대폰 설정 → 위치 → 위치 사용 켜기",
+        "",
+        "🍎 아이폰(Safari)",
+        "· 설정 → 개인정보 보호 및 보안 → 위치 서비스 → Safari 웹사이트 → 앱을 사용하는 동안",
+        "· 또는 설정 → 개인정보 보호 및 보안 → 위치 서비스 → 켜기",
+      ],
+    },
+  };
+  function showPermGuideModal(kind) {
+    const g = PERM_GUIDE_STEPS[kind];
+    if (!g) return;
+    const body = el("div", {});
+    for (const line of g.lines) {
+      body.appendChild(el("div", { class: line ? "pre" : "", style: line.startsWith("📱") || line.startsWith("🍎") ? { fontWeight: "800", color: "var(--navy)", marginTop: line.startsWith("🍎") ? "10px" : "0" } : { lineHeight: "1.55" }, text: line }));
+    }
+    showModal({ title: g.title, body, actions: [{ label: "확인", kind: "outline" }] });
+  }
+  async function onBannerNotiClick() {
+    await requestNotiPermission();
+    // 권한 요청 후에도 계속 꺼져 있으면 어디서 켜는지 단계별 안내 모달
+    if (state.permNoti !== "granted" && !(isIOS() && !isStandalone())) showPermGuideModal("noti");
+  }
+  function onBannerGpsClick() {
+    requestGpsPermission().then(() => { if (state.permGps !== "granted") showPermGuideModal("gps"); });
+  }
+  /** v1.2.22: 알림 권한 요청 — 권한 팝업을 먼저 띄우고, 차단/미지원이면 안내만 갱신 */
+  async function requestNotiPermission() {
+    if (isIOS() && !isStandalone()) { render(); return; }
+    if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") { await reportPermissions(true); render(); return; }
+    if (state.permNoti === "denied") { render(); return; }
+    const r = await enableWebPush(session);
+    await reportPermissions(true);
+    if (!r.ok && typeof Notification !== "undefined" && Notification.permission === "granted") toast(r.message || "알림 설정에 실패했습니다.", "error");
+    if (!state.loading) render();
+  }
+  /** v1.2.22: 위치(GPS) 권한 요청 — OS 권한 팝업을 먼저 띄우고, 차단/실패면 상태만 갱신 */
+  function requestGpsPermission() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== "function" || state.permGps === "denied") {
+        reportPermissions(true).then(() => { if (!state.loading) render(); resolve(); });
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        () => { reportPermissions(true).then(() => { loadWeather({ force: true }).catch(() => {}); if (!state.loading) render(); resolve(); }); },
+        () => { reportPermissions(true).then(() => { if (!state.loading) render(); resolve(); }); },
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 0 }
+      );
+    });
+  }
+  /* ---- v1.2.22: 필수 권한 게이트 — 차량 로그인 후 알림·GPS 둘 다 허용해야 홈 진입 ---- */
+  function permGate() {
+    const iosTab = isIOS() && !isStandalone();
+    const notiSupported = iosTab ? false : (typeof Notification !== "undefined" && typeof Notification.requestPermission === "function");
+    const gpsSupported = !!(navigator.geolocation && typeof navigator.geolocation.getCurrentPosition === "function");
+    const notiOk = iosTab ? false : (state.permNoti === "granted" || !notiSupported);
+    const gpsOk = state.permGps === "granted" || !gpsSupported;
+    return {
+      iosTab, notiSupported, gpsSupported,
+      notiOk, gpsOk,
+      notiPass: notiOk || (iosTab && !isStandalone()),
+      gpsPass: gpsOk,
+      open: !(notiOk || iosTab) || !gpsOk,
+      notiDenied: state.permNoti === "denied",
+      gpsDenied: state.permGps === "denied",
+    };
+  }
+  function buildInlinePermGuide(kind) {
+    const g = PERM_GUIDE_STEPS[kind];
+    const box = el("div", { class: "perm-guide-inline" });
+    box.appendChild(el("div", { class: "perm-guide-title", text: g.title }));
+    for (const line of g.lines) {
+      box.appendChild(el("div", {
+        class: line ? "pre" : "",
+        style: line.startsWith("📱") || line.startsWith("🍎") ? { fontWeight: "800", color: "var(--navy)", marginTop: line.startsWith("🍎") ? "8px" : "2px" } : { lineHeight: "1.5", fontSize: "12.5px" },
+        text: line,
+      }));
+    }
+    return box;
+  }
+  function renderPermGate() {
+    const g = permGate();
+    const wrap = el("div", { class: "perm-gate" });
+    wrap.appendChild(el("div", { class: "card perm-gate-head" }, [
+      el("div", { class: "perm-gate-icon", text: "🔐" }),
+      el("div", { class: "title", style: { margin: "4px 0 0" }, text: "필수 권한을 허용해 주세요" }),
+      el("div", { class: "small muted mt6", text: "안전 알림을 받고 현재 위치 날씨를 보려면 알림과 위치(GPS) 권한을 모두 허용해야 합니다. 허용하면 자동으로 홈 화면으로 넘어갑니다." }),
+    ]));
+    // 1) 알림 권한 카드
+    const notiCard = el("div", { class: "card perm-gate-card" });
+    notiCard.appendChild(el("div", { class: "row row-between" }, [
+      el("strong", { text: "🔔 알림 권한" }),
+      el("span", { class: `pill ${g.notiOk ? "pill-green" : "pill-red"}`, text: g.notiOk ? "허용 완료 ✅" : (g.iosTab ? "홈 화면 추가 필요" : "미허용") }),
+    ]));
+    if (g.iosTab) {
+      notiCard.appendChild(el("div", { class: "small muted mt6", text: "아이폰은 Safari 공유(□↑) → [홈 화면에 추가]로 연 앱에서만 알림을 받을 수 있습니다. 홈 화면에 추가한 뒤 이 화면을 다시 열어 주세요." }));
+    } else if (!g.notiSupported) {
+      notiCard.appendChild(el("div", { class: "small muted mt6", text: "이 브라우저는 알림 기능을 지원하지 않아 통과됩니다." }));
+    } else if (!g.notiOk) {
+      notiCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: g.notiDenied ? "알림이 차단되어 있습니다. 아래 안내대로 브라우저·기기 설정에서 허용해 주세요." : "[알림 허용하기]를 누르고 열리는 팝업에서 [허용]을 눌러 주세요." }));
+      notiCard.appendChild(el("button", { type: "button", class: "btn btn-primary btn-block mt10", text: "알림 허용하기", on: { click: () => { requestNotiPermission(); } } }));
+      if (g.notiDenied) notiCard.appendChild(buildInlinePermGuide("noti"));
+    }
+    wrap.appendChild(notiCard);
+    // 2) 위치(GPS) 권한 카드
+    const gpsCard = el("div", { class: "card perm-gate-card" });
+    gpsCard.appendChild(el("div", { class: "row row-between" }, [
+      el("strong", { text: "📍 위치(GPS) 권한" }),
+      el("span", { class: `pill ${g.gpsOk ? "pill-green" : "pill-red"}`, text: g.gpsOk ? "허용 완료 ✅" : "미허용" }),
+    ]));
+    if (!g.gpsSupported) {
+      gpsCard.appendChild(el("div", { class: "small muted mt6", text: "이 브라우저는 위치(GPS)를 지원하지 않아 통과됩니다." }));
+    } else if (!g.gpsOk) {
+      gpsCard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: g.gpsDenied ? "위치(GPS)가 차단되어 있습니다. 아래 안내대로 브라우저·기기 설정에서 허용해 주세요." : "[위치 허용하기]을 누르고 열리는 팝업에서 [허용]을 눌러 주세요." }));
+      gpsCard.appendChild(el("button", { type: "button", class: "btn btn-primary btn-block mt10", text: "위치 허용하기", on: { click: () => { requestGpsPermission(); } } }));
+      if (g.gpsDenied) gpsCard.appendChild(buildInlinePermGuide("gps"));
+    }
+    wrap.appendChild(gpsCard);
+    wrap.appendChild(el("button", { type: "button", class: "btn btn-outline btn-block", text: "다시 확인", on: { click: () => { reportPermissions(true).then(() => render()); } } }));
+    bodyEl.appendChild(wrap);
+  }
+  function buildPermissionBanners() {
+    const out = [];
+    const notiOff = state.permNoti !== "granted";
+    const gpsOff = state.permGps === "prompt" || state.permGps === "denied";
+    if (notiOff) {
+      out.push(el("div", { class: "perm-banner perm-banner-noti" }, [
+        el("div", { class: "perm-banner-text" }, [
+          el("strong", { text: "🔔 알림이 꺼져 있어 안전 알림을 받을 수 없습니다." }),
+          el("div", { class: "small", text: state.permNoti === "denied" ? "탭하면 브라우저 설정에서 켜는 방법을 안내합니다." : "탭해서 알림을 허용해 주세요." }),
+        ]),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", text: "🔔 알림 켜기", on: { click: () => onBannerNotiClick() } }),
+      ]));
+    }
+    if (gpsOff) {
+      out.push(el("div", { class: "perm-banner perm-banner-gps" }, [
+        el("div", { class: "perm-banner-text" }, [
+          el("strong", { text: "📍 위치(GPS)가 꺼져 있어 현재 위치 날씨를 볼 수 없습니다." }),
+          el("div", { class: "small", text: state.permGps === "denied" ? "탭하면 브라우저 설정에서 켜는 방법을 안내합니다." : "탭해서 위치(GPS)를 허용해 주세요." }),
+        ]),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", text: "📍 GPS 켜기", on: { click: () => onBannerGpsClick() } }),
+      ]));
+    }
+    return out;
+  }
 
   /* ---------------- v1.2.3: 알림 클릭 → 안전체크 탭 직행 ----------------
      · ?go=check · ?push=1 주소, 또는 서비스워커의 OPEN_SAFETY_CHECK 메시지로 호출
@@ -241,7 +423,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     for (const [k, label] of TAB_LIST) {
       tabsEl.appendChild(el("button", {
         type: "button", class: `tab${state.tab === k ? " active" : ""}`, text: label,
-        on: { click: () => { if (state.tab === k) return; state.tab = k; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); if (k === "home") maybeShowMonthlyInspectionPopup(); } },
+        on: { click: () => { if (state.tab === k) return; state.tab = k; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); if (k === "home" && !permGate().open) maybeShowMonthlyInspectionPopup(); } },
       }));
     }
     // 가로 스크롤 탭 바 — 선택한 탭이 보이도록 스크롤 ($(7개 탭) 모바일에서도 넓게)
@@ -255,6 +437,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (state.loading) { bodyEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
     if (state.message) bodyEl.appendChild(banner(state.message, "error"));
     if (state.info) bodyEl.appendChild(banner(state.info, "ok"));
+    // v1.2.22: 필수 권한 게이트 — 알림·GPS 둘 다 허용하기 전에는 홈(다른 탭 포함)으로 넘어가지 않습니다. (차량 전용 · 관리자 화면 해당 없음)
+    if (permGate().open) { renderPermGate(); return; }
     const rs = computeRounds();
     if (state.tab === "check") renderCheckList();
     else if (state.tab.startsWith("inspect_")) renderInspect(state.tab.slice("inspect_".length));
@@ -272,6 +456,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const hasSchedule = todayRounds.some((r) => !!r.schedule);
     const msgs = (cur && cur.messages) || [...DEFAULT_SAFETY_MESSAGES];
     const rl = roleLabel(), ri = roleIga();
+
+    // ---- v1.2.22: 홈 상단 권한 유도 배너 — 알림이 꺼졌거나 GPS가 꺼져 있으면 눈에 띄게 안내 ----
+    for (const b of buildPermissionBanners()) bodyEl.appendChild(b);
 
     // ---- v1.2.12: GPS 위치 기반 오늘의 날씨 카드 (현재 기온 · 최저/최고 · 안전 한줄 팁) ----
     bodyEl.appendChild(weatherCardEl({ onDetail: openWeatherDetailModal }));

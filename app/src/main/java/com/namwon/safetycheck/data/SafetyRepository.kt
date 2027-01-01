@@ -1352,6 +1352,7 @@ class SafetyRepository(private val appContext: Context? = null) {
      * v1.2.21: 차량 권한 상태(알림·GPS) 기록 — 차량 앱이 로그인·홈 진입·권한 변경 시 호출합니다.
      *  notificationPermission: "granted" | "denied" | "default"(웹) / Android 는 granted|denied
      *  locationPermission: "granted" | "denied" | "prompt"(웹) / Android 는 granted|denied
+     * v1.2.22: 위치(GPS)가 허용(granted)으로 바뀌면 대기 중인 [📍 GPS 켜기 알림] 요청을 자동 해제합니다.
      */
     suspend fun updateVehiclePermissions(vehicleId: String, notificationPermission: String, locationPermission: String): Result<Unit> = runCatching {
         if (vehicleId.isBlank()) return@runCatching
@@ -1361,7 +1362,34 @@ class SafetyRepository(private val appContext: Context? = null) {
         )
         if (notificationPermission.isNotBlank()) patch["notificationPermission"] = notificationPermission
         if (locationPermission.isNotBlank()) patch["locationPermission"] = locationPermission
+        if (locationPermission == "granted") patch["gpsNoticePending"] = false
         col("vehicles").document(vehicleId).update(patch).await()
+    }
+
+    /**
+     * v1.2.22: 관리자 [📍 GPS 켜기 알림] — 위치(GPS)가 꺼진 차량에 GPS 허용 요청 푸시를 1회 예약합니다.
+     *  · 알림 허용(granted) + fcmToken 보유 차량만 발송 가능(알림이 꺼진 폰은 푸시 수신 불가).
+     *  · gpsNoticePending=true · gpsNoticeAt=now → dispatch_pushes.py 워커가 1회 발송 후 gpsNoticePending=false.
+     */
+    suspend fun requestGpsNotice(vehicleId: String): Result<Boolean> = runCatching {
+        if (vehicleId.isBlank()) error("차량 정보가 없습니다.")
+        val doc = col("vehicles").document(vehicleId).get().await()
+        if (!doc.exists()) error("차량 정보를 찾을 수 없습니다.")
+        val d = doc.data ?: emptyMap()
+        if ((d["fcmToken"] as? String).isNullOrBlank()) return@runCatching false
+        val np = doc.safeString("notificationPermission") ?: ""
+        if (np != "granted") error("알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요.")
+        val lp = doc.safeString("locationPermission") ?: ""
+        if (lp == "granted") error("이 차량은 이미 위치(GPS)가 허용되어 있습니다.")
+        val now = System.currentTimeMillis()
+        col("vehicles").document(vehicleId).update(
+            mapOf(
+                "gpsNoticePending" to true,
+                "gpsNoticeAt" to now,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        true
     }
 
     /** 지사 문서 삭제 (마스터·본부만 가능 · firestore.rules 의 branches delete 권한과 대응) */

@@ -433,5 +433,102 @@ class ReloginNoticeTest(_BaseTest):
         self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], True)
 
 
+class GpsNoticeTest(_BaseTest):
+    """v1.2.22: 위치(GPS) 켜기 알림 푸시 (gpsNoticePending 대기열 → 1회 발송 → 해제)."""
+
+    def setUp(self):
+        super().setUp()
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.store.get("vehicles", {}).pop("v1", None)
+
+    def _seed_pending(self, **over):
+        v = {
+            "branchId": "zz_branch", "callsign": "593호", "area": "진안", "active": True,
+            "fcmToken": "tok-gps-9", "isLoggedIn": True,
+            "notificationPermission": "granted", "locationPermission": "denied",
+            "gpsNoticePending": True, "gpsNoticeAt": 1000,
+        }
+        v.update(over)
+        self.db.put("vehicles", "v9", v)
+        return v
+
+    def gps_sends(self):
+        return [s for s in self.sent if s["data"].get("type") == "gps_notice"]
+
+    def test_decide_gps_notice_action_variants(self):
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": "denied", "notificationPermission": "granted"}), "send")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": "prompt", "notificationPermission": "granted"}), "send")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": ""}), "send")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": "granted", "notificationPermission": "granted"}), "clear")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": None, "locationPermission": "denied", "notificationPermission": "granted"}), "clear")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": "denied", "notificationPermission": "denied"}), "clear")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": "denied", "notificationPermission": "default"}), "clear")
+        self.assertEqual(dp.decide_gps_notice_action({"fcmToken": "t", "locationPermission": "denied", "notificationPermission": "granted", "gpsNoticeAttempts": 3}), "clear")
+
+    def test_pending_vehicle_gets_exactly_one_gps_push_and_is_cleared(self):
+        self._seed_pending()
+        self.run_at("18:07")
+        sends = self.gps_sends()
+        self.assertEqual(len(sends), 1)
+        s = sends[0]
+        self.assertEqual(s["title"], "호남안전ON · 위치(GPS) 허용 요청")
+        self.assertEqual(s["body"], "현재 위치 날씨·안전 확인을 위해 [위치(GPS) 허용]을 켜 주세요.")
+        self.assertEqual(s["data"].get("url"), "https://honam-safety-on.web.app/app/?mode=vehicle")
+        self.assertEqual([vid for vid, _ in s["tokens"]], ["v9"])
+        self.assertEqual(s["channel"], "safety_daily_check")
+        v = self.db.get("vehicles", "v9")
+        self.assertIs(v["gpsNoticePending"], False)
+        self.assertEqual(v["gpsNoticeSentAt"], self.now_ms or v["gpsNoticeSentAt"])
+        self.assertIn("2026-12-31_gps_v9", self.db.coll("push_logs"))
+        self.assertEqual(self.db.get("push_logs", "2026-12-31_gps_v9")["status"], "gps_notice")
+        # 두 번째 실행에서는 다시 쏘지 않는다
+        self.sent.clear()
+        self.run_at("18:12")
+        self.assertEqual(len(self.gps_sends()), 0)
+
+    def test_already_granted_is_cleared_without_sending(self):
+        self._seed_pending(locationPermission="granted")
+        self.run_at("18:07")
+        self.assertEqual(len(self.gps_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["gpsNoticePending"], False)
+
+    def test_no_fcm_token_is_cleared_without_sending(self):
+        self._seed_pending(fcmToken=None)
+        self.run_at("18:07")
+        self.assertEqual(len(self.gps_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["gpsNoticePending"], False)
+
+    def test_notification_denied_is_cleared_without_sending(self):
+        self._seed_pending(notificationPermission="denied")
+        self.run_at("18:07")
+        self.assertEqual(len(self.gps_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["gpsNoticePending"], False)
+
+    def test_dry_run_does_not_send_or_clear(self):
+        self._seed_pending()
+        self.run_at("18:07", "--dry-run")
+        self.assertEqual(len(self.gps_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["gpsNoticePending"], True)
+
+    def test_no_gps_notice_flag_skips(self):
+        self._seed_pending()
+        self.run_at("18:07", "--no-gps-notice")
+        self.assertEqual(len(self.gps_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["gpsNoticePending"], True)
+
+    def test_failure_increments_attempts_and_clears_after_max(self):
+        self._seed_pending(gpsNoticeAttempts=2)
+        calls = []
+        def failing_send(messaging, tokens, title, body, data, channel_id=None):
+            calls.append(data.get("type"))
+            return 0, 1, []
+        self._patch("send_to_tokens", failing_send)
+        self.run_at("18:07")
+        self.assertEqual(calls.count("gps_notice"), 1)
+        v = self.db.get("vehicles", "v9")
+        self.assertEqual(v["gpsNoticeAttempts"], 3)
+        self.assertIs(v["gpsNoticePending"], False)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

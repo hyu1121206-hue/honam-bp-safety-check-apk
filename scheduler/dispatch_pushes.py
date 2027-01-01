@@ -83,6 +83,13 @@ RELOGIN_CLICK_URL = "https://honam-safety-on.web.app/app/?mode=vehicle"
 RELOGIN_CHANNEL_ID = "safety_daily_check"  # 일반 알림 채널 (재난문자급 긴급 알람 아님)
 RELOGIN_MAX_ATTEMPTS = 3  # 발송 실패 시 최대 3회까지 재시도 후 대기 해제
 
+# v1.2.22: 위치(GPS) 허용 요청 푸시 (소팀장 [📍 GPS 켜기 알림])
+GPS_NOTICE_TITLE = f"{APP_NAME} · 위치(GPS) 허용 요청"
+GPS_NOTICE_BODY = "현재 위치 날씨·안전 확인을 위해 [위치(GPS) 허용]을 켜 주세요."
+GPS_NOTICE_CLICK_URL = "https://honam-safety-on.web.app/app/?mode=vehicle"
+GPS_NOTICE_CHANNEL_ID = "safety_daily_check"  # 일반 알림 채널 (재난문자급 긴급 알람 아님)
+GPS_NOTICE_MAX_ATTEMPTS = 3  # 발송 실패 시 최대 3회까지 재시도 후 대기 해제
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -99,6 +106,7 @@ def parse_args(argv=None):
     parser.add_argument("--now", default=None, help="현재 시각 강제 지정 HH:MM (테스트용, 한국 시간)")
     parser.add_argument("--no-repeat", action="store_true", help="재알림 단계를 건너뜁니다.")
     parser.add_argument("--no-relogin", action="store_true", help="재로그인 안내 푸시 단계를 건너뜁니다.")
+    parser.add_argument("--no-gps-notice", action="store_true", help="위치(GPS) 켜기 알림 푸시 단계를 건너뜁니다.")
     parser.add_argument("--skip-news-refresh", action="store_true", help="오늘의 안전 뉴스 자동 갱신을 건너뜁니다.")
     parser.add_argument("--force-news-refresh", action="store_true", help="오늘 날짜여도 오늘의 안전 뉴스를 다시 갱신합니다.")
     return parser.parse_args(argv)
@@ -483,6 +491,110 @@ def process_relogin_notices(db, firestore, messaging, now_ms, date_str, dry_run=
             }
         )
         print(f"  → {vid} 재로그인 안내: FCM 성공 {success}건/실패 {failed}건 (사유 {reason})")
+    return sent_total
+
+
+# ======================= v1.2.22: 위치(GPS) 켜기 알림 푸시 =======================
+def fetch_gps_notice_targets(db):
+    """gpsNoticePending == True 인 차량(대기열)을 돌려준다. 실패해도 전체발송을 막지 않는다."""
+    try:
+        snaps = list(db.collection("vehicles").where("gpsNoticePending", "==", True).stream())
+    except Exception as exc:  # noqa: BLE001
+        print(f"- GPS 켜기 알림 대기열 조회 실패: {exc}")
+        return []
+    return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
+
+
+def decide_gps_notice_action(vehicle):
+    """GPS 켜기 알림 1건 처리 결정 — 'send' | 'clear'.
+
+    - send : 위치(GPS)가 꺼져 있고 · fcmToken 이 있고 · 알림 권한이 꺼짐(denied/default)이 아니고 · 재시도 한도 미만
+    - clear: 이미 GPS 허용(granted) · fcmToken 없음 · 알림 권한 꺼짐(푸시 수신 불가) · 재시도 한도 초과 → 발송 없이 대기 해제
+    """
+    if str(vehicle.get("locationPermission") or "").strip() == "granted":
+        return "clear"
+    if not str(vehicle.get("fcmToken") or "").strip():
+        return "clear"
+    if str(vehicle.get("notificationPermission") or "").strip() in ("denied", "default"):
+        return "clear"
+    try:
+        attempts = int(vehicle.get("gpsNoticeAttempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    if attempts >= GPS_NOTICE_MAX_ATTEMPTS:
+        return "clear"
+    return "send"
+
+
+def process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
+    """위치(GPS) 켜기 알림 대기 차량에 1회 푸시 발송 후 gpsNoticePending=false 로 해제. 발송 성공 수 반환."""
+    targets = fetch_gps_notice_targets(db)
+    if not targets:
+        print("- GPS 켜기 알림 대기 차량 없음")
+        return 0
+    print(f"- GPS 켜기 알림 대기 {len(targets)}대")
+    sent_total = 0
+    time_str = datetime.fromtimestamp(now_ms / 1000, KST).strftime("%H:%M")
+    for v in targets:
+        vid = v["_id"]
+        if decide_gps_notice_action(v) != "send":
+            print(f"    · {vid}: 발송 불필요 → 대기 해제")
+            if not dry_run:
+                db.collection("vehicles").document(vid).update(
+                    {"gpsNoticePending": False, "updatedAt": firestore.SERVER_TIMESTAMP}
+                )
+            continue
+        token = v.get("fcmToken")
+        if dry_run:
+            print(f"    · DRY-RUN GPS 켜기 알림 대상 {vid}: {str(token)[:14]}…")
+            continue
+        data = {
+            "type": "gps_notice",
+            "url": GPS_NOTICE_CLICK_URL,
+            "vehicleId": vid,
+        }
+        success, failed, invalid_vehicle_ids = send_to_tokens(
+            messaging, [(vid, token)], GPS_NOTICE_TITLE, GPS_NOTICE_BODY, data, channel_id=GPS_NOTICE_CHANNEL_ID
+        )
+        if invalid_vehicle_ids:
+            clear_invalid_tokens(db, invalid_vehicle_ids)
+        if success > 0:
+            db.collection("vehicles").document(vid).update(
+                {
+                    "gpsNoticePending": False,
+                    "gpsNoticeSentAt": now_ms,
+                    "gpsNoticeAttempts": 0,
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                }
+            )
+            sent_total += success
+        else:
+            # 실패: 재시도 횟수 증가 — 한도 초과 또는 만료 토큰이면 대기 해제(무한 재시도 방지)
+            try:
+                attempts = int(v.get("gpsNoticeAttempts") or 0) + 1
+            except (TypeError, ValueError):
+                attempts = 1
+            patch = {"gpsNoticeAttempts": attempts, "updatedAt": firestore.SERVER_TIMESTAMP}
+            if attempts >= GPS_NOTICE_MAX_ATTEMPTS or invalid_vehicle_ids:
+                patch["gpsNoticePending"] = False
+            db.collection("vehicles").document(vid).update(patch)
+        # 발송 로그 (마스터 [발송 로그] 탭)
+        db.collection("push_logs").document(f"{date_str}_gps_{vid}").set(
+            {
+                "date": date_str,
+                "time": time_str,
+                "branchId": v.get("branchId") or "",
+                "callSign": v.get("callsign") or "",
+                "status": "gps_notice",
+                "sentAtMs": now_ms,
+                "sentCount": success,
+                "failedCount": failed,
+                "targetCount": 1,
+                "note": "위치(GPS) 허용 요청 · GPS 꺼짐 차량 1회 안내",
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            }
+        )
+        print(f"  → {vid} GPS 켜기 알림: FCM 성공 {success}건/실패 {failed}건")
     return sent_total
 
 
@@ -949,9 +1061,16 @@ def main(argv=None):
     else:
         relogin_total = process_relogin_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
+    # ==================== 4) v1.2.22: 위치(GPS) 켜기 알림 푸시 (소팀장 [📍 GPS 켜기 알림]) ====================
+    gps_notice_total = 0
+    if args.no_gps_notice:
+        print("GPS 켜기 알림 단계 건너뜀 (--no-gps-notice)")
+    else:
+        gps_notice_total = process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
+
     print(
         f"완료: 1차 FCM {sent_total}건 · 웹 푸시 {web_sent_total}건 / 재알림 FCM {repeat_total}건 · 웹 푸시 {web_repeat_total}건"
-        f" / 재로그인 안내 {relogin_total}건"
+        f" / 재로그인 안내 {relogin_total}건 / GPS 켜기 알림 {gps_notice_total}건"
     )
     return 0
 

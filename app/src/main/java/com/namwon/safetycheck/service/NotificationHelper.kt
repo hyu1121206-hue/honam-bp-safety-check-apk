@@ -87,15 +87,27 @@ object NotificationHelper {
      *  스케줄러(dispatch_pushes.py)의 재로그인 안내 푸시와 같은 제목·본문을 띄웁니다.
      */
     fun showReloginNotification(context: Context, title: String, body: String) {
+        showInfoNoticeNotification(context, title, body, "relogin", NOTIFICATION_ID + 1)
+    }
+
+    /**
+     * v1.2.22: 위치(GPS) 허용 요청 알림(포그라운드 수신용) — 일반 채널(safety_daily_check) · 탭하면 앱 홈이 열립니다.
+     *  스케줄러(dispatch_pushes.py)의 GPS 켜기 알림 푸시와 같은 제목·본문을 띄웁니다.
+     */
+    fun showGpsNoticeNotification(context: Context, title: String, body: String) {
+        showInfoNoticeNotification(context, title, body, "gps_notice", NOTIFICATION_ID + 2)
+    }
+
+    private fun showInfoNoticeNotification(context: Context, title: String, body: String, type: String, notifyId: Int) {
         if (!canPostNotifications(context)) return
         createChannel(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("type", "relogin")
+            putExtra("type", type)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            NOTIFICATION_ID + 1,
+            notifyId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -111,7 +123,7 @@ object NotificationHelper {
             .build()
         val manager = NotificationManagerCompat.from(context)
         try {
-            manager.notify(NOTIFICATION_ID + 1, notification)
+            manager.notify(notifyId, notification)
         } catch (_: SecurityException) {
             // 알림 권한이 없으면 조용히 무시
         }

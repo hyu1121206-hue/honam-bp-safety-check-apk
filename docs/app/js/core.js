@@ -163,6 +163,9 @@ export function parseVehicle(id, d) {
     reloginNoticeReason: safeStr(d.reloginNoticeReason) || "",
     reloginNoticeAt: safeLong(d.reloginNoticeAt),
     reloginNoticeDeviceId: safeStr(d.reloginNoticeDeviceId) || "",
+    // v1.2.22: 위치(GPS) 켜기 알림 요청 큐 — 소팀장 [📍 GPS 켜기 알림] 시 기록, 푸시 워커가 1회 발송 후 해제 · GPS 허용되면 자동 해제
+    gpsNoticePending: safeBool(d.gpsNoticePending) === true,
+    gpsNoticeAt: safeLong(d.gpsNoticeAt),
   };
   v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
   // v1.2.2: 호출부호와 대상자 이름이 같은 경우(예: 590호 [남원] · 590호) 중복 표기 제거 → 한 번만 표시
@@ -1424,6 +1427,7 @@ export async function requestReloginNotice(vehicleId) {
 /**
  * v1.2.21: 차량 권한 상태(알림·위치) 기록 — 차량 앱(웹)이 로그인·홈 진입·권한 변경 시 호출합니다.
  *  notificationPermission: "granted" | "denied" | "default"  ·  locationPermission: "granted" | "denied" | "prompt"
+ * v1.2.22: 위치(GPS)가 허용(granted)으로 바뀌면 대기 중인 [📍 GPS 켜기 알림] 요청을 자동 해제합니다.
  */
 export async function updateVehiclePermissions(vehicleId, { notificationPermission, locationPermission } = {}) {
   try {
@@ -1431,8 +1435,33 @@ export async function updateVehiclePermissions(vehicleId, { notificationPermissi
     const patch = { permissionsUpdatedAt: Date.now(), updatedAt: serverTimestamp() };
     if (notificationPermission) patch.notificationPermission = String(notificationPermission);
     if (locationPermission) patch.locationPermission = String(locationPermission);
+    if (locationPermission === "granted") patch.gpsNoticePending = false;
     await updateDoc(doc(db, "vehicles", vehicleId), patch);
     return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/**
+ * v1.2.22: 관리자 [📍 GPS 켜기 알림] — 위치(GPS)가 꺼진 차량에 GPS 허용 요청 푸시를 1회 예약합니다.
+ *  · 알림 허용(granted) + fcmToken 보유 차량만 발송 가능(알림이 꺼진 폰은 푸시 수신 불가).
+ *  · gpsNoticePending=true · gpsNoticeAt=now → dispatch_pushes.py 워커가 1회 발송 후 gpsNoticePending=false.
+ *  · GPS가 granted 로 바뀌면 차량 앱이 updateVehiclePermissions 에서 자동으로 해제합니다.
+ */
+export async function requestGpsNotice(vehicleId) {
+  try {
+    if (!vehicleId) throw new Error("차량 정보가 없습니다.");
+    const snap = await getDoc(doc(db, "vehicles", vehicleId));
+    if (!snap.exists()) throw new Error("차량 정보를 찾을 수 없습니다.");
+    const d = snap.data();
+    if (!safeStr(d.fcmToken)) return { ok: false, noToken: true, message: "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." };
+    const np = safeStr(d.notificationPermission) || "";
+    if (np !== "granted") return { ok: false, notificationOff: true, message: "알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요." };
+    const lp = safeStr(d.locationPermission) || "";
+    if (lp === "granted") return { ok: false, alreadyGranted: true, message: "이 차량은 이미 위치(GPS)가 허용되어 있습니다." };
+    await updateDoc(doc(db, "vehicles", vehicleId), {
+      gpsNoticePending: true, gpsNoticeAt: Date.now(), updatedAt: serverTimestamp(),
+    });
+    return { ok: true, queued: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 

@@ -461,7 +461,9 @@ service cloud.firestore {
                            'boundDeviceId', 'boundAt',
                            // v1.2.21: 재로그인 안내 요청(로그아웃 시 기록·로그인 시 해제) + 차량 권한 상태(알림·GPS)
                            'reloginNoticePending', 'reloginNoticeReason', 'reloginNoticeAt', 'reloginNoticeDeviceId',
-                           'notificationPermission', 'locationPermission', 'permissionsUpdatedAt'])
+                           'notificationPermission', 'locationPermission', 'permissionsUpdatedAt',
+                           // v1.2.22: 위치(GPS) 켜기 알림 요청 큐(차량 본인이 GPS 허용 시 자동 해제)
+                           'gpsNoticePending', 'gpsNoticeAt'])
             && (
               // ① 기기 고정 필드를 건드리지 않는 일반 업데이트
               request.resource.data.diff(resource.data).affectedKeys()
@@ -469,7 +471,9 @@ service cloud.firestore {
                            'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs',
                            // v1.2.21
                            'reloginNoticePending', 'reloginNoticeReason', 'reloginNoticeAt', 'reloginNoticeDeviceId',
-                           'notificationPermission', 'locationPermission', 'permissionsUpdatedAt'])
+                           'notificationPermission', 'locationPermission', 'permissionsUpdatedAt',
+                           // v1.2.22
+                           'gpsNoticePending', 'gpsNoticeAt'])
               ||
               // ② 최초 1회 기기 고정 — 기존 boundDeviceId 가 없거나 빈 값일 때만
               ((resource.data.get('boundDeviceId', null) == null || resource.data.get('boundDeviceId', null) == '')
@@ -491,7 +495,12 @@ service cloud.firestore {
             && (request.resource.data.get('reloginNoticeReason', null) == null
                 || request.resource.data.reloginNoticeReason in ['reset', 'logout', 'manual'])
             && (request.resource.data.get('reloginNoticeAt', null) == null
-                || (request.resource.data.reloginNoticeAt is int && request.resource.data.reloginNoticeAt > 0)));
+                || (request.resource.data.reloginNoticeAt is int && request.resource.data.reloginNoticeAt > 0))
+            // v1.2.22: 위치(GPS) 켜기 알림 요청 필드 값 검증(차량 본인은 허용 시 gpsNoticePending=false 자동 해제)
+            && (request.resource.data.get('gpsNoticePending', null) == null
+                || request.resource.data.gpsNoticePending is bool)
+            && (request.resource.data.get('gpsNoticeAt', null) == null
+                || (request.resource.data.gpsNoticeAt is int && request.resource.data.gpsNoticeAt > 0)));
 
       allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
     }

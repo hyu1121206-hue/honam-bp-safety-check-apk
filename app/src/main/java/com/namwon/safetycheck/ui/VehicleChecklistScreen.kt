@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -88,6 +89,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.namwon.safetycheck.data.CONFIRM_TEXT
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.ChecklistItem
@@ -192,6 +195,10 @@ fun VehicleChecklistScreen(
     val today = TimeUtils.today()
 
     var vehicle by remember { mutableStateOf<Vehicle?>(null) }
+    // v1.2.22: 필수 권한 게이트(알림·GPS) — 차량 로그인 후 둘 다 허용해야 홈 진입. denied 면 단계별 안내를 화면에 펼침
+    var notiPermState by remember { mutableStateOf(currentNotificationPermissionState(context)) }
+    var locPermState by remember { mutableStateOf(currentLocationPermissionState(context)) }
+    var permGuideKind by remember { mutableStateOf<String?>(null) } // 홈 배너에서 차단 상태일 때 보여 줄 단계별 안내 모달("noti"|"gps")
     var templates by remember { mutableStateOf<List<ChecklistItem>>(emptyList()) }
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
     var submissions by remember { mutableStateOf<List<CheckSubmission>>(emptyList()) }
@@ -298,15 +305,20 @@ fun VehicleChecklistScreen(
     val myDeviceId = remember { runCatching { repo.getOrCreateDeviceId() }.getOrDefault("") }
     // v1.2.21: 차량 권한 상태(알림·GPS) 보고 — 화면을 열 때마다(재조회 포함) 현재 권한을 vehicles 문서에 기록
     //  관리자 현황 카드의 '알림 꺼짐 / GPS 꺼짐' 경고 칩과 '권한 상태' 줄에 표시됩니다.
+    // v1.2.22: 로컬 상태(notiPermState·locPermState)도 함께 갱신 → 필수 권한 게이트가 바로 열리고/닫힘.
+    suspend fun reportCurrentPermissions() {
+        val vid = vehicleId ?: return
+        val np = currentNotificationPermissionState(context)
+        val lp = currentLocationPermissionState(context)
+        notiPermState = np; locPermState = lp
+        runCatching { repo.updateVehiclePermissions(vehicleId = vid, notificationPermission = np, locationPermission = lp) }
+    }
     LaunchedEffect(vehicleId, reloadKey) {
-        val vid = vehicleId ?: return@LaunchedEffect
-        runCatching {
-            repo.updateVehiclePermissions(
-                vehicleId = vid,
-                notificationPermission = currentNotificationPermissionState(context),
-                locationPermission = currentLocationPermissionState(context),
-            )
-        }
+        if (vehicleId != null) reportCurrentPermissions()
+    }
+    // v1.2.22: 설정 화면에서 권한을 켜고 앱으로 돌아오면 자동으로 다시 검사 → 둘 다 허용이면 게이트가 즉시 닫힘
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (vehicleId != null) scope.launch { reportCurrentPermissions() }
     }
     LaunchedEffect(vehicleId) {
         val vid = vehicleId ?: return@LaunchedEffect
@@ -491,12 +503,33 @@ fun VehicleChecklistScreen(
     }
 
     // v1.1.1: 위치 권한 요청 결과 → 허용되면 GPS 속도 측정, 거절되면 '정차 중입니다' 확인 체크로 폴백
+    // v1.2.22: 권한 상태를 갱신·보고 → 필수 권한 게이트/배너에 즉시 반영
     val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true || result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         val item = pendingNewsItem
         pendingNewsItem = null
         if (item != null) {
             if (granted) speedCheckItem = item else stationaryItem = item
+        }
+        scope.launch { reportCurrentPermissions() }
+    }
+    // v1.2.22: 알림 권한 요청(Android 13+ POST_NOTIFICATIONS) 결과 → 상태 갱신·보고
+    val notiPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        scope.launch { reportCurrentPermissions() }
+    }
+    fun requestNotificationPermissionFromUi() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val runtimeGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (!runtimeGranted) { notiPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS); return }
+        }
+        // 런타임 권한은 있으나 시스템 알림이 꺼져 있음(설정에서 끔) → 앱 설정에서 켜도록 안내
+        permGuideKind = "noti"
+    }
+    fun requestLocationPermissionFromUi() {
+        if (!hasLocationPermission(context)) {
+            locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        } else {
+            permGuideKind = "gps"
         }
     }
 
@@ -535,6 +568,28 @@ fun VehicleChecklistScreen(
         }
     }
 
+    // ==================== v1.2.22: 필수 권한 게이트 — 알림·GPS 둘 다 허용해야 홈 진입 (차량 전용) ====================
+    if (notiPermState != "granted" || locPermState != "granted") {
+        VehiclePermissionGateScreen(
+            vehicleTitle = vehicleTitle,
+            notiGranted = notiPermState == "granted",
+            locGranted = locPermState == "granted",
+            notiDenied = notiPermState == "denied",
+            locDenied = locPermState == "denied",
+            onRequestNoti = { requestNotificationPermissionFromUi() },
+            onRequestLoc = { requestLocationPermissionFromUi() },
+            onRecheck = { scope.launch { reportCurrentPermissions() } },
+            onOpenSettings = { openAppSettings(context) },
+            onLogout = onLogout,
+            logoutLabel = logoutLabel,
+        )
+        // 게이트에서 차단 상태 안내 모달(홈 배너에서 넘어온 경우)
+        permGuideKind?.let { kind ->
+            AndroidPermissionGuideDialog(kind = kind, onDismiss = { permGuideKind = null }, onOpenSettings = { openAppSettings(context) })
+        }
+        return
+    }
+
     Scaffold(
         topBar = {
             Column {
@@ -557,6 +612,10 @@ fun VehicleChecklistScreen(
                     currentRound = currentRound,
                     roleLabel = roleLabel,
                     roleIga = roleIga,
+                    notiGranted = notiPermState == "granted",
+                    locGranted = locPermState == "granted",
+                    onEnableNoti = { if (notiPermState == "denied") permGuideKind = "noti" else requestNotificationPermissionFromUi() },
+                    onEnableLoc = { if (locPermState == "denied") permGuideKind = "gps" else requestLocationPermissionFromUi() },
                     onRefresh = { reloadKey++ },
                     onOpenMessageCard = { goCheckTab(true) },
                     onOpenNews = { tab = VehicleTab.NEWS },
@@ -836,6 +895,11 @@ private fun HomeTabContent(
     currentRound: SafetyRound?,
     roleLabel: String,
     roleIga: String,
+    // v1.2.22: 홈 상단 권한 유도 배너 (🔔 알림 켜기 · 📍 GPS 켜기)
+    notiGranted: Boolean,
+    locGranted: Boolean,
+    onEnableNoti: () -> Unit,
+    onEnableLoc: () -> Unit,
     onRefresh: () -> Unit,
     onOpenMessageCard: () -> Unit,
     onRoundClick: (SafetyRound) -> Unit,
@@ -853,6 +917,27 @@ private fun HomeTabContent(
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
+        // ---- v1.2.22: 홈 상단 권한 유도 배너 — 알림이 꺼졌거나 GPS가 꺼져 있으면 눈에 띄게 안내 ----
+        if (!notiGranted) {
+            PermissionBannerCard(
+                title = "🔔 알림이 꺼져 있어 안전 알림을 받을 수 없습니다.",
+                subtitle = "탭해서 알림을 허용해 주세요.",
+                buttonText = "🔔 알림 켜기",
+                warning = true,
+                onClick = onEnableNoti,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (!locGranted) {
+            PermissionBannerCard(
+                title = "📍 위치(GPS)가 꺼져 있어 현재 위치 날씨를 볼 수 없습니다.",
+                subtitle = "탭해서 위치(GPS)를 허용해 주세요.",
+                buttonText = "📍 GPS 켜기",
+                warning = false,
+                onClick = onEnableLoc,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         // ---- v1.2.12: 홈 최상단 GPS 날씨 카드 (현재 기온 · 최저/최고 · 안전 한줄 팁) ----
         WeatherCard(state = weather, onOpenDetail = onOpenWeather)
         Spacer(Modifier.height(10.dp))
@@ -1944,4 +2029,177 @@ private fun currentLocationPermissionState(context: Context): String {
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     return if (fine || coarse) "granted" else "denied"
+}
+
+/* ======================= v1.2.22: 필수 권한 게이트 · 권한 유도 배너 · 단계별 안내 ======================= */
+
+/** 앱 설정 화면 열기 (알림·위치 권한을 켜는 곳) */
+private fun openAppSettings(context: Context) {
+    runCatching {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+}
+
+/** 홈 상단 권한 유도 배너 카드 (🔔 알림 켜기 · 📍 GPS 켜기) */
+@Composable
+private fun PermissionBannerCard(
+    title: String,
+    subtitle: String,
+    buttonText: String,
+    warning: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (warning) Color(0xFFFFF7E0) else PillBlueBg
+    val fg = if (warning) Color(0xFF5A3E00) else Color(0xFF003594)
+    Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall)
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = onClick) { Text(buttonText, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+/** 단계별 권한 안내 블록 (안드로이드 앱 + 웹앱(크롬)) — denied 일 때 화면 안에 펼쳐 보여 줍니다. */
+@Composable
+private fun AndroidPermissionGuideBlock(kind: String, onOpenSettings: (() -> Unit)? = null) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            Text("어디서 켜나요?", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(4.dp))
+            Text("📱 안드로이드 앱", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
+            if (kind == "noti") {
+                Text(
+                    "· 홈 화면의 호남안전ON 아이콘 길게 누르기 → ⓘ 앱 정보 → 알림 → 알림 허용\n· 또는 설정 앱 → 애플리케이션 → 호남안전ON → 알림 → 알림 허용",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    "· 홈 화면의 호남안전ON 아이콘 길게 누르기 → ⓘ 앱 정보 → 권한 → 위치 → 허용\n· 또는 설정 앱 → 애플리케이션 → 호남안전ON → 권한 → 위치 → 허용",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("🌐 웹앱(크롬)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
+            if (kind == "noti") {
+                Text("· 크롬 ⋮ → 설정 → 사이트 설정 → 알림 → honam-safety-on.web.app → 허용", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("· 크롬 ⋮ → 설정 → 사이트 설정 → 위치 → honam-safety-on.web.app → 허용", style = MaterialTheme.typography.bodySmall)
+            }
+            if (onOpenSettings != null) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("⚙ 앱 설정 열기", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+/** 홈 배너에서 차단 상태일 때 보여 주는 단계별 안내 모달 */
+@Composable
+private fun AndroidPermissionGuideDialog(kind: String, onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
+    SafeDialog(
+        onDismissRequest = onDismiss,
+        title = if (kind == "noti") "🔔 알림 켜는 방법" else "📍 위치(GPS) 켜는 방법",
+        subtitle = "아래 순서대로 설정에서 권한을 켜 주세요.",
+        buttons = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("닫기") }
+                Button(onClick = { onOpenSettings(); onDismiss() }, modifier = Modifier.weight(1f)) { Text("⚙ 앱 설정 열기") }
+            }
+        },
+    ) {
+        AndroidPermissionGuideBlock(kind = kind, onOpenSettings = null)
+    }
+}
+
+/** v1.2.22: 차량 필수 권한 게이트 화면 — 알림·위치(GPS) 둘 다 허용하기 전까지 홈으로 넘어가지 않습니다. */
+@Composable
+private fun VehiclePermissionGateScreen(
+    vehicleTitle: String,
+    notiGranted: Boolean,
+    locGranted: Boolean,
+    notiDenied: Boolean,
+    locDenied: Boolean,
+    onRequestNoti: () -> Unit,
+    onRequestLoc: () -> Unit,
+    onRecheck: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onLogout: () -> Unit,
+    logoutLabel: String,
+) {
+    Column(Modifier.fillMaxSize()) {
+        AppTopBar(
+            title = "호남안전ON",
+            subtitle = "$vehicleTitle 차량 · 필수 권한 설정",
+            onLogout = onLogout,
+            logoutLabel = logoutLabel,
+        )
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        ) {
+            SectionCard {
+                Text("🔐", style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("필수 권한을 허용해 주세요", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "안전 알림을 받고 현재 위치 날씨를 보려면 알림과 위치(GPS) 권한을 모두 허용해야 합니다. 허용하면 자동으로 홈 화면으로 넘어갑니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            // 1) 알림 권한 카드
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("🔔 알림 권한", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (notiGranted) StatusPill("허용 완료 ✅", PillGreenBg, PillGreenFg) else StatusPill("미허용", PillRedBg, PillRedFg)
+                }
+                if (!notiGranted) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (notiDenied) "알림이 꺼져 있습니다. 아래 안내대로 설정에서 알림을 허용해 주세요."
+                        else "[알림 허용하기]를 누르고 열리는 팝업에서 [허용]을 눌러 주세요.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = onRequestNoti, modifier = Modifier.fillMaxWidth()) { Text("알림 허용하기", fontWeight = FontWeight.Bold) }
+                    if (notiDenied) AndroidPermissionGuideBlock(kind = "noti", onOpenSettings = onOpenSettings)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // 2) 위치(GPS) 권한 카드
+            SectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("📍 위치(GPS) 권한", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (locGranted) StatusPill("허용 완료 ✅", PillGreenBg, PillGreenFg) else StatusPill("미허용", PillRedBg, PillRedFg)
+                }
+                if (!locGranted) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (locDenied) "위치(GPS)가 꺼져 있습니다. 아래 안내대로 설정에서 위치를 허용해 주세요."
+                        else "[위치 허용하기]를 누르고 열리는 팝업에서 [허용]을 눌러 주세요.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(onClick = onRequestLoc, modifier = Modifier.fillMaxWidth()) { Text("위치 허용하기", fontWeight = FontWeight.Bold) }
+                    if (locDenied) AndroidPermissionGuideBlock(kind = "gps", onOpenSettings = onOpenSettings)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onRecheck, modifier = Modifier.fillMaxWidth()) { Text("다시 확인", fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
 }

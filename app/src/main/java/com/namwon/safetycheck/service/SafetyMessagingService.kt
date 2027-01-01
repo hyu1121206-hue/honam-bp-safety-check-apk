@@ -36,6 +36,11 @@ class SafetyMessagingService : FirebaseMessagingService() {
             NotificationHelper.showReloginNotification(this, title, body)
             return
         }
+        // v1.2.22: 위치(GPS) 허용 요청 푸시 — 일반 채널의 안내 알림으로 표시
+        if (data["type"] == "gps_notice") {
+            NotificationHelper.showGpsNoticeNotification(this, title, body)
+            return
+        }
         NotificationHelper.showDailyCheckNotification(this, date, time, title, body)
         // 포그라운드에서 실제로 FCM 을 받은 순간을 push_receipts 에 기록 (실패해도 알림에는 영향 없음)
         if (data["type"] == "daily_check" || data["type"] == null) {

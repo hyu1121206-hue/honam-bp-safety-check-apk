@@ -74,17 +74,19 @@ const val PERMISSION_GUIDE_TEXT = "[호남안전ON] 알림·위치 허용 방법
     "· 위치(GPS): 설정 앱 → 애플리케이션 → 호남안전ON → 권한 → 위치 → 허용\n" +
     "두 항목을 모두 허용해야 안전 알림과 현재 위치 날씨를 받을 수 있습니다."
 
-/** v1.2.21: 펼침 상태 '권한 상태' 줄 — 알림: 허용 ✅ / 꺼짐 ❌ / 미설정 · GPS: 허용 ✅ / 꺼짐 ❌ / 미설정 */
+/** v1.2.21: 펼침 상태 '권한 상태' 줄 — 알림: 허용 ✅ / 꺼짐 ❌ / 미설정 · GPS: 허용 ✅ / 꺼짐 ❌ / 미설정
+ *  v1.2.22: 아직 권한 정보를 한 번도 보내지 않은 차량(permissionsUpdatedAt 없음)은 '미설정' 대신 '구버전(미갱신)'으로 통일 */
 fun permissionStateText(vehicle: Vehicle): String {
+    val unset = if (vehicle.isLegacyPermissionUnreported) "구버전(미갱신)" else "미설정"
     val n = when (vehicle.notificationPermission) {
         "granted" -> "허용 ✅"
-        "denied" -> "꺼짐 ❌"
-        else -> "미설정"
+        "denied", "default" -> "꺼짐 ❌"
+        else -> unset
     }
     val l = when (vehicle.locationPermission) {
         "granted" -> "허용 ✅"
         "denied", "prompt" -> "꺼짐 ❌"
-        else -> "미설정"
+        else -> unset
     }
     return "알림: $n · GPS: $l"
 }
@@ -230,6 +232,22 @@ fun VehicleCardSections(
         }
     }
 
+    /* ---- v1.2.22: [📍 GPS 켜기 알림] — GPS 꺼진 차량에 위치(GPS) 허용 요청 푸시 1회 예약 ---- */
+    fun sendGpsNotice() {
+        if (!vehicle.hasFcmToken) {
+            Toast.makeText(context, "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            repo.requestGpsNotice(vehicle.id)
+                .onSuccess { queued ->
+                    if (queued) Toast.makeText(context, "위치(GPS) 켜기 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.", Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(context, "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { Toast.makeText(context, it.message ?: "GPS 켜기 알림을 예약하지 못했습니다.", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
     Column(Modifier.fillMaxWidth()) {
         /* ---- v1.2.21: 컴팩트 1줄 — 호출부호 + 상태 배지 + [🔔 재로그인] + 📞 + ▼/▲ ---- */
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -284,7 +302,7 @@ fun VehicleCardSections(
             }
         }
 
-        /* ---- v1.2.21: 컴팩트 2줄 — 요약 칩 (정기점검 X/3 · 뉴스 X/4 · 권한 경고) ---- */
+        /* ---- v1.2.21: 컴팩트 2줄 — 요약 칩 (정기점검 X/3 · 로그인 상태 · 뉴스 X/4(시청 시에만) · 권한 경고) ---- */
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -299,15 +317,14 @@ fun VehicleCardSections(
                 if (summary.inspIssue) "정기점검 불량 ⚠ (${summary.inspDone}/${summary.inspTotal})" else "정기점검 ${summary.inspDone}/${summary.inspTotal}",
                 inspBg, inspFg,
             )
-            val (newsBg, newsFg) = when {
-                summary.newsCount <= 0 -> PillGrayBg to PillGrayFg
-                summary.newsDistinct >= summary.newsTarget -> PillGreenBg to PillGreenFg
-                else -> PillBlueBg to PillBlueFg
+            // v1.2.22: 로그인 상태 배지 — 접힘 상태에서 바로 확인 (● 로그인됨 / 로그아웃됨)
+            if (vehicle.isLoggedIn) CompactChip("● 로그인됨", Color(0xFFDCFCE7), Color(0xFF16A34A))
+            else CompactChip("로그아웃됨", Color(0xFFFEE2E2), Color(0xFFDC2626))
+            // v1.2.22: 안전뉴스는 시청 기록이 있을 때만(뉴스 X/4) — '뉴스 미시청' 칩은 숨김
+            if (summary.newsCount > 0) {
+                val (newsBg, newsFg) = if (summary.newsDistinct >= summary.newsTarget) PillGreenBg to PillGreenFg else PillBlueBg to PillBlueFg
+                CompactChip("뉴스 ${summary.newsDistinct}/${summary.newsTarget}", newsBg, newsFg)
             }
-            CompactChip(
-                if (summary.newsCount <= 0) "뉴스 미시청" else "뉴스 ${summary.newsDistinct}/${summary.newsTarget}",
-                newsBg, newsFg,
-            )
             summary.permWarnings.forEach { w ->
                 CompactChip("⚠ $w", PillRedBg, PillRedFg)
             }
@@ -374,26 +391,64 @@ fun VehicleCardSections(
                         val updated = vehicle.permissionsUpdatedAt
                         Text(
                             if (updated != null && updated > 0L) "차량 기기 확인 " + TimeUtils.formatStampSec(updated)
-                            else "아직 차량 기기에서 권한 정보를 보내지 않았습니다(구버전 앱이거나 로그인 전).",
+                            else "구버전(미갱신) 차량입니다. 차량이 최신 앱(v1.2.21 이상)을 열면 권한 상태가 자동으로 갱신됩니다.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                         if (summary.permWarnings.isNotEmpty()) {
                             val notiOff = summary.permWarnings.any { it.contains("알림") }
+                            val gpsOff = summary.permWarnings.any { it.contains("GPS") }
+                            val warnText = if (notiOff) {
+                                "알림 권한이 꺼져 푸시를 보낼 수 없습니다. 아래 안내를 복사해 보내거나 📞 전화로 켜 달라고 요청하세요." +
+                                    if (gpsOff) " 위치(GPS)도 함께 꺼져 있습니다." else ""
+                            } else {
+                                "위치(GPS)가 꺼져 있으면 현재 위치 날씨를 받을 수 없습니다. [📍 GPS 켜기 알림]으로 차량에 알림을 보내거나 안내를 복사해 보내 주세요."
+                            }
                             Text(
-                                if (notiOff) "알림이 꺼져 있으면 안전 알림 푸시를 받을 수 없습니다. 아래 안내를 복사해 보내거나 📞 전화로 켜 달라고 요청하세요."
-                                else "위치(GPS)가 꺼져 있으면 현재 위치 날씨를 받을 수 없습니다. 아래 안내를 복사해 보내 주세요.",
+                                warnText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
-                            Row(
+                            if (gpsOff && !notiOff && !vehicle.hasFcmToken) {
+                                Text(
+                                    "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (vehicle.gpsNoticePending) {
+                                Text(
+                                    "📍 GPS 켜기 알림 전송 대기 중 (5분 이내 1회 발송)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
+                                // v1.2.22: GPS 꺼짐 + 알림 허용 + fcmToken 보유 차량만 [📍 GPS 켜기 알림] 푸시 가능
+                                if (vehicle.canSendGpsNotice) {
+                                    Surface(
+                                        color = PillBlueBg, contentColor = PillBlueFg, shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !vehicle.gpsNoticePending) { sendGpsNotice() },
+                                    ) {
+                                        Text(
+                                            if (vehicle.gpsNoticePending) "📍 GPS 켜기 알림 (요청됨)" else "📍 GPS 켜기 알림",
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        )
+                                    }
+                                }
                                 OutlinedButton(onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("권한 켜기 안내", PERMISSION_GUIDE_TEXT))

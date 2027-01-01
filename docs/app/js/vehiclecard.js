@@ -4,9 +4,10 @@
 //
 // v1.2.21: 컴팩트 아코디언 — 기본은 접힘(요약 2줄)이라 1화면에 차량 여러 대가 한눈에 들어옵니다.
 //  · 1줄: 호출부호(굵게) + 핵심 상태 배지(제출 완료/미제출 N회/발송 전/발송 알림 없음 …) + [🔔 재로그인](미로그인 차량) + 📞 + ▼/▲
-//  · 2줄: 요약 칩 2개 — 정기점검 X/3(불량 있으면 강조) · 뉴스 X/4(미시청이면 '뉴스 미시청')  + 권한 경고 칩(알림 꺼짐 / GPS 꺼짐 — 문제 있을 때만)
+//  · 2줄: 요약 칩 — 정기점검 X/3 · 로그인 상태(● 로그인됨 / 로그아웃됨) · 뉴스 X/4(시청한 경우에만) + 권한 경고 칩(알림 꺼짐 / GPS 꺼짐 — 문제 있을 때만)
+//  · v1.2.22: '뉴스 미시청' 칩은 숨기고(v1.2.21+ 시청한 차량만 뉴스 X/4 표시) 로그인 상태 배지를 접힘에 바로 표시합니다.
 //  · ▼(▲) 를 누르면 기존 상세(가입·로그인·기기 배지, 최근 접속, 통화번호, 회차별 체크, 정기점검 3종, 안전뉴스, 마지막 제출,
-//    [로그인 기록]·[기기 초기화]·[재로그인 알림], 권한 상태)가 전부 펼쳐집니다.
+//    [로그인 기록]·[기기 초기화]·[재로그인 알림], 권한 상태 + [📍 GPS 켜기 알림])가 전부 펼쳐집니다.
 //  · 펼침 상태는 모듈 메모리(expandedVehicleIds)에 기억되어 실시간 갱신·재렌더에도 유지됩니다.
 //  · [전체 펼치기]/[전체 접기] 는 manager.js · admin.js 에서 setAllVehicleCardsExpanded() 로 제어합니다.
 import {
@@ -51,12 +52,27 @@ export function permissionWarnings(vehicle) {
   if (lp === "prompt" || lp === "denied") out.push({ key: "gps", text: "GPS 꺼짐" });
   return out;
 }
-/** 펼침 상태 '권한 상태' 줄 — 알림: 허용 ✅ / 꺼짐 ❌ / 미설정 · GPS: 허용 ✅ / 꺼짐 ❌ / 미설정 */
+/** v1.2.22: 위치(GPS)가 꺼짐(prompt/denied) 상태인지 */
+export function isGpsOff(vehicle) {
+  const lp = String((vehicle && vehicle.locationPermission) || "");
+  return lp === "prompt" || lp === "denied";
+}
+/** v1.2.22: [📍 GPS 켜기 알림] 푸시를 보낼 수 있는 차량인지 — GPS 꺼짐 + 알림 허용(granted) + fcmToken 보유 */
+export function canSendGpsNotice(vehicle) {
+  if (!vehicle) return false;
+  return isGpsOff(vehicle)
+    && String(vehicle.notificationPermission || "") === "granted"
+    && !!String(vehicle.fcmToken || "").trim();
+}
+/** 펼침 상태 '권한 상태' 줄 — 알림: 허용 ✅ / 꺼짐 ❌ / 미설정 · GPS: 허용 ✅ / 꺼짐 ❌ / 미설정
+ *  v1.2.22: 아직 권한 정보를 한 번도 보내지 않은 차량(permissionsUpdatedAt 없음)은 '미설정' 대신 '구버전(미갱신)'으로 통일 */
 export function permissionStateText(vehicle) {
   const np = String((vehicle && vehicle.notificationPermission) || "");
   const lp = String((vehicle && vehicle.locationPermission) || "");
-  const nTxt = np === "granted" ? "허용 ✅" : np === "denied" ? "꺼짐 ❌" : "미설정";
-  const lTxt = lp === "granted" ? "허용 ✅" : lp === "denied" || lp === "prompt" ? "꺼짐 ❌" : "미설정";
+  const reported = !!(vehicle && vehicle.permissionsUpdatedAt);
+  const unsetTxt = reported ? "미설정" : "구버전(미갱신)";
+  const nTxt = np === "granted" ? "허용 ✅" : (np === "denied" || np === "default") ? "꺼짐 ❌" : unsetTxt;
+  const lTxt = lp === "granted" ? "허용 ✅" : (lp === "denied" || lp === "prompt") ? "꺼짐 ❌" : unsetTxt;
   return `알림: ${nTxt} · GPS: ${lTxt}`;
 }
 export const PERMISSION_GUIDE_TEXT = [
@@ -133,6 +149,13 @@ export function buildVehicleCardSections(vehicle, {
     else toast(r.message || "재로그인 알림을 예약하지 못했습니다.", "error");
   };
 
+  /* ---- [📍 GPS 켜기 알림] — GPS 꺼진 차량에 위치 허용 요청 푸시 1회 예약 ---- */
+  const sendGpsNotice = async () => {
+    const r = await core.requestGpsNotice(vehicle.id);
+    if (r.ok) toast("위치(GPS) 켜기 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.", "ok");
+    else toast(r.message || "GPS 켜기 알림을 예약하지 못했습니다.", "error");
+  };
+
   /* ======================= 접힘(요약) 2줄 ======================= */
   let expanded = isVehicleCardExpanded(vehicle.id);
   const detail = el("div", { class: "v-detail", hidden: !expanded });
@@ -176,18 +199,23 @@ export function buildVehicleCardSections(vehicle, {
   ]);
   wrap.appendChild(row1);
 
-  // ---- 2줄: 요약 칩 (정기점검 X/3 · 뉴스 X/4 · 권한 경고) ----
+  // ---- 2줄: 요약 칩 (정기점검 X/3 · 로그인 상태 · 뉴스 X/4(시청 시에만) · 권한 경고) ----
   const row2 = el("div", { class: "v-c-chips" });
   const inspCls = summary.inspIssue ? "pill-red" : (summary.inspTotal > 0 && summary.inspDone >= summary.inspTotal ? "pill-green" : "pill-gray");
   row2.appendChild(el("span", {
     class: `pill v-chip ${inspCls}`,
     text: summary.inspIssue ? `정기점검 불량 ⚠ (${summary.inspDone}/${summary.inspTotal})` : `정기점검 ${summary.inspDone}/${summary.inspTotal}`,
   }));
-  const newsCls = !summary.newsCount ? "pill-gray" : (summary.newsDistinct >= summary.newsTarget ? "pill-green" : "pill-blue");
+  // v1.2.22: 로그인 상태 배지 — 접힘 상태에서 바로 확인 (● 로그인됨 / 로그아웃됨)
   row2.appendChild(el("span", {
-    class: `pill v-chip ${newsCls}`,
-    text: !summary.newsCount ? "뉴스 미시청" : `뉴스 ${summary.newsDistinct}/${summary.newsTarget}`,
+    class: `pill v-chip v-login-chip ${vehicle.isLoggedIn ? "pill-online" : "pill-offline"}`,
+    text: vehicle.isLoggedIn ? "● 로그인됨" : "로그아웃됨",
   }));
+  // v1.2.22: 안전뉴스는 시청 기록이 있을 때만(뉴스 X/4) — '뉴스 미시청' 칩은 숨김
+  if (summary.newsCount > 0) {
+    const newsCls = summary.newsDistinct >= summary.newsTarget ? "pill-green" : "pill-blue";
+    row2.appendChild(el("span", { class: `pill v-chip ${newsCls}`, text: `뉴스 ${summary.newsDistinct}/${summary.newsTarget}` }));
+  }
   for (const w of summary.permWarnings) {
     row2.appendChild(el("span", { class: "pill v-chip pill-red v-perm-warn", text: `⚠ ${w.text}` }));
   }
@@ -212,16 +240,38 @@ export function buildVehicleCardSections(vehicle, {
   if (vehicle.permissionsUpdatedAt) {
     permBox.appendChild(el("div", { class: "small muted", text: "차량 기기 확인 " + formatStampSec(vehicle.permissionsUpdatedAt) }));
   } else {
-    permBox.appendChild(el("div", { class: "small muted", text: "아직 차량 기기에서 권한 정보를 보내지 않았습니다(구버전 앱이거나 로그인 전)." }));
+    permBox.appendChild(el("div", { class: "small muted", text: "구버전(미갱신) 차량입니다. 차량이 최신 앱(v1.2.21 이상)을 열면 권한 상태가 자동으로 갱신됩니다." }));
   }
   const notiOff = summary.permWarnings.some((w) => w.key === "noti");
+  const gpsOff = summary.permWarnings.some((w) => w.key === "gps");
   if (summary.permWarnings.length) {
-    permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" },
-      text: notiOff ? "알림이 꺼져 있으면 안전 알림 푸시를 받을 수 없습니다. 아래 안내를 복사해 보내거나 📞 전화로 켜 달라고 요청하세요." : "위치(GPS)가 꺼져 있으면 현재 위치 날씨를 받을 수 없습니다. 아래 안내를 복사해 보내 주세요." }));
-    permBox.appendChild(el("div", { class: "row row-wrap mt6" }, [
-      el("button", { type: "button", class: "btn btn-outline btn-sm", text: "권한 켜기 안내 복사", on: { click: () => copyText("권한 켜기 안내", PERMISSION_GUIDE_TEXT) } }),
-      el("a", { class: "btn btn-outline btn-sm", href: `tel:${callPhoneOf(vehicle)}`, text: "📞 전화" }),
-    ]));
+    let warnText;
+    if (notiOff) {
+      warnText = "알림 권한이 꺼져 푸시를 보낼 수 없습니다. 아래 안내를 복사해 보내거나 📞 전화로 켜 달라고 요청하세요."
+        + (gpsOff ? " 위치(GPS)도 함께 꺼져 있습니다." : "");
+    } else {
+      warnText = "위치(GPS)가 꺼져 있으면 현재 위치 날씨를 받을 수 없습니다. [📍 GPS 켜기 알림]으로 차량에 알림을 보내거나 안내를 복사해 보내 주세요.";
+    }
+    permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: warnText }));
+    if (gpsOff && !notiOff && !String(vehicle.fcmToken || "").trim()) {
+      permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" },
+        text: "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." }));
+    }
+    if (vehicle.gpsNoticePending) {
+      permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--blue)", fontWeight: "800" },
+        text: "📍 GPS 켜기 알림 전송 대기 중 (5분 이내 1회 발송)" }));
+    }
+    const permBtns = [];
+    if (canSendGpsNotice(vehicle)) {
+      permBtns.push(el("button", {
+        type: "button", class: "btn btn-tonal btn-sm", text: vehicle.gpsNoticePending ? "📍 GPS 켜기 알림 (요청됨)" : "📍 GPS 켜기 알림",
+        disabled: vehicle.gpsNoticePending,
+        on: { click: () => sendGpsNotice() },
+      }));
+    }
+    permBtns.push(el("button", { type: "button", class: "btn btn-outline btn-sm", text: "권한 켜기 안내 복사", on: { click: () => copyText("권한 켜기 안내", PERMISSION_GUIDE_TEXT) } }));
+    permBtns.push(el("a", { class: "btn btn-outline btn-sm", href: `tel:${callPhoneOf(vehicle)}`, text: "📞 전화" }));
+    permBox.appendChild(el("div", { class: "row row-wrap mt6" }, permBtns));
   }
   detail.appendChild(permBox);
 

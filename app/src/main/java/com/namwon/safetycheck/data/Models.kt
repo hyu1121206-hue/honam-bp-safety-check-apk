@@ -309,9 +309,19 @@ data class Vehicle(
     val reloginNoticeReason: String = "",
     val reloginNoticeAt: Long? = null,
     val reloginNoticeDeviceId: String = "",
+    /** v1.2.22: 위치(GPS) 켜기 알림 요청 큐 — 소팀장 [📍 GPS 켜기 알림] 시 기록, 푸시 워커가 1회 발송 후 해제 · GPS 허용되면 자동 해제 */
+    val gpsNoticePending: Boolean = false,
+    val gpsNoticeAt: Long? = null,
 ) {
     /** v1.2.21: 푸시 토큰 보유 여부 — 재로그인 알림을 예약할 수 있는지 */
     val hasFcmToken: Boolean get() = !fcmToken.isNullOrBlank()
+
+    /** v1.2.22: 위치(GPS) 꺼짐 여부 — denied/prompt */
+    val isGpsOff: Boolean get() = locationPermission == "denied" || locationPermission == "prompt"
+    /** v1.2.22: [📍 GPS 켜기 알림] 푸시 가능 — GPS 꺼짐 + 알림 허용(granted) + fcmToken 보유 */
+    val canSendGpsNotice: Boolean get() = isGpsOff && notificationPermission == "granted" && hasFcmToken
+    /** v1.2.22: 아직 권한 정보를 한 번도 보내지 않은 구버전(미갱신) 차량인지 */
+    val isLegacyPermissionUnreported: Boolean get() = (permissionsUpdatedAt ?: 0L) <= 0L
 
     /** v1.2.21: 접힘 카드에 표시할 권한 경고 칩 — 기록 전(빈 값)은 표시하지 않음 */
     val permissionWarnings: List<String>
@@ -394,6 +404,9 @@ data class Vehicle(
                 reloginNoticeReason = doc.safeString("reloginNoticeReason") ?: "",
                 reloginNoticeAt = doc.safeLong("reloginNoticeAt"),
                 reloginNoticeDeviceId = doc.safeString("reloginNoticeDeviceId") ?: "",
+                // v1.2.22: 위치(GPS) 켜기 알림 요청 큐
+                gpsNoticePending = doc.safeBool("gpsNoticePending") ?: false,
+                gpsNoticeAt = doc.safeLong("gpsNoticeAt"),
             )
         }
     }

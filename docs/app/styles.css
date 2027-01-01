@@ -312,6 +312,21 @@ select.input { padding-right: 30px; }
 .v-c-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
 .v-c-chips .v-chip { font-size: 11px; padding: 2px 8px; }
 .v-c-chips .v-perm-warn { font-weight: 800; }
+.v-c-chips .v-login-chip { font-weight: 800; }
+
+/* v1.2.22: 차량 홈 상단 권한 유도 배너 (🔔 알림 켜기 · 📍 GPS 켜기) + 필수 권한 게이트 화면 */
+.perm-banner { display: flex; align-items: center; gap: 8px; border-radius: 12px; padding: 10px 12px; margin: 0 0 8px; border: 1.5px solid #FCD34D; background: #FFF7E0; color: #5A3E00; }
+.perm-banner.perm-banner-gps { border-color: #BFDBFE; background: var(--blue-bg); color: var(--navy); }
+.perm-banner-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.perm-banner-text strong { font-size: 13px; font-weight: 800; line-height: 1.35; }
+.perm-banner .btn { flex: none; white-space: nowrap; }
+.perm-gate { display: flex; flex-direction: column; gap: 10px; }
+.perm-gate-head { text-align: center; border: 1.5px solid #BFDBFE; background: linear-gradient(160deg, #EAF4FF 0%, #FFFFFF 70%); }
+.perm-gate-icon { font-size: 34px; line-height: 1; }
+.perm-gate-card { display: flex; flex-direction: column; }
+.perm-gate-card .row-between strong { font-size: 15px; }
+.perm-guide-inline { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--line); }
+.perm-guide-title { font-size: 12.5px; font-weight: 800; color: var(--navy); margin-bottom: 2px; }
 .v-detail { display: flex; flex-direction: column; }
 .v-detail[hidden] { display: none !important; }
 .v-detail .v-d-head { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
