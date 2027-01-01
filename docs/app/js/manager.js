@@ -69,7 +69,7 @@ export async function renderManager(root, { session, onLogout }) {
     else if (tab === 3) cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (tab === 4) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (tab === 5) cleanup = await renderVehiclesTab(contentEl, token);
-    else if (tab >= 6 && tab <= 8) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
+    else if (tab >= 6 && tab <= 8) cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
     else if (tab === 9) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (tab === 10) await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
     else await renderSecurityBlocksTab(contentEl, { session });
@@ -220,10 +220,14 @@ export async function renderManager(root, { session, onLogout }) {
     if (message) host.appendChild(banner(message, "error"));
     const newsViewMap = new Map((newsViews || []).map((n) => [n.vehicleId, n]));
     const inspByVehicle = new Map();
-    for (const insp of inspections || []) {
-      if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
-      inspByVehicle.get(insp.vehicleId).push(insp);
-    }
+    const rebuildInspByVehicle = () => {
+      inspByVehicle.clear();
+      for (const insp of inspections || []) {
+        if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
+        inspByVehicle.get(insp.vehicleId).push(insp);
+      }
+    };
+    rebuildInspByVehicle();
     host.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 현황" }),
       button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
@@ -393,7 +397,14 @@ export async function renderManager(root, { session, onLogout }) {
       receipts = list || [];
       drawCards();
     });
-    return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} };
+    // v1.2.26: 정기점검 3종 실시간 구독 — 관리자·차량이 점검 기록을 삭제/제출하면 차량 카드 정기점검 배지 즉시 갱신
+    const unsubInsps = core.observeInspectionsForOverview(branchId, (list) => {
+      if (token !== tabToken) { try { unsubInsps(); } catch {} return; }
+      inspections = list || [];
+      rebuildInspByVehicle();
+      drawCards();
+    });
+    return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} try { unsubInsps(); } catch {} };
   }
 
   /* ================= 탭 2: 안전 점검스케줄 (v1.0.8 스케줄 시작 · v1.2.3 계절×주야 자동 문구 · v1.2.5 점검 항목 관리 통합 · v1.2.6 요청 리스트 별도 탭 분리) ================= */

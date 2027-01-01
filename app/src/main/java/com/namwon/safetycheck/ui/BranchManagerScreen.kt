@@ -599,6 +599,14 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             }
         }
     }
+    // v1.2.26: 정기점검 3종 실시간 구독 — 점검 기록 삭제/제출/수정 즉시 차량 카드 정기점검 배지 갱신
+    LaunchedEffect(Unit) {
+        runCatching {
+            repo.observeInspectionsForOverview(branchId).collect { list ->
+                inspections = list
+            }
+        }
+    }
 
     val subsByVehicle = submissions.groupBy { it.vehicleId }
     val receiptByVehicle = receipts.associateBy { it.vehicleId }

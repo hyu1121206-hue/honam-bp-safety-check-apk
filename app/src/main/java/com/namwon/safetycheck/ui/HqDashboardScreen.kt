@@ -199,6 +199,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
         }
     }
 
+    // v1.2.26: 정기점검 3종 실시간 구독 — 관리자·차량 점검 기록 삭제/제출/수정 즉시 현황 배지·소팀 요약 갱신
+    //  (점검 현황은 접힌 소팀 요약에도 표시되므로 절약 모드와 무관하게 이번 달·분기 결과만 구독)
+    LaunchedEffect(Unit) {
+        runCatching {
+            repo.observeInspectionsForOverview(null).collect { list -> inspections = list }
+        }
+    }
+
     LaunchedEffect(date, reloadKey) {
         loading = true
         message = null

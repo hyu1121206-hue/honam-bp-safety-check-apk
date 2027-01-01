@@ -17,6 +17,40 @@ import {
 } from "./util.js";
 import * as core from "./core.js";
 
+/**
+ * v1.2.26: 정기점검 기록 [삭제] 확인 팝업 — 관리자(mode="admin") · 차량(mode="vehicle") 공용
+ *  · 차량·소팀장·본부·마스터 모두 [삭제] 가능 (권한은 Firestore 규칙이 서버에서 강제)
+ *  · 실시간 구독(onSnapshot)이 켜져 있어 삭제 즉시 목록·집계·현황 배지·차량 화면이 새로고침 없이 갱신됩니다.
+ */
+export function openDeleteInspectionConfirm(insp, opts = {}) {
+  if (!insp || !insp.id) return;
+  const { mode = "admin", branchName = "", session = null, onDeleted = null } = opts;
+  const schema = inspectionType(insp.type);
+  const cs = `${formatCallSign(insp.callsign)}${insp.area ? ` [${insp.area}]` : ""}`;
+  const isVehicle = mode === "vehicle";
+  const body = el("div", {}, [
+    el("div", { style: { fontWeight: "800" }, text: `${cs} · ${schema.menuLabel}${branchName ? ` · ${branchName}` : ""}` }),
+    el("div", { class: "small muted mt6", text: `제출 일시: ${insp.date} ${formatClock(insp.createdAtMs)}` }),
+    el("div", { class: "small mt10", style: { color: "var(--red)", fontWeight: "800", lineHeight: "1.5" }, text: isVehicle
+      ? "이 점검 기록을 삭제할까요? 삭제하면 관리자 현황·집계에서도 함께 삭제됩니다."
+      : "삭제하면 관리자 집계와 차량 앱의 제출 기록에서도 함께 삭제됩니다. 계속할까요?" }),
+  ]);
+  showModal({
+    title: "점검 기록 삭제",
+    body,
+    actions: [
+      { label: "취소", kind: "outline" },
+      { label: "삭제", kind: "danger", onClick: async () => {
+        const r = await core.deleteInspection(isVehicle ? session : null, insp);
+        if (!r || !r.ok) { toast((r && r.message) || "점검 기록을 삭제하지 못했습니다.", "error"); return true; } // true = 팝업 유지
+        toast("점검 기록을 삭제했습니다.", "ok");
+        if (typeof onDeleted === "function") { try { onDeleted(); } catch {} }
+        return undefined;
+      } },
+    ],
+  });
+}
+
 /** 현재 월("YYYY-MM") — KST 기준 */
 export function currentMonthKst() {
   const p = kstParts();
@@ -101,13 +135,30 @@ export async function renderInspectionAdminTab(host, opts = {}) {
   const myBranch = onlyBranchId ? (branches[0] || opts.branch || null) : null;
   const multiBranch = !onlyBranchId && branches.length > 1;
 
+  // v1.2.26: 실시간 구독(onSnapshot) — 관리자·차량이 점검 기록을 삭제/제출/수정하면 목록·상단 집계가 새로고침 없이 즉시 갱신됩니다.
+  let unsubLive = null;
+  function subscribeLive() {
+    if (unsubLive) { try { unsubLive(); } catch {} unsubLive = null; }
+    const onData = (list) => {
+      if (!isAlive()) { try { if (unsubLive) unsubLive(); } catch {} return; }
+      state.inspections = list || [];
+      state.loading = false;
+      render();
+    };
+    const onErr = () => {
+      if (!isAlive()) return;
+      state.loading = false;
+      state.message = "정기점검 기록을 실시간으로 불러오지 못했습니다. 새로고침을 눌러 다시 시도해 주세요.";
+      render();
+    };
+    unsubLive = isQuarter
+      ? core.observeInspectionsByQuarter(state.period, type, onlyBranchId, onData, onErr)
+      : core.observeInspectionsByMonth(state.period, type, onlyBranchId, onData, onErr);
+  }
   async function load() {
     state.loading = true; state.message = null;
-    state.inspections = isQuarter
-      ? await core.listInspectionsByQuarter(state.period, type, onlyBranchId).catch(() => [])
-      : await core.listInspectionsByMonth(state.period, type, onlyBranchId).catch(() => []);
-    state.loading = false;
     render();
+    subscribeLive();
   }
 
   function render() {
@@ -247,13 +298,22 @@ export async function renderInspectionAdminTab(host, opts = {}) {
         } else {
           c.appendChild(el("div", { class: "small muted mt6", text: "카드를 누르면 전체 항목·상세 보기" }));
         }
+        // v1.2.26: 카드 우측 하단 [삭제] — 확인 팝업 후 삭제, 실시간 구독으로 목록·집계 즉시 갱신
+        c.appendChild(el("div", { class: "row mt6", style: { justifyContent: "flex-end" } }, [
+          el("button", {
+            type: "button", class: "btn btn-outline btn-sm insp-del-btn", text: "삭제",
+            style: { color: "var(--red)", borderColor: "var(--red)", fontWeight: "800" },
+            "aria-label": `${formatCallSign(insp.callsign)} ${schema.menuLabel} 기록 삭제`,
+            on: { click: (e) => { e.stopPropagation(); openDeleteInspectionConfirm(insp, { mode: "admin", branchName: branch.displayTeamName }); } },
+          }),
+        ]));
         rootEl.appendChild(c);
       }
     }
   }
 
   await load();
-  return () => {};
+  return () => { try { if (unsubLive) unsubLive(); } catch {} unsubLive = null; };
 }
 
 /* ======================= v1.2.0: 현황 탭 — 차량별 3종 점검 배지 + 상세 모달 ======================= */
@@ -355,11 +415,15 @@ export function openVehicleInspectionDetailModal(vehicle, vehicleInspections, { 
             ]));
           });
         }
+        // v1.2.26: 상세 모달에도 빨간 [삭제] — 확인 팝업 후 삭제하고 모달을 닫습니다.
+        block.appendChild(el("div", { class: "row mt6", style: { justifyContent: "flex-end" } }, [
+          button("삭제", () => openDeleteInspectionConfirm(insp, { mode: "admin", branchName, onDeleted: () => { try { modal.close(); } catch {} } }), "danger", { class: "btn btn-danger btn-sm" }),
+        ]));
         sec.appendChild(block);
       }
     }
     body.appendChild(sec);
   }
   if (!anyRecord) body.appendChild(el("div", { class: "small muted mt6", text: "아직 제출된 정기점검이 없습니다." }));
-  showModal({ title: `${cs} · 점검 상세`, body, actions: [{ label: "닫기", kind: "outline" }] });
+  const modal = showModal({ title: `${cs} · 점검 상세`, body, actions: [{ label: "닫기", kind: "outline" }] });
 }

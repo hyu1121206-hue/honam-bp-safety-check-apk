@@ -2922,6 +2922,79 @@ class SafetyRepository(private val appContext: Context? = null) {
             listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId)
     }
 
+    /** v1.2.26: 내 차량 정기점검 실시간 구독 — 관리자·차량 삭제/제출/수정 즉시 반영 (최신순) */
+    fun observeVehicleInspections(branchId: String, vehicleId: String): Flow<List<MonthlyInspection>> = callbackFlow {
+        val registration = col("monthly_inspections")
+            .whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { MonthlyInspection.fromDoc(it) } ?: emptyList()
+                }.getOrDefault(emptyList()).sortedByDescending { it.createdAtMs }
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /** v1.2.26: 월·종류 정기점검 실시간 구독 (관리자 점검 탭 · 삭제 즉시 목록·집계 갱신) */
+    fun observeInspectionsByMonth(month: String, type: String, onlyBranchId: String? = null): Flow<List<MonthlyInspection>> = callbackFlow {
+        var q = col("monthly_inspections").whereEqualTo("month", month).whereEqualTo("type", type)
+        if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+        val registration = q.addSnapshotListener { snap, _ ->
+            val list = runCatching {
+                snap?.documents?.mapNotNull { MonthlyInspection.fromDoc(it) } ?: emptyList()
+            }.getOrDefault(emptyList()).sortedBy { it.createdAtMs }
+            trySend(list)
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /** v1.2.26: 분기·종류 정기점검 실시간 구독 (소화기) */
+    fun observeInspectionsByQuarter(quarter: String, type: String, onlyBranchId: String? = null): Flow<List<MonthlyInspection>> = callbackFlow {
+        var q = col("monthly_inspections").whereEqualTo("quarter", quarter).whereEqualTo("type", type)
+        if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+        val registration = q.addSnapshotListener { snap, _ ->
+            val list = runCatching {
+                snap?.documents?.mapNotNull { MonthlyInspection.fromDoc(it) } ?: emptyList()
+            }.getOrDefault(emptyList()).sortedBy { it.createdAtMs }
+            trySend(list)
+        }
+        awaitClose { registration.remove() }
+    }
+
+    /** v1.2.26: 현황 탭용 정기점검 3종 실시간 통합 구독 — 관리자·차량 삭제/제출 즉시 상태 배지·집계 갱신 */
+    fun observeInspectionsForOverview(onlyBranchId: String? = null): Flow<List<MonthlyInspection>> = callbackFlow {
+        val now = InspectionPeriod.kstNow()
+        val month = InspectionPeriod.monthKey(now)
+        val quarter = InspectionPeriod.quarterKey(now)
+        val parts = arrayOf<List<MonthlyInspection>>(emptyList(), emptyList(), emptyList())
+        val send: (List<MonthlyInspection>) -> Unit = { trySend(it) }
+        fun buildQuery(field: String, value: String, type: String): Query {
+            var q = col("monthly_inspections").whereEqualTo(field, value).whereEqualTo("type", type)
+            if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+            return q
+        }
+        fun listen(index: Int, q: Query) = q.addSnapshotListener { snap, _ ->
+            parts[index] = runCatching {
+                snap?.documents?.mapNotNull { MonthlyInspection.fromDoc(it) } ?: emptyList()
+            }.getOrDefault(emptyList())
+            send(parts[0] + parts[1] + parts[2])
+        }
+        val r1 = listen(0, buildQuery("month", month, "blackbox"))
+        val r2 = listen(1, buildQuery("month", month, "ladder"))
+        val r3 = listen(2, buildQuery("quarter", quarter, "extinguisher"))
+        awaitClose { r1.remove(); r2.remove(); r3.remove() }
+    }
+
+    /** v1.2.26: 정기점검 기록 삭제 — 권한은 Firestore 규칙이 강제(차량=본인 문서만 · 소팀장=본인 지사 · 본부/마스터=전체) */
+    suspend fun deleteInspection(session: Session?, insp: MonthlyInspection): Result<Unit> = runCatching {
+        if (session != null && session.role == Role.VEHICLE) {
+            val bid = session.branchId ?: error("지사 정보가 없습니다.")
+            val vid = session.vehicleId ?: error("차량 정보가 없습니다.")
+            if (insp.branchId != bid || insp.vehicleId != vid) error("본인 차량의 점검 기록만 삭제할 수 있습니다.")
+        }
+        col("monthly_inspections").document(insp.id).delete().await()
+    }
+
     private fun validateInspectionItems(schema: InspectionTypeDef, itemsIn: Map<String, String>): Map<String, String> {
         val clean = linkedMapOf<String, String>()
         schema.items.forEach { it ->

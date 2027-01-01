@@ -441,6 +441,21 @@ export async function listVehicleInspections(branchId, vehicleId, type = null) {
   } catch { return []; }
 }
 
+/** v1.2.26: 내 차량의 정기점검 기록 실시간 구독 — 관리자 [삭제]·차량 제출/수정/삭제가 새로고침 없이 즉시 반영 */
+export function observeVehicleInspections(branchId, vehicleId, cb, onError) {
+  if (!branchId || !vehicleId) return () => {};
+  return onSnapshot(
+    query(collection(db, "monthly_inspections"), where("branchId", "==", branchId), where("vehicleId", "==", vehicleId)),
+    (snap) => {
+      const list = snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+        .filter((i) => i.type && i.branchId && i.vehicleId)
+        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      cb(list);
+    },
+    (err) => { console.warn("observeVehicleInspections", err && err.code); if (onError) onError(err); }
+  );
+}
+
 /** 해당 월·종류의 정기점검 기록 (소팀장은 자기 지사만 · 본부/마스터는 전체) */
 export async function listInspectionsByMonth(month, type, onlyBranchId = null) {
   try {
@@ -467,6 +482,42 @@ export async function listInspectionsByQuarter(quarter, type, onlyBranchId = nul
   } catch { return []; }
 }
 
+/** v1.2.26: 해당 월·종류 정기점검 실시간 구독 — 관리자 삭제·차량 제출/삭제 즉시 목록·집계 반영 */
+export function observeInspectionsByMonth(month, type, onlyBranchId, cb, onError) {
+  if (!month || !type) return () => {};
+  const base = collection(db, "monthly_inspections");
+  const qy = onlyBranchId
+    ? query(base, where("month", "==", month), where("type", "==", type), where("branchId", "==", onlyBranchId))
+    : query(base, where("month", "==", month), where("type", "==", type));
+  return onSnapshot(
+    qy,
+    (snap) => {
+      const list = snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+      cb(list);
+    },
+    (err) => { console.warn("observeInspectionsByMonth", err && err.code); if (onError) onError(err); }
+  );
+}
+
+/** v1.2.26: 해당 분기·종류 정기점검 실시간 구독 (소화기) */
+export function observeInspectionsByQuarter(quarter, type, onlyBranchId, cb, onError) {
+  if (!quarter || !type) return () => {};
+  const base = collection(db, "monthly_inspections");
+  const qy = onlyBranchId
+    ? query(base, where("quarter", "==", quarter), where("type", "==", type), where("branchId", "==", onlyBranchId))
+    : query(base, where("quarter", "==", quarter), where("type", "==", type));
+  return onSnapshot(
+    qy,
+    (snap) => {
+      const list = snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+      cb(list);
+    },
+    (err) => { console.warn("observeInspectionsByQuarter", err && err.code); if (onError) onError(err); }
+  );
+}
+
 /** v1.2.0 현황 탭용: 이번 달(블랙박스·사다리) + 이번 분기(소화기) 정기점검 기록 통합 조회 */
 export async function listInspectionsForOverview(onlyBranchId = null) {
   const now = new Date();
@@ -480,6 +531,22 @@ export async function listInspectionsForOverview(onlyBranchId = null) {
     listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId),
   ]);
   return [...bb, ...ld, ...ext];
+}
+
+/** v1.2.26: 현황 탭용 정기점검 3종 실시간 구독 — 관리자·차량 삭제 즉시 상태 배지·집계 갱신 */
+export function observeInspectionsForOverview(onlyBranchId, cb, onError) {
+  const now = new Date();
+  const t = new Date(now.getTime() + 9 * 3600 * 1000);
+  const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1;
+  const month = `${y}-${String(m).padStart(2, "0")}`;
+  const quarter = `${y}-Q${Math.floor((m - 1) / 3) + 1}`;
+  const parts = { blackbox: [], ladder: [], extinguisher: [] };
+  let fired = 0;
+  const emit = () => { fired += 1; if (fired >= 1) cb([...parts.blackbox, ...parts.ladder, ...parts.extinguisher]); };
+  const u1 = observeInspectionsByMonth(month, "blackbox", onlyBranchId, (l) => { parts.blackbox = l || []; emit(); }, onError);
+  const u2 = observeInspectionsByMonth(month, "ladder", onlyBranchId, (l) => { parts.ladder = l || []; emit(); }, onError);
+  const u3 = observeInspectionsByQuarter(quarter, "extinguisher", onlyBranchId, (l) => { parts.extinguisher = l || []; emit(); }, onError);
+  return () => { try { u1(); } catch {} try { u2(); } catch {} try { u3(); } catch {} };
 }
 
 /**
@@ -566,6 +633,27 @@ export async function updateInspection(session, existing, payload) {
     await setDoc(doc(db, "monthly_inspections", existing.id), data);
     return { ok: true, inspection: parseInspection(existing.id, data) };
   } catch (e) { return { ok: false, message: routeError(e, "정기점검을 수정하지 못했습니다.") }; }
+}
+
+/**
+ * v1.2.26: 정기점검 기록 삭제 — 블랙박스·사다리·소화기 3종 공통
+ *  · 권한은 Firestore 규칙이 강제: 차량=본인 차량 문서만 · 소팀장=본인 지사만 · 본부/마스터=전체
+ *  · 사진은 문서 안 photos(base64) 필드로 함께 저장되어 있어 문서 삭제 시 같이 삭제됩니다.
+ *  · 차량은 session 을 넘겨 본인 문서인지 한 번 더 확인합니다(다른 차량 문서 요청은 서버에서도 403).
+ */
+export async function deleteInspection(session, insp) {
+  try {
+    const id = typeof insp === "string" ? insp : (insp && insp.id);
+    if (!id) throw new Error("삭제할 점검 기록이 없습니다.");
+    if (session && session.role === "vehicle") {
+      const branchId = insp && insp.branchId, vehicleId = insp && insp.vehicleId;
+      if (!branchId || !vehicleId || branchId !== session.branchId || vehicleId !== session.vehicleId) {
+        throw new Error("본인 차량의 점검 기록만 삭제할 수 있습니다.");
+      }
+    }
+    await deleteDoc(doc(db, "monthly_inspections", id));
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e, "정기점검 기록을 삭제하지 못했습니다.") }; }
 }
 
 /* ---------------- 인증 ---------------- */

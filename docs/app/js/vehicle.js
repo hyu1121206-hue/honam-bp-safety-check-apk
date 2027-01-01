@@ -17,7 +17,7 @@ import {
 } from "./util.js";
 import * as core from "./core.js";
 import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPush, pushSupported, isIOS, isStandalone } from "./webpush.js";
-import { openInspectionPhotoModal } from "./inspection.js";
+import { openInspectionPhotoModal, openDeleteInspectionConfirm } from "./inspection.js";
 import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } from "./weather.js";
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
 // v1.2.25: ⚠️ 중대재해 알림 탭 (차량·소팀장·본부·마스터 공용 컴포넌트)
@@ -784,7 +784,15 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         el("strong", { text: insp.date }),
         el("div", { class: "small muted", text: `제출 ${formatStamp(insp.createdAtMs)} · ${summaryBits.join(" · ")}` }),
       ]),
-      el("div", { class: "row" }, [inspectionBadge(insp), el("span", { class: "small", style: { fontWeight: "800", color: "var(--royal)" }, text: expanded ? "▲" : "▼" })]),
+      el("div", { class: "row" }, [
+        el("button", {
+          type: "button", class: "btn btn-outline btn-sm insp-del-btn", text: "삭제",
+          style: { color: "var(--red)", borderColor: "var(--red)", fontWeight: "800", padding: "5px 9px" },
+          "aria-label": `${insp.date} ${schema.menuLabel} 기록 삭제`,
+          on: { click: (e) => { e.stopPropagation(); openDeleteInspectionConfirm(insp, { mode: "vehicle", session }); } },
+        }),
+        inspectionBadge(insp), el("span", { class: "small", style: { fontWeight: "800", color: "var(--royal)" }, text: expanded ? "▲" : "▼" }),
+      ]),
     ]);
     c.appendChild(head);
     // 접힘 상태: 불량 항목만 한 줄 요약해 바로 보이게 (양호면 "모든 항목 양호")
@@ -809,7 +817,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       }))));
       c.appendChild(el("div", { class: "small muted mt6", text: `사진 ${photos.length}장 · 사진을 누르면 확대·다운로드(저장)·공유` }));
     }
-    c.appendChild(el("div", { class: "mt10" }, [button("내용 수정", () => openInspectionForm(insp.type, insp), "primary", { class: "btn btn-primary btn-block" })]));
+    c.appendChild(el("div", { class: "row mt10" }, [
+      button("내용 수정", () => openInspectionForm(insp.type, insp), "primary", { class: "btn btn-primary grow" }),
+      button("삭제", () => openDeleteInspectionConfirm(insp, { mode: "vehicle", session }), "danger", { class: "btn btn-danger" }),
+    ]));
     return c;
   }
 
@@ -1131,10 +1142,14 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       }))));
     }
     const modal = showModal({ title: `${schema.icon} ${schema.menuLabel} 상세`, body, actions: [{ label: "닫기", kind: "outline" }] });
-    body.appendChild(el("div", { class: "mt10" }, [button("내용 수정", () => {
-      modal.close();
-      openInspectionForm(insp.type, insp);
-    }, "primary", { class: "btn btn-primary btn-block btn-big" })]));
+    // v1.2.26: 상세 모달에서도 [내용 수정] · 빨간 [삭제] (오등록 기록 삭제 → 관리자 현황·집계에도 함께 반영)
+    body.appendChild(el("div", { class: "row mt10" }, [
+      button("내용 수정", () => {
+        modal.close();
+        openInspectionForm(insp.type, insp);
+      }, "primary", { class: "btn btn-primary btn-big grow" }),
+      button("삭제", () => openDeleteInspectionConfirm(insp, { mode: "vehicle", session, onDeleted: () => { try { modal.close(); } catch {} } }), "danger", { class: "btn btn-danger btn-big" }),
+    ]));
   }
 
   function renderHistory() {
@@ -1177,6 +1192,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
             : el("div", { class: "small mt6", style: { color: "var(--green)", fontWeight: "700" }, text: `${inspectionType(insp.type).items.length}개 항목 모두 양호` }),
           insp.notes ? el("div", { class: "small", text: "기타: " + insp.notes }) : null,
           el("div", { class: "small mt6", style: { color: "var(--royal)", fontWeight: "700" }, text: "눌러서 상세 보기 · 내용 수정 ▸" }),
+          el("div", { class: "row mt6", style: { justifyContent: "flex-end" } }, [
+            button("삭제", (e) => { e.stopPropagation(); openDeleteInspectionConfirm(insp, { mode: "vehicle", session }); }, "danger", { class: "btn btn-danger btn-sm" }),
+          ]),
         );
         bodyEl.appendChild(makeClickableCard(c, () => openInspectionDetailModal(insp)));
       }
@@ -1695,9 +1713,27 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (changed && !state.loading) render();
   });
 
+  // v1.2.26: 내 정기점검 기록 실시간 구독 — 관리자가 [삭제]하거나 다른 기기에서 수정하면
+  //  홈 미제출 팝업·정기점검 탭(미제출 복귀)·제출기록 목록이 새로고침 없이 즉시 갱신됩니다.
+  const inspSigOf = (list) => (list || []).map((i) => `${i.id}|${i.createdAtMs || 0}|${i.hasIssue ? 1 : 0}|${i.notes || ""}`).join("\n");
+  let lastInspSig = inspSigOf(state.inspections);
+  const unsubInspections = core.observeVehicleInspections(branchId, vehicleId, (list) => {
+    if (forceLoggedOut) return;
+    const sig = inspSigOf(list);
+    const changed = sig !== lastInspSig;
+    lastInspSig = sig;
+    state.inspections = list || [];
+    if (changed && !state.loading) {
+      render();
+      // 미제출로 돌아간 항목이 생기면 홈의 미제출 안내 팝업도 다시 계산합니다('오늘 그만 보기'를 눌렀으면 표시 안 함).
+      if (state.tab === "home" && !dialogOpen && !permGate().open) maybeShowMonthlyInspectionPopup();
+    }
+  });
+
   return () => {
     try { unsubVehicleDoc(); } catch {}
     try { unsubSchedules(); } catch {}
+    try { unsubInspections(); } catch {}
     try { unsubUrgent(); } catch {}
     try { closeUrgentModal(); } catch {}
     try { weatherOff(); } catch {}

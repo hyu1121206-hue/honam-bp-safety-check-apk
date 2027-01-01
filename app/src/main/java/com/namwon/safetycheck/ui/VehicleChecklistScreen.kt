@@ -1,5 +1,6 @@
 package com.namwon.safetycheck.ui
 
+import android.widget.Toast
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -243,6 +244,9 @@ fun VehicleChecklistScreen(
     var historyEditCheck by remember { mutableStateOf<CheckSubmission?>(null) }
     var historyDetailInsp by remember { mutableStateOf<MonthlyInspection?>(null) }
     var historyEditInsp by remember { mutableStateOf<MonthlyInspection?>(null) }
+    // v1.2.26: 제출기록 상세 모달 [삭제] — 확인 팝업 후 삭제 (관리자 현황·집계에도 함께 반영)
+    var historyDeleteInsp by remember { mutableStateOf<MonthlyInspection?>(null) }
+    var historyInspDeleting by remember { mutableStateOf(false) }
 
     // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
     var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
@@ -335,6 +339,12 @@ fun VehicleChecklistScreen(
         val vid = vehicleId ?: return@LaunchedEffect
         val bid = branchId ?: return@LaunchedEffect
         runCatching { repo.observeUrgentMessagesForVehicle(vid, bid).collect { list -> urgentMessages = list } }
+    }
+    // v1.2.26: 내 정기점검 기록 실시간 구독 — 관리자·차량 삭제/제출/수정 즉시 홈 미제출 팝업·정기점검 탭·제출기록 반영
+    LaunchedEffect(vehicleId, branchId) {
+        val vid = vehicleId ?: return@LaunchedEffect
+        val bid = branchId ?: return@LaunchedEffect
+        runCatching { repo.observeVehicleInspections(bid, vid).collect { list -> inspections = list } }
     }
     LaunchedEffect(urgentMessages.firstOrNull()?.id) {
         urgentAckInput = ""
@@ -816,6 +826,30 @@ fun VehicleChecklistScreen(
             type = insp.type,
             onDismiss = { historyDetailInsp = null },
             onEdit = { historyDetailInsp = null; historyEditInsp = it },
+            onDelete = { historyDetailInsp = null; historyDeleteInsp = it },
+        )
+    }
+    // v1.2.26: 차량 본인 점검 기록 삭제 확인 팝업
+    historyDeleteInsp?.let { target ->
+        InspectionDeleteConfirmDialog(
+            insp = target, vehicleDelete = true, deleting = historyInspDeleting,
+            onDismiss = { if (!historyInspDeleting) historyDeleteInsp = null },
+            onConfirm = {
+                if (!historyInspDeleting) {
+                    historyInspDeleting = true
+                    scope.launch {
+                        val r = runCatching { repo.deleteInspection(session, target) }.getOrNull()
+                        historyInspDeleting = false
+                        if (r?.isSuccess == true) {
+                            historyDeleteInsp = null
+                            info = "${target.schema.menuLabel} 기록을 삭제했습니다."
+                            reloadKey++
+                        } else {
+                            Toast.makeText(context, r?.exceptionOrNull()?.message ?: "점검 기록을 삭제하지 못했습니다.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
         )
     }
     historyEditInsp?.let { insp ->

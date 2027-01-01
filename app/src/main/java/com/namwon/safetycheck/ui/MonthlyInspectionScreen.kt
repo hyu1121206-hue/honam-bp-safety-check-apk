@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -147,7 +148,7 @@ fun InspectionPhotoDialog(insp: MonthlyInspection, index: Int, onDismiss: () -> 
     }
 }
 
-/** 점검 상세 다이얼로그 — 전체 항목별 결과 · 기타 메모 · 사진 확대/다운로드/공유 (+ 내용 수정) */
+/** 점검 상세 다이얼로그 — 전체 항목별 결과 · 기타 메모 · 사진 확대/다운로드/공유 (+ 내용 수정 · 삭제) */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspectionDetailDialog(
@@ -158,6 +159,7 @@ fun InspectionDetailDialog(
     type: String? = null,
     onDismiss: () -> Unit,
     onEdit: ((MonthlyInspection) -> Unit)? = null,
+    onDelete: ((MonthlyInspection) -> Unit)? = null,
 ) {
     var photoTarget by remember { mutableStateOf<Pair<MonthlyInspection, Int>?>(null) }
     val ctx = LocalContext.current
@@ -269,11 +271,54 @@ fun InspectionDetailDialog(
                                 Spacer(Modifier.height(8.dp))
                                 Button(onClick = { onEdit(insp) }, modifier = Modifier.fillMaxWidth()) { Text("내용 수정") }
                             }
+                            // v1.2.26: [삭제] — 오등록 점검 기록 삭제 (확인 팝업은 호출한 화면에서 표시)
+                            if (onDelete != null) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(onClick = { onDelete(insp) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("삭제", color = PillRedFg, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
     }
     photoTarget?.let { (insp, idx) -> InspectionPhotoDialog(insp, idx, onDismiss = { photoTarget = null }) }
+}
+
+/** v1.2.26: 정기점검 기록 [삭제] 확인 팝업 — 관리자(vehicleDelete=false) · 차량(vehicleDelete=true) 공용 (SafeDialog 안전 영역 준수) */
+@Composable
+fun InspectionDeleteConfirmDialog(
+    insp: MonthlyInspection,
+    vehicleDelete: Boolean,
+    deleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    SafeDialog(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        title = "점검 기록 삭제",
+        dismissable = !deleting,
+        buttons = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { if (!deleting) onDismiss() }, enabled = !deleting, modifier = Modifier.weight(1f)) { Text("취소") }
+                Button(
+                    onClick = { if (!deleting) onConfirm() }, enabled = !deleting,
+                    colors = ButtonDefaults.buttonColors(containerColor = PillRedFg, contentColor = Color.White),
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (deleting) "삭제 중…" else "삭제", fontWeight = FontWeight.Bold) }
+            }
+        },
+    ) {
+        Text("${inspectionCallsignLine(insp.callsign, insp.area)} · ${insp.schema.menuLabel}", fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text("제출 일시: ${insp.date} ${TimeUtils.formatClock(insp.createdAtMs)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (vehicleDelete) "이 점검 기록을 삭제할까요? 삭제하면 관리자 현황·집계에서도 함께 삭제됩니다."
+            else "삭제하면 관리자 집계와 차량 앱의 제출 기록에서도 함께 삭제됩니다. 계속할까요?",
+            style = MaterialTheme.typography.bodySmall, color = PillRedFg, fontWeight = FontWeight.Bold,
+        )
+    }
 }
 
 /* ======================= 차량: 점검 작성/수정 다이얼로그 ======================= */
@@ -504,6 +549,11 @@ fun InspectionVehicleTab(
     var formOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<MonthlyInspection?>(null) }
     var photoTarget by remember { mutableStateOf<Pair<MonthlyInspection, Int>?>(null) }
+    // v1.2.26: 차량 본인 제출 기록 [삭제] — 확인 팝업 후 삭제, 관리자 현황·집계에도 실시간 반영
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var deleteTarget by remember { mutableStateOf<MonthlyInspection?>(null) }
+    var deleting by remember { mutableStateOf(false) }
 
     LaunchedEffect(openCreateSignal) {
         if (openCreateSignal > 0) { editing = null; formOpen = true }
@@ -605,7 +655,8 @@ fun InspectionVehicleTab(
                         )
                     }
                     InspectionIssueBadge(insp)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = { deleteTarget = insp }) { Text("삭제", color = PillRedFg, fontWeight = FontWeight.Bold) }
                     Text(if (expanded) "▲" else "▼", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(4.dp))
@@ -644,7 +695,10 @@ fun InspectionVehicleTab(
                         Text("사진 ${insp.photos.size}장 · 사진을 누르면 확대·다운로드(저장)·공유", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = { editing = insp; formOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("내용 수정") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { editing = insp; formOpen = true }, modifier = Modifier.weight(1f)) { Text("내용 수정") }
+                        OutlinedButton(onClick = { deleteTarget = insp }, modifier = Modifier.weight(1f)) { Text("삭제", color = PillRedFg, fontWeight = FontWeight.Bold) }
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -660,6 +714,30 @@ fun InspectionVehicleTab(
             onSaved = { _ ->
                 formOpen = false; editing = null
                 onChanged()
+            },
+        )
+    }
+    // v1.2.26: 삭제 확인 팝업
+    deleteTarget?.let { target ->
+        InspectionDeleteConfirmDialog(
+            insp = target, vehicleDelete = true, deleting = deleting,
+            onDismiss = { if (!deleting) deleteTarget = null },
+            onConfirm = {
+                if (!deleting) {
+                    deleting = true
+                    scope.launch {
+                        val r = runCatching { repo.deleteInspection(session, target) }.getOrNull()
+                        deleting = false
+                        if (r?.isSuccess == true) {
+                            deleteTarget = null
+                            expandedIds = expandedIds - target.id
+                            Toast.makeText(context, "점검 기록을 삭제했습니다.", Toast.LENGTH_SHORT).show()
+                            onChanged()
+                        } else {
+                            Toast.makeText(context, r?.exceptionOrNull()?.message ?: "점검 기록을 삭제하지 못했습니다.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
             },
         )
     }
@@ -689,6 +767,9 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
     var detailTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) } // branchName, callsign, area
     var detailVehicleId by remember { mutableStateOf<String?>(null) }
     var photoTarget by remember { mutableStateOf<Pair<MonthlyInspection, Int>?>(null) }
+    // v1.2.26: [삭제] 확인 팝업 상태 — 삭제 성공 시 실시간 구독으로 목록·집계·차량 앱에 즉시 반영
+    var deleteTarget by remember { mutableStateOf<MonthlyInspection?>(null) }
+    var deleting by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         runCatching {
@@ -699,7 +780,10 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
     }
     LaunchedEffect(period, type) {
         loading = true
-        inspections = if (isQuarter) repo.listInspectionsByQuarter(period, type, onlyBranchId) else repo.listInspectionsByMonth(period, type, onlyBranchId)
+        runCatching {
+            val flow = if (isQuarter) repo.observeInspectionsByQuarter(period, type, onlyBranchId) else repo.observeInspectionsByMonth(period, type, onlyBranchId)
+            flow.collect { list -> inspections = list; loading = false }
+        }
         loading = false
     }
 
@@ -861,6 +945,11 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
                     } else {
                         Text("카드를 누르면 전체 항목·상세 보기", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    // v1.2.26: 카드 우측 하단 [삭제] — 확인 팝업 후 삭제 (실시간 구독으로 목록·집계 즉시 갱신)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { deleteTarget = insp }) { Text("삭제", color = PillRedFg, fontWeight = FontWeight.Bold) }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -875,6 +964,29 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
             inspections = inspections.filter { it.vehicleId == detailVehicleId },
             type = type,
             onDismiss = { detailTarget = null; detailVehicleId = null },
+            onDelete = { insp -> detailTarget = null; detailVehicleId = null; deleteTarget = insp },
+        )
+    }
+    // v1.2.26: 삭제 확인 팝업
+    deleteTarget?.let { target ->
+        InspectionDeleteConfirmDialog(
+            insp = target, vehicleDelete = false, deleting = deleting,
+            onDismiss = { if (!deleting) deleteTarget = null },
+            onConfirm = {
+                if (!deleting) {
+                    deleting = true
+                    scope.launch {
+                        val r = runCatching { repo.deleteInspection(null, target) }.getOrNull()
+                        deleting = false
+                        if (r?.isSuccess == true) {
+                            deleteTarget = null
+                            Toast.makeText(context, "점검 기록을 삭제했습니다.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, r?.exceptionOrNull()?.message ?: "점검 기록을 삭제하지 못했습니다.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
         )
     }
 }

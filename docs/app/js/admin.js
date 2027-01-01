@@ -79,7 +79,7 @@ export async function renderAdmin(root, { session, onLogout }) {
     else if (tab === 5) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
     else if (tab === 6) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (tab === 7) await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
-    else if (tab >= 8 && tab <= 10) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
+    else if (tab >= 8 && tab <= 10) cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
     else if (isMaster) {
       if (tab === 11) cleanup = await renderPushLogsTab(contentEl);
       else if (tab === 12) await renderAppReleaseTab(contentEl);
@@ -425,13 +425,19 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
     syncLiveSubs();
   };
   await load();
+  // v1.2.26: 정기점검 3종 실시간 구독 — 관리자·차량이 점검 기록을 삭제/제출/수정하면 현황 배지·소팀 요약(완료/불량/미제출) 즉시 갱신
+  const unsubInsps = core.observeInspectionsForOverview(null, (list) => {
+    if (!isAlive()) return;
+    state.inspections = list || [];
+    if (!state.loading) render();
+  });
   // v1.2.9: 절약 모드 값 실시간 반영 — 다른 마스터·본부 기기에서 ON/OFF를 바꿔도 즉시 구독 방식이 바뀝니다.
   const unsubPolicy = core.observeSecurityPolicy((p) => {
     if (!isAlive()) return;
     const eco = p ? p.economyMode !== false : true;
     if (eco !== state.economy) { state.economy = eco; if (!state.loading) render(); }
   });
-  return () => { try { unsubPolicy(); } catch {} teardownLive(); };
+  return () => { try { unsubInsps(); } catch {} try { unsubPolicy(); } catch {} teardownLive(); };
 }
 
 /* ================= 지사·소팀장 ================= */
