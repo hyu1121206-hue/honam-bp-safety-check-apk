@@ -26,6 +26,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 BRANCH_ID = "zz_p1227_branch"
@@ -36,6 +39,13 @@ P1, P2 = "01000000122", "01000000123"
 UID_STORED = "zz_p1227_uid_stored"
 UID_FALLBACK = "zz_p1227_uid_fallback"
 LOG1, LOG2 = "zz_p1227_log_stored", "zz_p1227_log_fallback"
+KST = ZoneInfo("Asia/Seoul")
+NOW = datetime.now(KST)
+TODAY = NOW.strftime("%Y-%m-%d")
+MONTH = TODAY[:7]
+QUARTER = f"{TODAY[:4]}-Q{(int(TODAY[5:7]) - 1) // 3 + 1}"
+INSP_ID = f"{BRANCH_ID}_blackbox_{MONTH}_{V1}_v1227"
+TINY_PHOTO = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 
 def s(v): return {"stringValue": v}
@@ -44,6 +54,10 @@ def i(v): return {"integerValue": str(int(v))}
 def nullv(): return {"nullValue": None}
 def ts(): return {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 def ts_at(ms): return {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ms / 1000))}
+
+
+def lst(vals): return {"arrayValue": {"values": vals}}
+def mp(fields): return {"mapValue": {"fields": fields}}
 
 
 def call(method, url, token, body=None):
@@ -128,6 +142,18 @@ def create(token):
         "branchId": s(BRANCH_ID),
     })
     print("security_audit_logs:", lg1, lg2)
+    # v1.2.26 [삭제] 기능 회귀 확인용 임시 블랙박스 점검 1건 (E2E 에서 삭제 후 사라지는지 확인)
+    items = {"type": "스마트카로졸음", "power": "양호", "exterior": "양호", "install": "양호", "attach": "양호",
+             "innercam": "양호", "cushion": "양호", "uds": "양호", "sd": "양호", "update": "완료", "version": "2026-12"}
+    st_insp = put(token, "monthly_inspections", INSP_ID, {
+        "type": s("blackbox"), "branchId": s(BRANCH_ID), "branchName": s("검증BP소팀"),
+        "vehicleId": s(V1), "callsign": s("991호"), "area": s("검증1"),
+        "month": s(MONTH), "quarter": s(QUARTER), "date": s(TODAY), "createdAtMs": i(now_ms - 120000),
+        "blackboxType": s("아이트로닉스"), "items": mp({k: s(v) for k, v in items.items()}),
+        "versionDate": s("2026-12"), "notes": s("v1.2.27 회귀용 임시 기록"), "hasIssue": b(False),
+        "photos": lst([s(TINY_PHOTO)]), "inspectorName": s("991호"),
+    })
+    print("monthly_inspections:", st_insp, INSP_ID)
 
 
 def dump(token):
@@ -149,7 +175,8 @@ def cleanup(token):
     delete(token, "hq_admins", HQ_PHONE)
     # 혹시 남아 있을 수 있는 고정 시드 문서 직접 삭제
     for coll, did in (("security_blocks", UID_STORED), ("security_blocks", UID_FALLBACK),
-                      ("security_audit_logs", LOG1), ("security_audit_logs", LOG2)):
+                      ("security_audit_logs", LOG1), ("security_audit_logs", LOG2),
+                      ("monthly_inspections", INSP_ID)):
         delete(token, coll, did)
     left = 0
     for coll, field in (("urgent_messages", "branchId"), ("vehicles", "branchId"), ("daily_schedules", "branchId"),
@@ -164,7 +191,8 @@ def cleanup(token):
     if st == 200:
         left += 1
     for coll, did in (("security_blocks", UID_STORED), ("security_blocks", UID_FALLBACK),
-                      ("security_audit_logs", LOG1), ("security_audit_logs", LOG2)):
+                      ("security_audit_logs", LOG1), ("security_audit_logs", LOG2),
+                      ("monthly_inspections", INSP_ID)):
         st, _ = call("GET", f"{BASE}/{coll}/{did}", token)
         if st == 200:
             left += 1
