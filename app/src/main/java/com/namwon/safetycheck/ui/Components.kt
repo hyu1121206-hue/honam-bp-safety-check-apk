@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,9 +38,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,10 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.namwon.safetycheck.data.JoinMessages
@@ -596,6 +603,103 @@ fun PhotoZoomDialog(photoBase64: String, onDismiss: () -> Unit) {
             )
         } else {
             Text("사진을 불러올 수 없습니다.")
+        }
+    }
+}
+
+/* =====================================================================
+ * v1.2.27: 하단 고정 내비 5탭 + 상단 세부 탭 (소팀장 · 본부 · 마스터 공통)
+ *  · 하단: 현황 / 알림 / 점검 / 뉴스 / 관리 (5개 고정 · 가로 스크롤 0)
+ *  · 선택 시 블루(#2563EB) 아이콘·라벨 + 연파랑(#EFF6FF) pill 배경
+ *  · navigationBarsPadding() 으로 갤럭시 3버튼·제스처 인디케이터·태블릿·Edge-to-Edge 모두 겹침 0
+ * ===================================================================== */
+data class SubTabItem(val key: String, val label: String)
+data class NavGroup(
+    val key: String,
+    val label: String,
+    val icon: ImageVector,
+    val subs: List<SubTabItem>,
+)
+
+private val NavActiveBlue = Color(0xFF2563EB)
+private val NavActiveBg = Color(0xFFEFF6FF)
+private val NavInactive = Color(0xFF5A6B85)
+
+@Composable
+fun AppBottomNav(groups: List<NavGroup>, selectedKey: String, onSelect: (String) -> Unit) {
+    Surface(color = Color.White, shadowElevation = 10.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            groups.forEach { g ->
+                val selected = g.key == selectedKey
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(g.key) }
+                        .padding(vertical = 2.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .width(46.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) NavActiveBg else Color.Transparent),
+                    ) {
+                        Icon(
+                            imageVector = g.icon,
+                            contentDescription = g.label,
+                            tint = if (selected) NavActiveBlue else NavInactive,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = g.label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) NavActiveBlue else NavInactive,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppSubTabRow(subs: List<SubTabItem>, selectedKey: String, onSelect: (String) -> Unit) {
+    if (subs.isEmpty()) return
+    val idx = subs.indexOfFirst { it.key == selectedKey }.let { if (it < 0) 0 else it }
+    ScrollableTabRow(
+        selectedTabIndex = idx,
+        edgePadding = 0.dp,
+        containerColor = Color.White,
+        contentColor = NavActiveBlue,
+    ) {
+        subs.forEachIndexed { i, s ->
+            val selected = s.key == selectedKey
+            Tab(
+                selected = selected,
+                onClick = { onSelect(s.key) },
+                text = {
+                    Text(
+                        text = s.label,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                    )
+                },
+                selectedContentColor = NavActiveBlue,
+                unselectedContentColor = NavInactive,
+            )
         }
     }
 }

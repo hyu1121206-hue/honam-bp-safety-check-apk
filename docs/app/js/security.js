@@ -5,15 +5,17 @@ import * as core from "./core.js";
 function blockCard(block, session, onChange) {
   const can = core.canUnlockBlock(block, session);
   const blocking = block.isCurrentlyBlocking;
+  // v1.2.27: 차량 차단은 '남원BP소팀 · 595호 [남원]'처럼 누구인지 한눈에 표시 (없으면 '차량 (번호 미확인)')
+  const who = block.targetLabel || block.roleLabel;
   return card(
     el("div", { class: "row row-between" }, [
-      el("strong", { text: block.roleLabel }),
+      el("strong", { text: who }),
       blocking ? Pill.red("차단 중") : (block.isExpired ? Pill.amber("기간 만료") : Pill.gray("해제됨")),
     ]),
     el("div", { class: "small muted mt6", text: `UID ${block.uid.slice(0, 8)}… · ${block.reason || "사유 없음"}` }),
     el("div", { class: "small muted", text: `차단 ${formatStamp(block.blockedAt)}` + (block.lockedUntil ? ` · 잠금 종료 ${formatStamp(block.lockedUntil)}` : "") + (block.permanent ? " · 영구" : "") }),
     block.active && can ? el("div", { class: "mt6" }, [button("잠금 해제", async () => {
-      const ok = await confirmDialog("자동 잠금 해제", `${block.roleLabel} 계정(UID ${block.uid.slice(0, 8)}…)의 잠금을 해제할까요?\n사유: ${block.reason}`, { okLabel: "해제" });
+      const ok = await confirmDialog("자동 잠금 해제", `${who} 계정(UID ${block.uid.slice(0, 8)}…)의 잠금을 해제할까요?\n사유: ${block.reason}`, { okLabel: "해제" });
       if (!ok) return;
       const r = await core.unlockSecurityBlock(block, session);
       if (r.ok) { toast("잠금을 해제했습니다.", "ok"); onChange(); } else toast(r.message, "error");
@@ -163,11 +165,15 @@ export async function renderSecurityAdminTab(container, { session }) {
     for (const l of logs) {
       container.appendChild(card(
         el("div", { class: "row row-between" }, [
-          el("strong", { text: l.eventLabel }),
+          el("div", { class: "row row-wrap" }, [
+            el("strong", { text: l.eventLabel }),
+            // v1.2.27: '남원BP소팀 · 595호 [남원]'처럼 소팀명·호출부호 표시 (없으면 '차량 (번호 미확인)')
+            el("span", { class: "small", style: { fontWeight: "700", color: "var(--royal)" }, text: l.targetLabel || l.roleLabel || l.targetRole || "-" }),
+          ]),
           l.createdAt > ((policy && policy.lastReadAt) || 0) ? Pill.red("새 기록") : Pill.gray("확인됨"),
         ]),
-        el("div", { class: "small muted mt6", text: `${formatStamp(l.createdAt)} · 대상 ${l.targetRole || "-"} · UID ${(l.uid || "").slice(0, 8)}…` }),
         el("div", { class: "small", text: l.detail }),
+        el("div", { class: "small muted mt6", text: `${formatStamp(l.createdAt)} · UID ${(l.uid || "").slice(0, 8)}…` }),
       ));
     }
 

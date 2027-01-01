@@ -450,10 +450,10 @@ fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: Str
     }
 }
 
-/* ======================= v1.2.23(추가): 본부·마스터 [안전 알림] 스케줄 발송 폼 ======================= */
+/* ======================= v1.2.23(추가): 본부·마스터 [안전 점검스케줄] 스케줄 발송 폼 ======================= */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AdminScheduleFormTab(repo: SafetyRepository, session: Session) {
+fun AdminScheduleFormTab(repo: SafetyRepository, session: Session, embedded: Boolean = false) {
     val scope = rememberCoroutineScope()
     val today = TimeUtils.today()
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
@@ -484,7 +484,8 @@ fun AdminScheduleFormTab(repo: SafetyRepository, session: Session) {
     val timePassedToday = time.isNotEmpty() && selectedDate == today && (TimeUtils.parseMinutes(time) ?: 0) <= TimeUtils.nowMinutes()
     val canSend = selected.isNotEmpty() && time.isNotEmpty() && !timePassedToday && messageText.isNotBlank() && !busy
 
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+    val outerModifier = if (embedded) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)
+    Column(outerModifier) {
         Text("안전 점검스케줄 · 알림 발송 (본부·마스터)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
             "소팀장 화면과 동일하게 날짜·시각·안전 문구·대상 차량을 정해 알림을 등록합니다. 소팀별로 차량을 체크하면 그 소팀의 일정(daily_schedules)에 각각 등록되어 차량 앱·요청 리스트·오늘 현황에 바로 반영됩니다.",
@@ -609,6 +610,40 @@ fun AdminScheduleFormTab(repo: SafetyRepository, session: Session) {
             enabled = canSend,
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) { Text(if (busy) "등록 중…" else "스케줄 시작", fontWeight = FontWeight.ExtraBold) }
+        Spacer(Modifier.height(if (embedded) 8.dp else 24.dp))
+    }
+}
+
+/** v1.2.27: 본부·마스터 통합 [안전 점검스케줄] 탭 — 소팀장 화면과 동일하게
+ *  스케줄 발송 폼(소팀별 그룹 체크 2열 + 날짜 + 시각 + 문구 + [스케줄 시작]) 바로 아래에
+ *  기존의 [점검 항목 관리]를 접기/펼치기로 빠짐없이 유지합니다. (중복 '안전 알림' 탭 제거) */
+@Composable
+fun AdminScheduleTab(repo: SafetyRepository, session: Session) {
+    var showChecklist by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        AdminScheduleFormTab(repo = repo, session = session, embedded = true)
+        Spacer(Modifier.height(18.dp))
+        Text("📋 점검 항목 관리", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "모든 지사·차량에 공통 적용되는 체크리스트 문항입니다. [펼치기]를 누르면 항목을 추가·수정·숨김할 수 있습니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = { showChecklist = !showChecklist }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showChecklist) "점검 항목 관리 접기 ▲" else "점검 항목 관리 펼치기 ▼")
+        }
+        if (showChecklist) {
+            Spacer(Modifier.height(4.dp))
+            // 바깥 세로 스크롤 안에 들어가므로 embedded 모드(자체 스크롤 없음)로 그립니다.
+            ChecklistTemplateEditor(repo = repo, onlyBranchId = null, embedded = true)
+        }
         Spacer(Modifier.height(24.dp))
     }
 }

@@ -20,13 +20,24 @@ import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclec
 import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
+import { buildBottomNav, buildSubTabs } from "./nav.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
-  // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → [중대재해] 탭(10번) 직행
-  let initialTab = 0;
-  try { if (new URLSearchParams(location.search).get("go") === "disaster") initialTab = 10; } catch {}
-  let branch = null, loading = true, tab = initialTab, lastPopupKey = null, renderedKey = "", tabToken = 0, tabCleanup = null;
+  // v1.2.27: 하단 내비 5탭 고정 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리) · 가로 스크롤 0
+  const NAV_GROUPS = [
+    { key: "status", label: "현황", subs: [{ key: "today", label: "오늘 현황" }, { key: "vehicles", label: "차량 관리" }] },
+    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "requests", label: "요청 리스트" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }] },
+    { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
+    { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
+    { key: "manage", label: "관리", subs: [{ key: "security", label: "보안 잠금" }] },
+  ];
+  const groupOfSub = (k) => NAV_GROUPS.find((g) => g.subs.some((s) => s.key === k)) || NAV_GROUPS[0];
+  // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → 뉴스 > [중대재해] 직행
+  let initialSub = "today";
+  try { if (new URLSearchParams(location.search).get("go") === "disaster") initialSub = "disaster"; } catch {}
+  let branch = null, loading = true, sub = initialSub, groupKey = groupOfSub(initialSub).key, lastPopupKey = null, renderedKey = "", tabToken = 0, tabCleanup = null;
+  const lastSubByGroup = { [groupKey]: sub };
 
   clear(root);
   const barTitle = el("div", { class: "bar-title", text: "호남안전ON · 지사팀장" });
@@ -37,25 +48,40 @@ export async function renderManager(root, { session, onLogout }) {
     el("button", { type: "button", class: "bar-btn", text: "로그아웃", on: { click: onLogout } }),
   ]);
   const pinBtn = bar.querySelector(".bar-btn");
-  const tabsEl = el("nav", { class: "tabs", hidden: true });
-  const contentEl = el("div", { class: "page" });
-  root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
+  const tabsEl = el("div", { hidden: true });
+  const contentEl = el("div", { class: "page page-with-bottomnav" });
+  const bottomHost = el("div", { hidden: true });
+  root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl); root.appendChild(bottomHost);
 
-  // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
-  // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
-  // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆) — 차량·소팀장·본부·마스터 공통
-  const TABS = ["오늘 현황", "안전 점검스케줄", "요청 리스트", "🚨 긴급 발송", "즉시발송처리 결과", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "중대재해", "보안 잠금"];
-  // v1.2.23: [긴급 발송] · [즉시발송처리 결과] 탭 추가 → 정기점검 3종 인덱스가 뒤로 밀림 · v1.2.25 [중대재해] 추가
-  const INSPECT_TYPES = [null, null, null, null, null, null, "blackbox", "ladder", "extinguisher", null, null, null];
+  function renderTabs() {
+    const g = NAV_GROUPS.find((x) => x.key === groupKey) || NAV_GROUPS[0];
+    clear(tabsEl);
+    tabsEl.appendChild(buildSubTabs(g.subs, sub, selectSub));
+  }
+  function renderBottomNav() {
+    clear(bottomHost);
+    bottomHost.appendChild(buildBottomNav(NAV_GROUPS.map((g) => ({ key: g.key, label: g.label })), groupKey, selectGroup));
+  }
+  function selectGroup(k) {
+    if (k === groupKey) return;
+    groupKey = k;
+    const g = NAV_GROUPS.find((x) => x.key === k) || NAV_GROUPS[0];
+    sub = lastSubByGroup[k] || g.subs[0].key;
+    lastSubByGroup[k] = sub;
+    renderedKey = "";
+    onBranchUpdate();
+  }
+  function selectSub(k) {
+    if (k === sub) return;
+    sub = k;
+    lastSubByGroup[groupKey] = k;
+    renderedKey = "";
+    onBranchUpdate();
+  }
 
   if (!branchId) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
     return () => {};
-  }
-
-  function renderTabs() {
-    clear(tabsEl);
-    TABS.forEach((t, i) => tabsEl.appendChild(el("button", { type: "button", class: `tab${tab === i ? " active" : ""}`, text: t, on: { click: () => { if (tab === i) return; tab = i; renderedKey = ""; onBranchUpdate(); } } })));
   }
 
   async function renderTabContent() {
@@ -63,22 +89,22 @@ export async function renderManager(root, { session, onLogout }) {
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (tab === 0) cleanup = await renderTodayTab(contentEl, token);
-    else if (tab === 1) await renderScheduleTab(contentEl, token, goRequestsTab);
-    else if (tab === 2) cleanup = await renderRequestsTab(contentEl, token);
-    else if (tab === 3) cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
-    else if (tab === 4) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
-    else if (tab === 5) cleanup = await renderVehiclesTab(contentEl, token);
-    else if (tab >= 6 && tab <= 8) cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
-    else if (tab === 9) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
-    else if (tab === 10) await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
+    if (sub === "today") cleanup = await renderTodayTab(contentEl, token);
+    else if (sub === "schedule") await renderScheduleTab(contentEl, token, goRequestsTab);
+    else if (sub === "requests") cleanup = await renderRequestsTab(contentEl, token);
+    else if (sub === "urgentSend") cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
+    else if (sub === "urgentResults") cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
+    else if (sub === "vehicles") cleanup = await renderVehiclesTab(contentEl, token);
+    else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: branchId, branch });
+    else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
+    else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
     else await renderSecurityBlocksTab(contentEl, { session });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }
 
   // v1.2.6: 스케줄 등록 성공 → 성공 토스트와 함께 [요청 리스트] 탭으로 자동 이동
   function goRequestsTab() {
-    tab = 2;
+    groupKey = "alert"; sub = "requests"; lastSubByGroup.alert = "requests";
     renderedKey = "";
     onBranchUpdate();
   }
@@ -170,7 +196,7 @@ export async function renderManager(root, { session, onLogout }) {
   function onBranchUpdate() {
     if (loading) { clear(contentEl); contentEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
     if (!branch) {
-      clear(contentEl); tabsEl.hidden = true;
+      clear(contentEl); tabsEl.hidden = true; bottomHost.hidden = true;
       contentEl.appendChild(card(el("p", { text: "지사 정보를 찾을 수 없습니다. 마스터에게 문의하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
       return;
     }
@@ -179,7 +205,7 @@ export async function renderManager(root, { session, onLogout }) {
     pinBtn.hidden = !branch.isApproved;
 
     if (!branch.isApproved) {
-      tabsEl.hidden = true;
+      tabsEl.hidden = true; bottomHost.hidden = true;
       const key = `${branch.approvalStatus}|${branch.requestedAt}|${branch.approvedAt}`;
       const sameKey = renderedKey === "pending|" + key;
       if (!sameKey) { renderPending(branch); renderedKey = "pending|" + key; }
@@ -187,9 +213,10 @@ export async function renderManager(root, { session, onLogout }) {
       return;
     }
     // 승인됨
-    const key = `approved|${tab}|${branch.managerDisplayTitle}|${branch.managerPhone}|${branch.displayTeamName}`;
-    tabsEl.hidden = false;
+    const key = `approved|${groupKey}|${sub}|${branch.managerDisplayTitle}|${branch.managerPhone}|${branch.displayTeamName}`;
+    tabsEl.hidden = false; bottomHost.hidden = false;
     renderTabs();
+    renderBottomNav();
     if (renderedKey === key) return;
     renderedKey = key;
     lastPopupKey = null;

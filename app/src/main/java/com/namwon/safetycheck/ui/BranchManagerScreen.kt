@@ -27,9 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -118,7 +123,11 @@ fun BranchManagerScreen(
     val scope = rememberCoroutineScope()
     val branchId = session.branchId
     var branch by remember { mutableStateOf<Branch?>(null) }
-    var tab by remember { mutableIntStateOf(if (openDisasterOnStart) 10 else 0) }
+    // v1.2.27: 하단 내비 5탭(현황·알림·점검·뉴스·관리) + 상단 세부 탭 — 세부 탭은 문자열 key 로 관리
+    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "today") }
+    var lastSub by remember {
+        mutableStateOf(mapOf("status" to "today", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "security"))
+    }
     var showGuide by remember { mutableStateOf(false) }
     // v1.0.6: 내 PIN 변경 다이얼로그 / 재승인 팝업 닫기 상태
     var showPinDialog by remember { mutableStateOf(false) }
@@ -134,7 +143,8 @@ fun BranchManagerScreen(
     // v1.2.25: 중대재해 알림 푸시 클릭으로 진입하면 [중대재해] 탭을 연다
     LaunchedEffect(openDisasterOnStart) {
         if (openDisasterOnStart) {
-            tab = 10
+            sub = "disaster"
+            lastSub = lastSub + ("news" to "disaster")
             onConsumedDisaster()
         }
     }
@@ -194,43 +204,53 @@ fun BranchManagerScreen(
         return
     }
 
-    // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
-    // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
-    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
-    // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(소팀장 = 자기 소팀 차량만)
-    // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 10번) — 차량·소팀장·본부·마스터 공통
-    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "🚨 긴급 발송", "즉시발송처리 결과", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "중대재해", "보안 잠금")
+    // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
+    val navGroups = listOf(
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("today", "오늘 현황"), SubTabItem("vehicles", "차량 관리"))),
+        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("requests", "요청 리스트"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"))),
+        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
+        NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
+        NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("security", "보안 잠금"))),
+    )
+    val groupKey = navGroups.firstOrNull { g -> g.subs.any { it.key == sub } }?.key ?: "status"
+    val currentGroup = navGroups.first { it.key == groupKey }
     Scaffold(
         topBar = {
-            AppTopBar(
-                title = "${b.displayTeamName} · 안전체크",
-                subtitle = joinDistinct(b.managerDisplayTitle, session.name),
-                onLogout = onLogout,
-                logoutLabel = logoutLabel,
-                onHelp = { showGuide = true },
-                actionLabel = "PIN 변경",
-                onAction = { showPinDialog = true },
-            )
-        }
-    ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-                tabs.forEachIndexed { i, t ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
+            Column {
+                AppTopBar(
+                    title = "${b.displayTeamName} · 안전체크",
+                    subtitle = joinDistinct(b.managerDisplayTitle, session.name),
+                    onLogout = onLogout,
+                    logoutLabel = logoutLabel,
+                    onHelp = { showGuide = true },
+                    actionLabel = "PIN 변경",
+                    onAction = { showPinDialog = true },
+                )
+                AppSubTabRow(currentGroup.subs, sub) { k -> sub = k; lastSub = lastSub + (groupKey to k) }
+            }
+        },
+        bottomBar = {
+            AppBottomNav(navGroups, groupKey) { k ->
+                if (k != groupKey) {
+                    val g = navGroups.first { it.key == k }
+                    sub = lastSub[k] ?: g.subs.first().key
                 }
             }
-            when (tab) {
-                0 -> BranchTodayTab(repo, branchId, b)
-                1 -> BranchScheduleTab(repo, branchId, onGoRequests = { tab = 2 })
-                2 -> BranchRequestListTab(repo, branchId)
-                3 -> UrgentSendTab(repo, session, onlyBranchId = branchId)
-                4 -> UrgentResultsTab(repo, session, onlyBranchId = branchId)
-                5 -> BranchVehiclesTab(repo, branchId)
-                6 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
-                7 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
-                8 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
-                9 -> NewsPreviewTab(repo)
-                10 -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
+        },
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner)) {
+            when (sub) {
+                "today" -> BranchTodayTab(repo, branchId, b)
+                "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { sub = "requests"; lastSub = lastSub + ("alert" to "requests") })
+                "requests" -> BranchRequestListTab(repo, branchId)
+                "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = branchId)
+                "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = branchId)
+                "vehicles" -> BranchVehiclesTab(repo, branchId)
+                "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
+                "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
+                "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
+                "news" -> NewsPreviewTab(repo)
+                "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
                 else -> SecurityBlocksTab(repo, session)
             }
         }

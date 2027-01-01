@@ -946,13 +946,15 @@ service cloud.firestore {
     // - 차단된 UID 는 isBlocked() 로 모든 업무 데이터 접근이 서버에서 차단됩니다.
     function validSelfBlock(data) {
       return data.keys().hasAll(['blockedAt', 'reason', 'lockedUntil', 'permanent', 'active', 'targetRole', 'branchId'])
-        && data.keys().hasOnly(['blockedAt', 'reason', 'lockedUntil', 'permanent', 'active', 'targetRole', 'branchId'])
+        // v1.2.27: callsign(선택 · 로그인 시 입력/매칭된 차량 호출부호) 허용
+        && data.keys().hasOnly(['blockedAt', 'reason', 'lockedUntil', 'permanent', 'active', 'targetRole', 'branchId', 'callsign'])
         && data.blockedAt is number
         && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 200
         && data.permanent is bool
         && data.active == true
         && data.targetRole in ['master', 'hq', 'branch_manager', 'vehicle', 'unknown']
         && data.branchId is string && data.branchId.size() <= 60
+        && data.get('callsign', '') is string && data.get('callsign', '').size() <= 40
         && data.lockedUntil is timestamp
         && data.lockedUntil > request.time
         && data.lockedUntil < request.time + duration.value(24, 'h');
@@ -1002,14 +1004,17 @@ service cloud.firestore {
       allow get, list: if isActiveMaster();
       allow create: if isSignedIn()
         && request.resource.data.keys().hasAll(['createdAt', 'uid', 'eventType', 'targetRole', 'detail', 'masterRead'])
-        && request.resource.data.keys().hasOnly(['createdAt', 'uid', 'eventType', 'targetRole', 'detail', 'masterRead'])
+        // v1.2.27: callsign · branchId(선택 — 로그인 시도 호출부호·지사 ID) 허용
+        && request.resource.data.keys().hasOnly(['createdAt', 'uid', 'eventType', 'targetRole', 'detail', 'masterRead', 'callsign', 'branchId'])
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.createdAt is number
         && request.resource.data.masterRead == false
         && request.resource.data.eventType is string && request.resource.data.eventType.size() > 0
         && request.resource.data.eventType.size() <= 40
         && request.resource.data.targetRole is string && request.resource.data.targetRole.size() <= 30
-        && request.resource.data.detail is string && request.resource.data.detail.size() <= 300;
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 300
+        && request.resource.data.get('callsign', '') is string && request.resource.data.get('callsign', '').size() <= 40
+        && request.resource.data.get('branchId', '') is string && request.resource.data.get('branchId', '').size() <= 60;
       allow update: if false;
       allow delete: if isActiveMaster();
     }

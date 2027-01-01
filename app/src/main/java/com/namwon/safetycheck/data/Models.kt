@@ -951,6 +951,10 @@ data class SecurityBlock(
     val branchId: String = "",
     val unlockedAt: Long? = null,
     val unlockedByRole: String? = null,
+    /** v1.2.27: 로그인 실패·자동 잠금 시 입력/매칭된 호출부호 · 지역 · 소팀명(보조 매칭) */
+    val callsign: String = "",
+    val area: String = "",
+    val branchName: String = "",
 ) {
     /** 지금 이 순간 실제로 차단 중인지 (해제되지 않았고, 영구 또는 잠금 시간 남음) */
     val isCurrentlyBlocking: Boolean
@@ -969,6 +973,19 @@ data class SecurityBlock(
             else -> "미상(무단 의심)"
         }
 
+    /** v1.2.27: '595호 [남원]' / 번호를 못 찾으면 '차량 (번호 미확인)' */
+    val vehicleLabel: String
+        get() {
+            val cs = callsign.trim()
+            if (cs.isEmpty()) return "차량 (번호 미확인)"
+            return formatCallSign(cs) + if (area.isNotBlank()) " [$area]" else ""
+        }
+
+    /** v1.2.27: '남원BP소팀 · 595호 [남원]' (차량이 아니면 역할명) */
+    val targetLabel: String
+        get() = if (targetRole != "vehicle") roleLabel
+        else listOf(branchName.trim(), vehicleLabel).filter { it.isNotEmpty() }.distinct().joinToString(" · ")
+
     companion object {
         fun fromDoc(doc: DocumentSnapshot): SecurityBlock? {
             if (!doc.exists()) return null
@@ -983,6 +1000,7 @@ data class SecurityBlock(
                 branchId = doc.safeString("branchId") ?: "",
                 unlockedAt = doc.safeLong("unlockedAt"),
                 unlockedByRole = doc.safeString("unlockedByRole"),
+                callsign = doc.safeString("callsign") ?: "",
             )
         }
     }
@@ -997,6 +1015,11 @@ data class SecurityAuditLog(
     val targetRole: String,
     val detail: String,
     val masterRead: Boolean = false,
+    /** v1.2.27: 로그인 시도 호출부호·지사 ID·지역·소팀명 (기존 기록은 linkedUid 보조 매칭으로 채움) */
+    val callsign: String = "",
+    val branchId: String = "",
+    val area: String = "",
+    val branchName: String = "",
 ) {
     val eventLabel: String
         get() = when (eventType) {
@@ -1009,6 +1032,27 @@ data class SecurityAuditLog(
             else -> eventType
         }
 
+    val roleLabel: String
+        get() = when (targetRole) {
+            "master" -> "마스터"
+            "hq" -> "본부 관리자"
+            "branch_manager" -> "지사팀장"
+            "vehicle" -> "차량"
+            else -> "미상(무단 의심)"
+        }
+
+    val vehicleLabel: String
+        get() {
+            val cs = callsign.trim()
+            if (cs.isEmpty()) return "차량 (번호 미확인)"
+            return formatCallSign(cs) + if (area.isNotBlank()) " [$area]" else ""
+        }
+
+    /** v1.2.27: '남원BP소팀 · 595호 [남원]' (차량이 아니면 역할명) */
+    val targetLabel: String
+        get() = if (targetRole != "vehicle") roleLabel
+        else listOf(branchName.trim(), vehicleLabel).filter { it.isNotEmpty() }.distinct().joinToString(" · ")
+
     companion object {
         fun fromDoc(doc: DocumentSnapshot): SecurityAuditLog? {
             if (!doc.exists()) return null
@@ -1020,6 +1064,8 @@ data class SecurityAuditLog(
                 targetRole = doc.safeString("targetRole") ?: "",
                 detail = doc.safeString("detail") ?: "",
                 masterRead = doc.safeBool("masterRead") ?: false,
+                callsign = doc.safeString("callsign") ?: "",
+                branchId = doc.safeString("branchId") ?: "",
             )
         }
     }

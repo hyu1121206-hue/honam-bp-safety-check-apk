@@ -21,13 +21,32 @@ import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 import { renderAdminScheduleTab } from "./adminschedule.js";
+import { buildBottomNav, buildSubTabs } from "./nav.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
-  // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → [중대재해] 탭(7번) 직행
-  let initialTab = 0;
-  try { if (new URLSearchParams(location.search).get("go") === "disaster") initialTab = 7; } catch {}
-  let tab = initialTab, tabToken = 0, tabCleanup = null;
+  // v1.2.27: 하단 내비 5탭 고정 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
+  //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리)도 각 그룹 안에 빠짐없이 유지
+  //   · '지사·소팀장' · '본부 관리자' 관리 탭은 관리 그룹으로 이동
+  const NAV_GROUPS = isMaster ? [
+    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }] },
+    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }, { key: "pushLogs", label: "발송 로그" }] },
+    { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
+    { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
+    { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "release", label: "배포 관리" }, { key: "security", label: "보안 관리" }] },
+  ] : [
+    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }] },
+    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }] },
+    { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
+    { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
+    { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "security", label: "보안 잠금" }] },
+  ];
+  const groupOfSub = (k) => NAV_GROUPS.find((g) => g.subs.some((s) => s.key === k)) || NAV_GROUPS[0];
+  // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → 뉴스 > [중대재해] 직행
+  let initialSub = "overview";
+  try { if (new URLSearchParams(location.search).get("go") === "disaster") initialSub = "disaster"; } catch {}
+  let sub = initialSub, groupKey = groupOfSub(initialSub).key, tabToken = 0, tabCleanup = null;
+  const lastSubByGroup = { [groupKey]: sub };
 
   clear(root);
   const barTitle = el("div", { class: "bar-title", text: isMaster ? "호남안전ON · 마스터" : "호남안전ON · 본부" });
@@ -36,22 +55,33 @@ export async function renderAdmin(root, { session, onLogout }) {
     el("div", { class: "bar-text" }, [barTitle, barSub]),
     el("button", { type: "button", class: "bar-btn", text: "로그아웃", on: { click: onLogout } }),
   ]);
-  const tabsEl = el("nav", { class: "tabs" });
-  const contentEl = el("div", { class: "page" });
-  root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
-
-  // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 7번) → 정기점검 3종·마스터 전용 탭 인덱스가 하나씩 뒤로 밀림
-  const INSPECT_TYPES = [null, null, null, null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
-  // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경 (소팀장 화면의 안전 점검스케줄과 같은 이름)
-  // v1.2.12: 관리자·본부·마스터 메뉴에 [안전뉴스] 탭 추가 — 대원이 보는 안전뉴스(영상 4건 + 날씨 1건 = 5건) + GPS 날씨 카드 미리보기
-  // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(본부·마스터 = 전체 소팀·전체 차량)
-  const TABS = isMaster
-    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
-    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
+  const tabsEl = el("div", {});
+  const contentEl = el("div", { class: "page page-with-bottomnav" });
+  const bottomHost = el("div", {});
+  root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl); root.appendChild(bottomHost);
 
   function renderTabs() {
+    const g = NAV_GROUPS.find((x) => x.key === groupKey) || NAV_GROUPS[0];
     clear(tabsEl);
-    TABS.forEach((t, i) => tabsEl.appendChild(el("button", { type: "button", class: `tab${tab === i ? " active" : ""}`, text: t, on: { click: () => { if (tab === i) return; tab = i; renderTabs(); switchTab(); } } })));
+    tabsEl.appendChild(buildSubTabs(g.subs, sub, selectSub));
+  }
+  function renderBottomNav() {
+    clear(bottomHost);
+    bottomHost.appendChild(buildBottomNav(NAV_GROUPS.map((g) => ({ key: g.key, label: g.label })), groupKey, selectGroup));
+  }
+  function selectGroup(k) {
+    if (k === groupKey) return;
+    groupKey = k;
+    const g = NAV_GROUPS.find((x) => x.key === k) || NAV_GROUPS[0];
+    sub = lastSubByGroup[k] || g.subs[0].key;
+    lastSubByGroup[k] = sub;
+    renderTabs(); renderBottomNav(); switchTab();
+  }
+  function selectSub(k) {
+    if (k === sub) return;
+    sub = k;
+    lastSubByGroup[groupKey] = k;
+    renderTabs(); switchTab();
   }
 
   async function switchTab() {
@@ -59,10 +89,10 @@ export async function renderAdmin(root, { session, onLogout }) {
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (tab === 0) cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken);
-    else if (tab === 1) cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
-    else if (tab === 2) cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
-    else if (tab === 3) {
+    if (sub === "overview") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken);
+    else if (sub === "branches") cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
+    else if (sub === "hqAdmins") cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
+    else if (sub === "schedule") {
       // v1.2.23(추가): 본부·마스터도 소팀장과 동일한 안전 점검스케줄 알림 발송 폼(소팀장별 그룹 체크·2열 그리드) + 점검 항목 관리
       contentEl.appendChild(el("div", { class: "section-title", text: "안전 점검스케줄 · 알림 발송" }));
       const schedHost = el("div", {});
@@ -75,22 +105,20 @@ export async function renderAdmin(root, { session, onLogout }) {
         note: "위 폼에서 소팀·차량을 골라 날짜·시각·안전 문구 알림을 발송하고, 여기서는 모든 지사·차량에 공통 적용되는 체크리스트 문항을 관리합니다.",
       });
     }
-    else if (tab === 4) cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
-    else if (tab === 5) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
-    else if (tab === 6) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
-    else if (tab === 7) await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
-    else if (tab >= 8 && tab <= 10) cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
-    else if (isMaster) {
-      if (tab === 11) cleanup = await renderPushLogsTab(contentEl);
-      else if (tab === 12) await renderAppReleaseTab(contentEl);
-      else await renderSecurityAdminTab(contentEl, { session });
-    } else {
-      await renderSecurityBlocksTab(contentEl, { session });
-    }
+    else if (sub === "urgentSend") cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
+    else if (sub === "urgentResults") cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
+    else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
+    else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
+    else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: null });
+    else if (sub === "pushLogs" && isMaster) cleanup = await renderPushLogsTab(contentEl);
+    else if (sub === "release" && isMaster) await renderAppReleaseTab(contentEl);
+    else if (sub === "security" && isMaster) await renderSecurityAdminTab(contentEl, { session });
+    else await renderSecurityBlocksTab(contentEl, { session });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }
 
   renderTabs();
+  renderBottomNav();
   switchTab();
   return () => { if (tabCleanup) { try { tabCleanup(); } catch {} } };
 }

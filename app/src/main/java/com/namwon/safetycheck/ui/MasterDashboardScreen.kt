@@ -16,6 +16,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -85,7 +91,10 @@ fun MasterDashboardScreen(
     onConsumedDisaster: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(if (openDisasterOnStart) 8 else 0) }
+    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "overview") }
+    var lastSub by remember {
+        mutableStateOf(mapOf("status" to "overview", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "branches"))
+    }
     var preview by remember { mutableStateOf<PreviewTarget?>(null) }
     var showGuide by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
@@ -185,32 +194,44 @@ fun MasterDashboardScreen(
         }
     }
 
-    // 보안 관리 탭 인덱스 (알림 배지에서 바로 이동) — v1.2.25 [중대재해] 탭 추가로 13 → 14
-    val securityTabIndex = 14
+    // 보안 관리 탭 이동 (알림 배지에서 바로 이동) — v1.2.27: 하단 내비 관리 > [보안 관리]
     val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
     val maintenanceOn = securityPolicy?.maintenanceMode == true
-    // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
-    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
-    // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(마스터 = 전체 소팀·전체 차량)
-    // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 8번) — 차량·소팀장·본부·마스터 공통
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
+    //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
+    //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리·미리보기) 빠짐없이 포함
+    val navGroups = listOf(
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"))),
+        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"), SubTabItem("pushLogs", "발송 로그"))),
+        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
+        NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
+        NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("branches", "지사·소팀장"), SubTabItem("hqAdmins", "본부 관리자"), SubTabItem("release", "배포 관리"), SubTabItem("security", "보안 관리"), SubTabItem("preview", "미리보기"))),
+    )
+    val groupKey = navGroups.firstOrNull { g -> g.subs.any { it.key == sub } }?.key ?: "status"
+    val currentGroup = navGroups.first { it.key == groupKey }
 
     Scaffold(
         topBar = {
-            AppTopBar(
-                title = "호남안전ON · 마스터",
-                subtitle = joinDistinct(session.name, "개발자 마스터 (최고 권한)"),
-                onLogout = onLogout,
-                onHelp = { showGuide = true },
-            )
-        }
-    ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-                tabs.forEachIndexed { i, t ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
+            Column {
+                AppTopBar(
+                    title = "호남안전ON · 마스터",
+                    subtitle = joinDistinct(session.name, "개발자 마스터 (최고 권한)"),
+                    onLogout = onLogout,
+                    onHelp = { showGuide = true },
+                )
+                AppSubTabRow(currentGroup.subs, sub) { k -> sub = k; lastSub = lastSub + (groupKey to k) }
+            }
+        },
+        bottomBar = {
+            AppBottomNav(navGroups, groupKey) { k ->
+                if (k != groupKey) {
+                    val g = navGroups.first { it.key == k }
+                    sub = lastSub[k] ?: g.subs.first().key
                 }
             }
+        },
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner)) {
             // ⚠ 레이아웃 주의(로그인 직후 앱 꺼짐의 원인):
             //   아래 탭 화면들(HqOverviewTab·HqBranchesTab·HqAdminsTab·PushLogsTab·AppReleaseTab·
             //   SecurityAdminTab·MasterPreviewTab·ChecklistTemplateEditor)은 각자 세로 스크롤
@@ -234,7 +255,7 @@ fun MasterDashboardScreen(
                             color = if (unreadSecurityCount > 0 || securityBlockedCount > 0) PillRedBg else PillAmberBg,
                             contentColor = if (unreadSecurityCount > 0 || securityBlockedCount > 0) PillRedFg else PillAmberFg,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().clickable { tab = securityTabIndex },
+                            modifier = Modifier.fillMaxWidth().clickable { sub = "security"; lastSub = lastSub + ("manage" to "security") },
                         ) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(
@@ -340,23 +361,23 @@ fun MasterDashboardScreen(
             }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                when (tab) {
-                    0 -> HqOverviewTab(repo)
-                    1 -> HqBranchesTab(repo)
-                    2 -> HqAdminsTab(repo, session, canManage = true)
-                    3 -> ChecklistTemplateEditor(repo)
-                    4 -> AdminScheduleFormTab(repo, session)
-                    5 -> UrgentSendTab(repo, session, onlyBranchId = null)
-                    6 -> UrgentResultsTab(repo, session, onlyBranchId = null)
-                    7 -> NewsPreviewTab(repo)
-                    8 -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
-                    9 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                    10 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                    11 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
-                    12 -> PushLogsTab(repo)
-                    13 -> AppReleaseTab(repo)
-                    14 -> SecurityAdminTab(repo, session)
-                    else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
+                when (sub) {
+                    "overview" -> HqOverviewTab(repo)
+                    "branches" -> HqBranchesTab(repo)
+                    "hqAdmins" -> HqAdminsTab(repo, session, canManage = true)
+                    "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
+                    "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = null)
+                    "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = null)
+                    "news" -> NewsPreviewTab(repo)
+                    "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
+                    "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                    "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                    "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                    "pushLogs" -> PushLogsTab(repo)
+                    "release" -> AppReleaseTab(repo)
+                    "security" -> SecurityAdminTab(repo, session)
+                    "preview" -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
+                    else -> HqOverviewTab(repo)
                 }
             }
         }

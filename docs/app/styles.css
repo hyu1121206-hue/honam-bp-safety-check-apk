@@ -59,7 +59,34 @@ a { color: var(--royal); }
   border-radius: 12px; padding: 7px 10px; margin-bottom: 8px; text-align: center;
 }
 
-.page { padding: 14px 14px 40px; max-width: 680px; margin: 0 auto; }
+.page { padding: 14px 14px calc(40px + env(safe-area-inset-bottom)); max-width: 680px; margin: 0 auto; }
+/* v1.2.27: 하단 내비 5탭 고정 바 — 폰 기종(3버튼·제스처·PWA) 관계없이 시스템 내비바 위에 안전하게 표시 */
+.page-with-bottomnav { padding-bottom: calc(84px + env(safe-area-inset-bottom) + 16px) !important; }
+.bottom-nav {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+  display: flex; align-items: stretch; justify-content: space-around; gap: 2px;
+  background: #fff; border-top: 1px solid var(--line);
+  padding: 6px 4px max(8px, env(safe-area-inset-bottom));
+  box-shadow: 0 -2px 14px rgba(9, 32, 73, 0.10);
+  box-sizing: border-box;
+}
+.bottom-nav-btn {
+  flex: 1 1 0; min-width: 0; border: 0; background: transparent; color: var(--muted);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 3px 2px 2px; font-family: inherit; font-size: 11.5px; font-weight: 800; line-height: 1.2;
+  border-radius: 12px; cursor: pointer; -webkit-appearance: none; appearance: none;
+}
+.bottom-nav-btn .bn-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 46px; height: 28px; border-radius: 999px; background: transparent;
+}
+.bottom-nav-btn svg { width: 22px; height: 22px; display: block; }
+.bottom-nav-btn.active { color: #2563EB; }
+.bottom-nav-btn.active .bn-icon { background: #EFF6FF; }
+.bottom-nav-btn:focus-visible { outline: 2px solid #2563EB; outline-offset: -2px; }
+.subtabs { scrollbar-width: none; }
+.subtabs .tab { padding: 9px 12px; font-size: 13.5px; }
+.subtabs .tab.active { background: #EFF6FF; color: #2563EB; box-shadow: inset 0 -2.5px 0 #2563EB; border-radius: 10px 10px 0 0; }
 
 /* 카드 */
 .card {

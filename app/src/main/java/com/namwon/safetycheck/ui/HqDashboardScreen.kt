@@ -18,8 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -89,44 +94,58 @@ fun HqDashboardScreen(
     openDisasterOnStart: Boolean = false,
     onConsumedDisaster: () -> Unit = {},
 ) {
-    var tab by remember { mutableIntStateOf(if (openDisasterOnStart) 7 else 0) }
+    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "overview") }
+    var lastSub by remember {
+        mutableStateOf(mapOf("status" to "overview", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "branches"))
+    }
     var showGuide by remember { mutableStateOf(false) }
-    // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
-    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
-    // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(본부 = 전체 소팀·전체 차량)
-    // v1.2.25: [중대재해] 탭 추가(안전뉴스 바로 옆 · 7번) — 차량·소팀장·본부·마스터 공통
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "중대재해", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
+    //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
+    val navGroups = listOf(
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"))),
+        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"))),
+        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
+        NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
+        NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("branches", "지사·소팀장"), SubTabItem("hqAdmins", "본부 관리자"), SubTabItem("security", "보안 잠금"))),
+    )
+    val groupKey = navGroups.firstOrNull { g -> g.subs.any { it.key == sub } }?.key ?: "status"
+    val currentGroup = navGroups.first { it.key == groupKey }
 
     Scaffold(
         topBar = {
-            AppTopBar(
-                title = "호남안전ON · 본부",
-                subtitle = joinDistinct(session.name, "본부 관리자(최종관리자)"),
-                onLogout = onLogout,
-                logoutLabel = logoutLabel,
-                onHelp = { showGuide = true },
-            )
-        }
-    ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-                tabs.forEachIndexed { i, t ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontWeight = FontWeight.SemiBold) })
+            Column {
+                AppTopBar(
+                    title = "호남안전ON · 본부",
+                    subtitle = joinDistinct(session.name, "본부 관리자(최종관리자)"),
+                    onLogout = onLogout,
+                    logoutLabel = logoutLabel,
+                    onHelp = { showGuide = true },
+                )
+                AppSubTabRow(currentGroup.subs, sub) { k -> sub = k; lastSub = lastSub + (groupKey to k) }
+            }
+        },
+        bottomBar = {
+            AppBottomNav(navGroups, groupKey) { k ->
+                if (k != groupKey) {
+                    val g = navGroups.first { it.key == k }
+                    sub = lastSub[k] ?: g.subs.first().key
                 }
             }
-            when (tab) {
-                0 -> HqOverviewTab(repo)
-                1 -> HqBranchesTab(repo)
-                2 -> HqAdminsTab(repo, session, canManage = false)
-                3 -> ChecklistTemplateEditor(repo)
-                4 -> AdminScheduleFormTab(repo, session)
-                5 -> UrgentSendTab(repo, session, onlyBranchId = null)
-                6 -> UrgentResultsTab(repo, session, onlyBranchId = null)
-                7 -> NewsPreviewTab(repo)
-                8 -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
-                9 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                10 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                11 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+        },
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner)) {
+            when (sub) {
+                "overview" -> HqOverviewTab(repo)
+                "branches" -> HqBranchesTab(repo)
+                "hqAdmins" -> HqAdminsTab(repo, session, canManage = false)
+                "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
+                "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = null)
+                "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = null)
+                "news" -> NewsPreviewTab(repo)
+                "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
+                "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -138,7 +157,8 @@ fun HqDashboardScreen(
     // v1.2.25: 중대재해 알림 푸시 클릭으로 진입하면 [중대재해] 탭을 연다
     LaunchedEffect(openDisasterOnStart) {
         if (openDisasterOnStart) {
-            tab = 7
+            sub = "disaster"
+            lastSub = lastSub + ("news" to "disaster")
             onConsumedDisaster()
         }
     }

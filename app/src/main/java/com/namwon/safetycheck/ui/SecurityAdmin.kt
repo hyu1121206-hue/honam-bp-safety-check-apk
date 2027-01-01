@@ -287,7 +287,7 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
                         scope.launch {
                             repo.unlockSecurityBlock(block, session)
                                 .onSuccess {
-                                    info = "${block.roleLabel} 자동 잠금을 해제했습니다. (대상 UID ${block.uid.take(8)}…)"
+                                    info = "${if (block.targetRole == "vehicle") block.vehicleLabel else block.roleLabel} 자동 잠금을 해제했습니다. (대상 UID ${block.uid.take(8)}…)"
                                     reloadKey++
                                 }
                                 .onFailure { message = it.message ?: "차단 해제 실패" }
@@ -356,7 +356,8 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                roleLabelOf(log.targetRole),
+                                // v1.2.27: '남원BP소팀 · 595호 [남원]'처럼 소팀명·호출부호 표시 (없으면 '차량 (번호 미확인)')
+                                log.targetLabel,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelLarge,
                             )
@@ -484,7 +485,7 @@ fun SecurityBlocksTab(repo: SafetyRepository, session: Session) {
                         scope.launch {
                             repo.unlockSecurityBlock(block, session)
                                 .onSuccess {
-                                    info = "${block.roleLabel} 자동 잠금을 해제했습니다. (대상 UID ${block.uid.take(8)}…)"
+                                    info = "${if (block.targetRole == "vehicle") block.vehicleLabel else block.roleLabel} 자동 잠금을 해제했습니다. (대상 UID ${block.uid.take(8)}…)"
                                     reloadKey++
                                 }
                                 .onFailure { message = it.message ?: "차단 해제 실패" }
@@ -513,7 +514,8 @@ private fun BlockRow(
                 if (block.isExpired) PillGrayFg else PillRedFg,
             )
             Spacer(Modifier.width(6.dp))
-            Text(block.roleLabel, fontWeight = FontWeight.Bold)
+            // v1.2.27: 차량 차단은 '595호 [남원]'처럼 누구인지 표시 (없으면 '차량 (번호 미확인)')
+            Text(if (block.targetRole == "vehicle") block.vehicleLabel else block.roleLabel, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Text("UID ${block.uid.take(10)}…", style = MaterialTheme.typography.labelSmall)
         }
@@ -525,7 +527,9 @@ private fun BlockRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (block.branchId.isNotEmpty()) {
+        if (block.branchName.isNotBlank()) {
+            Text("소팀: ${block.branchName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (block.branchId.isNotEmpty()) {
             Text("지사 ID: ${block.branchId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))

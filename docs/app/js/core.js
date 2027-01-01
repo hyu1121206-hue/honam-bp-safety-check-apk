@@ -324,6 +324,8 @@ export function parseSecurityBlock(id, d) {
     lockedUntil: safeLong(d.lockedUntil), permanent: safeBool(d.permanent) || false,
     active: safeBool(d.active) || false, targetRole: safeStr(d.targetRole) || "unknown",
     branchId: safeStr(d.branchId) || "", unlockedAt: safeLong(d.unlockedAt), unlockedByRole: safeStr(d.unlockedByRole),
+    // v1.2.27: 로그인 실패·자동 잠금 시 입력/매칭된 호출부호 — 어느 차량인지 한눈에 표시
+    callsign: safeStr(d.callsign) || "",
   };
   const now = Date.now();
   b.isCurrentlyBlocking = b.active && (b.permanent || (b.lockedUntil != null && b.lockedUntil > now));
@@ -341,10 +343,15 @@ export function parseAuditLog(id, d) {
     maintenance_mode: "점검 모드 변경", economy_mode: "절약 모드 변경", db_cleanup: "DB 최적화·정리",
   };
   const eventType = safeStr(d.eventType) || "";
+  const targetRole = safeStr(d.targetRole) || "";
+  const roleLabels = { master: "마스터", hq: "본부 관리자", branch_manager: "지사팀장", vehicle: "차량" };
   return {
     id, createdAt: safeLong(d.createdAt) ?? 0, uid: safeStr(d.uid) || "", eventType,
-    targetRole: safeStr(d.targetRole) || "", detail: safeStr(d.detail) || "", masterRead: safeBool(d.masterRead) || false,
+    targetRole, detail: safeStr(d.detail) || "", masterRead: safeBool(d.masterRead) || false,
     eventLabel: labels[eventType] || eventType,
+    roleLabel: roleLabels[targetRole] || "미상(무단 의심)",
+    // v1.2.27: 로그인 시도 호출부호·지사(소팀) ID — 누구인지 한눈에 표시
+    callsign: safeStr(d.callsign) || "", branchId: safeStr(d.branchId) || "",
   };
 }
 
@@ -687,8 +694,17 @@ const bindingRef = (uid) => doc(db, "bindings", uid);
  *    로그인/재입장이 에러 없이 즉시 성공하게 합니다. (성공하면 saveBinding 이 다시 작성)
  */
 async function clearOwnBinding(uid) {
-  if (!uid) return;
-  try { await deleteDoc(bindingRef(uid)); } catch {}
+  if (!uid) return { ok: true };
+  // v1.2.27: 실패를 조용히 무시하지 않고 1회 재시도 — 그래도 실패하면 원인 코드를 남깁니다.
+  let lastCode = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { await deleteDoc(bindingRef(uid)); return { ok: true }; } catch (e) {
+      lastCode = (e && e.code) ? String(e.code) : "unknown";
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  console.warn("clearOwnBinding 실패", lastCode);
+  return { ok: false, code: lastCode };
 }
 
 async function saveBinding(uid, role, name, phone, branchId, vehicleId, storedPinHash, enteredPin) {
@@ -732,18 +748,24 @@ async function checkLocalBlockRemote(kind) {
 }
 function clearLocalFailures(kind) { const p = secPrefs(); p[`fail_${kind}`] = 0; saveSecPrefs(p); }
 
-async function writeAuditLog(eventType, targetRole, detail) {
+async function writeAuditLog(eventType, targetRole, detail, extra) {
   const uid = auth.currentUser && auth.currentUser.uid;
   if (!uid) return;
   try {
-    await addDoc(collection(db, "security_audit_logs"), {
+    const data = {
       createdAt: Date.now(), uid, eventType: String(eventType).slice(0, 40),
       targetRole: String(targetRole || "unknown").slice(0, 30), detail: String(detail).slice(0, 300), masterRead: false,
-    });
+    };
+    // v1.2.27: 로그인 실패·자동 잠금 기록에 호출부호·지사 ID 를 함께 저장(규칙상 허용된 필드만)
+    const cs = String((extra && extra.callsign) || "").trim().slice(0, 40);
+    const bid = String((extra && extra.branchId) || "").trim().slice(0, 60);
+    if (cs) data.callsign = cs;
+    if (bid) data.branchId = bid;
+    await addDoc(collection(db, "security_audit_logs"), data);
   } catch {}
 }
 
-async function recordLoginFailure(kind, targetRole, branchId) {
+async function recordLoginFailure(kind, targetRole, branchId, callsign) {
   const uid = (auth.currentUser && auth.currentUser.uid) || "";
   const p = secPrefs();
   let count = 1, blockedNow = false, permanent = false, until = 0;
@@ -758,13 +780,17 @@ async function recordLoginFailure(kind, targetRole, branchId) {
   } else p[`fail_${kind}`] = count;
   saveSecPrefs(p);
   const roleForLog = targetRole || "unknown";
+  const cs = String(callsign || lastAttemptCallsign || "").trim().slice(0, 40);
+  const bid = String(branchId || "").trim().slice(0, 60);
   await writeAuditLog(blockedNow ? "auto_lock" : "login_failed", roleForLog,
-    blockedNow ? (permanent ? `반복 차단으로 영구 잠금 (${kind})` : `연속 ${MAX_FAILS}회 실패로 ${AUTO_LOCK_MINUTES}분 자동 잠금 (${kind})`) : `${kind} 로그인 실패 ${count}회`);
+    blockedNow ? (permanent ? `반복 차단으로 영구 잠금 (${kind})` : `연속 ${MAX_FAILS}회 실패로 ${AUTO_LOCK_MINUTES}분 자동 잠금 (${kind})`) : `${kind} 로그인 실패 ${count}회`,
+    { callsign: cs, branchId: bid });
   if (blockedNow && uid) {
     try {
       await setDoc(doc(db, "security_blocks", uid), {
         blockedAt: Date.now(), reason: `연속 로그인 실패 ${MAX_FAILS}회 (${kind})`,
-        lockedUntil: Timestamp.fromMillis(until), permanent, active: true, targetRole: roleForLog, branchId: branchId || "",
+        lockedUntil: Timestamp.fromMillis(until), permanent, active: true, targetRole: roleForLog, branchId: bid,
+        callsign: cs,
       });
     } catch {}
   }
@@ -979,7 +1005,7 @@ export async function listVehicleLoginLogs(vehicleId, branchId = null, maxCount 
 }
 
 /* ---------------- 로그인: 관리자(본부/소팀장) ---------------- */
-let lastAttemptRole = "unknown", lastAttemptBranchId = "";
+let lastAttemptRole = "unknown", lastAttemptBranchId = "", lastAttemptCallsign = "";
 
 export async function loginAdmin(teamInput, nameInput, phoneInput, pinInput) {
   const blocked = await checkLocalBlockRemote("admin");
@@ -991,7 +1017,7 @@ export async function loginAdmin(teamInput, nameInput, phoneInput, pinInput) {
 }
 
 async function loginAdminInternal(teamInput, nameInput, phoneInput, pinInput) {
-  lastAttemptRole = "hq"; lastAttemptBranchId = "";
+  lastAttemptRole = "hq"; lastAttemptBranchId = ""; lastAttemptCallsign = "";
   const name = String(nameInput || "").trim();
   const phone = normalizePhone(phoneInput);
   const pin = String(pinInput || "").trim();
@@ -1058,13 +1084,14 @@ export async function joinVehicle(callSignInput, phoneInput, pinInput, teamInput
   if (blocked) return { ok: false, message: blocked, credentialFailure: false };
   const outcome = await joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInput);
   if (outcome.ok) clearLocalFailures("vehicle");
-  else if (outcome.credentialFailure !== false) await recordLoginFailure("vehicle", lastAttemptRole, lastAttemptBranchId);
+  else if (outcome.credentialFailure !== false) await recordLoginFailure("vehicle", lastAttemptRole, lastAttemptBranchId, lastAttemptCallsign);
   return outcome;
 }
 
 async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInput) {
-  lastAttemptRole = "vehicle"; lastAttemptBranchId = "";
+  lastAttemptRole = "vehicle"; lastAttemptBranchId = ""; lastAttemptCallsign = "";
   const callsign = String(callSignInput || "").trim();
+  lastAttemptCallsign = callsign;
   const phone = normalizePhone(phoneInput);
   const pin = String(pinInput || "").trim();
   if (!callsign) return { ok: false, message: "호출부호를 입력하세요. (예: 592호)", credentialFailure: false };
@@ -1072,8 +1099,11 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
   if (pin && !/^\d{4}$/.test(pin)) return { ok: false, message: "PIN은 숫자 4자리입니다. (PIN 없는 차량은 비워두세요)", credentialFailure: false };
   let uid;
   try { uid = await ensureSignedIn(); } catch (e) { return { ok: false, message: "가입 준비 실패: " + routeError(e) }; }
-  await clearOwnBinding(uid);
+  // v1.2.27: 어느 단계에서 권한 오류가 났는지 메시지에 작게 표시하기 위한 단계 추적(list → binding → update)
+  let step = "list";
+  const cleared = await clearOwnBinding(uid);
   try {
+    step = "list";
     const snap = await getDocs(query(collection(db, "vehicles"), where("phone", "==", phone), where("active", "==", true)));
     const matched = snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).find((v) => callSignsMatch(v.callsign, callsign));
     if (!matched) {
@@ -1084,6 +1114,7 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
       return { ok: false, message: "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n관리자에 의해 차량 등록이 해제(삭제)된 경우 로그인할 수 없습니다. 팀장님께 확인해 주세요." };
     }
     lastAttemptBranchId = matched.branchId;
+    lastAttemptCallsign = matched.callsign || callsign;
     // v1.2.20: 1차량 = 1기기 잠금 — 이미 다른 기기에 연결된 차량이면 로그인 정보를 넣어도 즉시 차단
     const deviceId = getDeviceId();
     if (isVehicleDeviceLocked(matched.boundDeviceId, deviceId)) {
@@ -1091,6 +1122,7 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
     }
     // 사전 등록된 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
     // (소팀명은 참고값이며 비어 있거나 표기가 달라도 막지 않습니다. 차량 문서의 branchId 가 기준입니다. active=false 차량은 위 쿼리에서 이미 제외)
+    step = "binding";
     const outcome = await saveBinding(uid, "vehicle", matched.callsign, phone, matched.branchId, matched.id, matched.pinHash, pin);
     if (!outcome.ok) return outcome;
     // v1.2.2: 웹앱 로그인도 '가입 완료'로 인정 — joinedAtMs · linkedUid · isLoggedIn · lastLoginAtMs 갱신 + 로그인 기록
@@ -1105,9 +1137,10 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
       reloginNoticePending: false,
     };
     if (bindNow) { patch.boundDeviceId = deviceId; patch.boundAt = now; }
+    step = "update";
     try {
       await updateDoc(doc(db, "vehicles", matched.id), patch);
-    } catch {
+    } catch (ue) {
       if (bindNow) {
         // 다른 기기가 먼저 묶은 경우(경합) → 차단하고 바인딩 정리. 그 밖의 일시 오류는 로그인 유지(세션 복원 때 재시도)
         const re = await getDoc(doc(db, "vehicles", matched.id)).catch(() => null);
@@ -1117,6 +1150,8 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
           return { ok: false, credentialFailure: false, message: VEHICLE_DEVICE_LOCKED_MESSAGE };
         }
       }
+      // v1.2.27: 권한 오류는 숨기지 않고 어느 단계에서 막혔는지 알려 줍니다(다른 일시 오류는 기존처럼 로그인 유지)
+      if (/permission-denied/i.test(String((ue && ue.code) || ""))) throw ue;
     }
     await addVehicleLoginLog({ branchId: matched.branchId, vehicleId: matched.id, callsign: matched.callsign, action: "login", platform: "web", atMs: now }).catch(() => {});
     return { ok: true, session: { uid, role: "vehicle", name: matched.callsign, phone, branchId: matched.branchId, vehicleId: matched.id } };
@@ -1124,7 +1159,10 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
     const raw = `${(e && e.code) || ""} ${(e && e.message) || ""}`;
     if (/permission-denied/i.test(raw)) {
       // v1.1.1: 차량 로그인 화면에서 헷달리지 않도록 원인별 안내 (연속 실패 잠금 횟수에는 넣지 않음)
-      return { ok: false, credentialFailure: false, message: "가입 확인 중 일시적인 권한 오류가 발생했습니다. 잠시 후 [가입/입장]을 다시 눌러 주세요. 계속되면 지사팀장에게 문의하세요." };
+      // v1.2.27: 어느 단계(list · binding · update)에서 막혔는지 + 간단한 오류 코드를 작게 표시
+      const code = String((e && e.code) || "permission-denied").replace(/^firestore\//, "");
+      const clearNote = cleared && cleared.ok === false ? " · 이전 바인딩 정리 실패" : "";
+      return { ok: false, credentialFailure: false, message: `가입 확인 중 일시적인 권한 오류가 발생했습니다. 잠시 후 [가입/입장]을 다시 눌러 주세요. 계속되면 지사팀장에게 문의하세요.\n(오류 위치: ${step} · ${code}${clearNote})` };
     }
     return { ok: false, message: "가입 실패: " + routeError(e) };
   }
@@ -1141,7 +1179,7 @@ export async function loginMaster(nameInput, phoneInput, passwordInput) {
 }
 
 async function loginMasterInternal(nameInput, phoneInput, passwordInput) {
-  lastAttemptRole = "master"; lastAttemptBranchId = "";
+  lastAttemptRole = "master"; lastAttemptBranchId = ""; lastAttemptCallsign = "";
   const name = String(nameInput || "").trim();
   const phone = normalizePhone(phoneInput);
   const password = String(passwordInput || "").trim();
@@ -2495,7 +2533,57 @@ export async function markSecurityLogsRead() {
 }
 export async function listSecurityAuditLogs(maxCount = 50) {
   const snap = await getDocs(query(collection(db, "security_audit_logs"), orderBy("createdAt", "desc"), qLimit(maxCount)));
-  return snap.docs.map((d) => parseAuditLog(d.id, d.data())).filter(Boolean);
+  const logs = snap.docs.map((d) => parseAuditLog(d.id, d.data())).filter(Boolean);
+  // v1.2.27: 감사 로그에도 소팀명 · 호출부호 [지역] 표시 (기존 기록은 vehicles.linkedUid 로 보조 매칭)
+  const lookup = await loadVehicleLookupForSecurity({ role: "master" });
+  for (const l of logs) decorateSecurityTarget(l, lookup);
+  return logs;
+}
+
+/* ---------------- v1.2.27: 보안 기록 대상(차량) 표시 보강 ----------------
+ *  · 새 기록: 로그인 시 입력/매칭된 callsign · branchId 저장값 사용
+ *  · 기존 기록(callsign 없음): vehicles.linkedUid == uid(또는 같은 호출부호)로 보조 매칭
+ *  · 예: "남원BP소팀 · 595호 [남원]" / 없으면 "차량 (번호 미확인)" */
+async function loadVehicleLookupForSecurity(session) {
+  let vehicles = [], branches = [];
+  try {
+    if (session && (session.role === "master" || session.role === "hq")) {
+      const [vs, bs] = await Promise.all([
+        getDocs(collection(db, "vehicles")).catch(() => null),
+        getDocs(collection(db, "branches")).catch(() => null),
+      ]);
+      vehicles = vs ? vs.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean) : [];
+      branches = bs ? bs.docs.map((d) => parseBranch(d.id, d.data())).filter(Boolean) : [];
+    } else if (session && session.role === "branch_manager" && session.branchId) {
+      vehicles = await listVehicles(session.branchId).catch(() => []);
+      const bsnap = await getDoc(doc(db, "branches", session.branchId)).catch(() => null);
+      const b = bsnap && bsnap.exists() ? parseBranch(bsnap.id, bsnap.data()) : null;
+      if (b) branches = [b];
+    }
+  } catch {}
+  const branchName = (id) => {
+    const b = branches.find((x) => x.id === id);
+    return (b && (b.displayTeamName || b.name)) || "";
+  };
+  return { vehicles, branchName };
+}
+function decorateSecurityTarget(item, lookup) {
+  const role = item.targetRole || "unknown";
+  if (role !== "vehicle") { item.targetLabel = item.roleLabel || role; return item; }
+  const uid = item.uid || "";
+  const storedCs = String(item.callsign || "").trim();
+  let v = uid ? lookup.vehicles.find((x) => x.linkedUid && x.linkedUid === uid) || null : null;
+  if (!v && storedCs) {
+    v = lookup.vehicles.find((x) => callSignsMatch(x.callsign, storedCs) && (!item.branchId || x.branchId === item.branchId)) || null;
+  }
+  const cs = storedCs || (v ? v.callsign : "");
+  const area = v && v.area ? v.area : "";
+  const branchId = item.branchId || (v ? v.branchId : "");
+  const bName = lookup.branchName(branchId);
+  const vehLabel = cs ? `${formatCallSign(cs)}${area ? ` [${area}]` : ""}` : "차량 (번호 미확인)";
+  item.callsign = cs; item.area = area; item.branchId = branchId; item.branchName = bName; item.vehicleLabel = vehLabel;
+  item.targetLabel = bName ? `${bName} · ${vehLabel}` : vehLabel;
+  return item;
 }
 export function observeSecurityAuditLogs(cb, maxCount = 20) {
   return onSnapshot(query(collection(db, "security_audit_logs"), orderBy("createdAt", "desc"), qLimit(maxCount)), (snap) => {
@@ -2511,7 +2599,11 @@ export async function listSecurityBlocks(session) {
     else if (session.role === "branch_manager") qy = query(collection(db, "security_blocks"), where("branchId", "==", session.branchId || ""));
     else return [];
     const snap = await getDocs(qy);
-    return snap.docs.map((d) => parseSecurityBlock(d.id, d.data())).filter(Boolean).sort((a, b) => b.blockedAt - a.blockedAt);
+    const blocks = snap.docs.map((d) => parseSecurityBlock(d.id, d.data())).filter(Boolean).sort((a, b) => b.blockedAt - a.blockedAt);
+    // v1.2.27: 차량 차단은 '남원BP소팀 · 595호 [남원]'처럼 누구인지 보이게 표시
+    const lookup = await loadVehicleLookupForSecurity(session);
+    for (const b of blocks) decorateSecurityTarget(b, lookup);
+    return blocks;
   } catch (e) { console.warn("listSecurityBlocks", e && e.code); return []; }
 }
 export function canUnlockBlock(block, session) {

@@ -13,6 +13,7 @@ import com.google.firebase.Timestamp
 import java.util.Date
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
@@ -113,6 +114,8 @@ class SafetyRepository(private val appContext: Context? = null) {
     // 마지막 로그인 시도에서 추정된 대상 역할·지사 (자동 차단 기록용, 개인정보 없음)
     private var lastAttemptRole: String = "unknown"
     private var lastAttemptBranchId: String = ""
+    // v1.2.27: 로그인 실패·자동 잠금 기록에 남길 호출부호 (입력값 또는 매칭된 차량 호출부호)
+    private var lastAttemptCallsign: String = ""
     // v1.2.20: 세션 복원이 다른 기기 잠금으로 거부된 경우 로그인 화면에 보여 줄 안내
     var lastRestoreNotice: String? = null
         private set
@@ -293,8 +296,13 @@ class SafetyRepository(private val appContext: Context? = null) {
      *    규칙상 차량 역할은 vehicles 목록 조회가 막혀 PERMISSION_DENIED 가 났습니다.
      *  - 자기 bindings/{uid} 삭제는 규칙상 항상 허용되므로 시도 전에 지워 재입장이 에러 없이 성공하게 합니다.
      */
-    private suspend fun clearOwnBindingBeforeLogin(uid: String) {
-        runCatching { bindingRef(uid).delete().await() }
+    private suspend fun clearOwnBindingBeforeLogin(uid: String): Boolean {
+        // v1.2.27: 실패를 조용히 무시하지 않고 1회 재시도 — 그래도 실패하면 false
+        for (attempt in 0 until 2) {
+            if (runCatching { bindingRef(uid).delete().await() }.isSuccess) return true
+            if (attempt == 0) delay(250)
+        }
+        return false
     }
 
     /**
@@ -326,6 +334,7 @@ class SafetyRepository(private val appContext: Context? = null) {
     ): LoginOutcome {
         lastAttemptRole = "hq"
         lastAttemptBranchId = ""
+        lastAttemptCallsign = ""
         val name = nameInput.trim()
         val phone = PhoneUtils.normalize(phoneInput)
         val pin = pinInput.trim()
@@ -438,7 +447,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         when (outcome) {
             is LoginOutcome.Success -> clearLocalFailures("vehicle")
             is LoginOutcome.Failure -> if (outcome.credentialFailure) {
-                recordLoginFailure("vehicle", lastAttemptRole, lastAttemptBranchId)
+                recordLoginFailure("vehicle", lastAttemptRole, lastAttemptBranchId, lastAttemptCallsign)
             }
         }
         return outcome
@@ -452,7 +461,9 @@ class SafetyRepository(private val appContext: Context? = null) {
     ): LoginOutcome {
         lastAttemptRole = "vehicle"
         lastAttemptBranchId = ""
+        lastAttemptCallsign = ""
         val callsign = callSignInput.trim()
+        lastAttemptCallsign = callsign
         val phone = PhoneUtils.normalize(phoneInput)
         val pin = pinInput.trim()
         if (callsign.isEmpty()) return LoginOutcome.Failure("호출부호를 입력하세요. (예: 592호)", credentialFailure = false)
@@ -465,7 +476,9 @@ class SafetyRepository(private val appContext: Context? = null) {
         } catch (e: Exception) {
             return LoginOutcome.Failure("가입 준비 실패: ${e.message ?: "네트워크를 확인하세요."}")
         }
-        clearOwnBindingBeforeLogin(uid)
+        val cleared = clearOwnBindingBeforeLogin(uid)
+        // v1.2.27: 어느 단계(list · binding · update)에서 권한 오류가 났는지 메시지에 작게 표시
+        var step = "list"
         return try {
             // 1) 사전 등록 대조: 핸드폰번호 + 호출부호
             val snap = col("vehicles").whereEqualTo("phone", phone).whereEqualTo("active", true).get().await()
@@ -490,6 +503,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 )
             }
             lastAttemptBranchId = matched.branchId
+            lastAttemptCallsign = matched.callsign.ifBlank { callsign }
             // v1.2.20: 1차량 = 1기기 잠금 — 이미 다른 기기에 연결된 차량이면 로그인 정보를 넣어도 즉시 차단
             val deviceId = getOrCreateDeviceId()
             if (matched.isDeviceLockedBy(deviceId)) {
@@ -498,6 +512,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             // 1-2) 사전 등록 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
             //      (소팀명은 참고값이며, 비어 있거나 표기가 달라도 가입을 막지 않습니다. 차량 문서의 branchId 가 기준입니다.)
             // 2) 일치 → PIN 검증(설정된 차량만) → 바인딩 생성 → 가입 완료 저장
+            step = "binding"
             val outcome = saveBinding(
                 uid = uid,
                 role = Role.VEHICLE,
@@ -533,7 +548,9 @@ class SafetyRepository(private val appContext: Context? = null) {
                 updates["boundAt"] = now
             }
             // 본인 차량 문서는 바인딩이 생긴 뒤라야 규칙(차량 본인 토큰/가입 필드만 수정)을 통과합니다.
-            val updated = runCatching { col("vehicles").document(matched.id).update(updates).await() }.isSuccess
+            step = "update"
+            val updateErr = runCatching { col("vehicles").document(matched.id).update(updates).await() }.exceptionOrNull()
+            val updated = updateErr == null
             if (!updated && bindNow) {
                 // 다른 기기가 먼저 묶은 경우(경합) → 차단하고 바인딩 정리. 그 밖의 일시 오류는 로그인 유지(세션 복원 때 재시도)
                 val re = runCatching { col("vehicles").document(matched.id).get().await() }.getOrNull()
@@ -543,6 +560,8 @@ class SafetyRepository(private val appContext: Context? = null) {
                     return LoginOutcome.Failure(VEHICLE_DEVICE_LOCKED_MESSAGE, credentialFailure = false)
                 }
             }
+            // v1.2.27: 권한 오류는 숨기지 않고 어느 단계에서 막혔는지 알려 줍니다(다른 일시 오류는 기존처럼 로그인 유지)
+            if (updateErr is FirebaseFirestoreException && updateErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) throw updateErr
             // v1.2.2: 로그인 기록 (vehicle_login_logs) — 실제 로그인 성공 시에만 기록
             runCatching {
                 col("vehicle_login_logs").add(
@@ -556,9 +575,11 @@ class SafetyRepository(private val appContext: Context? = null) {
             LoginOutcome.Success(Session(uid, Role.VEHICLE, matched.callsign, phone, matched.branchId, matched.id))
         } catch (e: Exception) {
             // v1.1.1: 차량 로그인 화면에서 헷달리지 않도록 원인별 안내 (연속 실패 잠금 횟수에는 넣지 않음)
+            // v1.2.27: 어느 단계(list · binding · update)에서 막혔는지 + 간단한 오류 코드를 작게 표시
             if ((e as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                val clearNote = if (!cleared) " · 이전 바인딩 정리 실패" else ""
                 return LoginOutcome.Failure(
-                    "가입 확인 중 일시적인 권한 오류가 발생했습니다. 잠시 후 [가입/입장]을 다시 눌러 주세요. 계속되면 지사팀장에게 문의하세요.",
+                    "가입 확인 중 일시적인 권한 오류가 발생했습니다. 잠시 후 [가입/입장]을 다시 눌러 주세요. 계속되면 지사팀장에게 문의하세요.\n(오류 위치: $step · permission-denied$clearNote)",
                     credentialFailure = false,
                 )
             }
@@ -589,6 +610,7 @@ class SafetyRepository(private val appContext: Context? = null) {
     private suspend fun loginMasterInternal(nameInput: String, phoneInput: String, passwordInput: String): LoginOutcome {
         lastAttemptRole = "master"
         lastAttemptBranchId = ""
+        lastAttemptCallsign = ""
         val name = nameInput.trim()
         val phone = PhoneUtils.normalize(phoneInput)
         val password = passwordInput.trim()
@@ -2577,7 +2599,7 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     /** 연속 실패 누적 → 5회째에 15분 자동 잠금(반복되면 영구 잠금 플래그), 감사 로그·차단 문서 기록 */
-    private suspend fun recordLoginFailure(kind: String, targetRole: String, branchId: String) {
+    private suspend fun recordLoginFailure(kind: String, targetRole: String, branchId: String, callsign: String = "") {
         val uid = auth.currentUser?.uid ?: ""
         val p = securityPrefs()
         var count = 1
@@ -2601,6 +2623,9 @@ class SafetyRepository(private val appContext: Context? = null) {
             }
         }
         val roleForLog = targetRole.ifEmpty { "unknown" }
+        // v1.2.27: 로그인 실패·자동 잠금 기록에 입력/매칭된 호출부호 · 지사 ID 저장
+        val cs = callsign.ifBlank { lastAttemptCallsign }.trim().take(40)
+        val bid = branchId.trim().take(60)
         runCatching {
             writeAuditLog(
                 eventType = if (blockedNow) "auto_lock" else "login_failed",
@@ -2611,6 +2636,8 @@ class SafetyRepository(private val appContext: Context? = null) {
                 } else {
                     "$kind 로그인 실패 ${count}회"
                 },
+                callsign = cs,
+                branchId = bid,
             )
         }
         if (blockedNow) {
@@ -2624,7 +2651,8 @@ class SafetyRepository(private val appContext: Context? = null) {
                             "permanent" to permanent,
                             "active" to true,
                             "targetRole" to roleForLog,
-                            "branchId" to branchId,
+                            "branchId" to bid,
+                            "callsign" to cs,
                         )
                     ).await()
                 }
@@ -2633,19 +2661,22 @@ class SafetyRepository(private val appContext: Context? = null) {
     }
 
     /** 보안 감사 로그 1건 추가 (비밀번호·전화번호 원문 절대 금지 — 역할·사유만) */
-    private suspend fun writeAuditLog(eventType: String, targetRole: String, detail: String) {
+    private suspend fun writeAuditLog(eventType: String, targetRole: String, detail: String, callsign: String = "", branchId: String = "") {
         val uid = auth.currentUser?.uid ?: return
         runCatching {
-            col("security_audit_logs").document().set(
-                hashMapOf(
-                    "createdAt" to System.currentTimeMillis(),
-                    "uid" to uid,
-                    "eventType" to eventType.take(40),
-                    "targetRole" to targetRole.ifEmpty { "unknown" }.take(30),
-                    "detail" to detail.take(300),
-                    "masterRead" to false,
-                )
-            ).await()
+            val data = hashMapOf<String, Any>(
+                "createdAt" to System.currentTimeMillis(),
+                "uid" to uid,
+                "eventType" to eventType.take(40),
+                "targetRole" to targetRole.ifEmpty { "unknown" }.take(30),
+                "detail" to detail.take(300),
+                "masterRead" to false,
+            )
+            val cs = callsign.trim().take(40)
+            val bid = branchId.trim().take(60)
+            if (cs.isNotEmpty()) data["callsign"] = cs
+            if (bid.isNotEmpty()) data["branchId"] = bid
+            col("security_audit_logs").document().set(data).await()
         }
     }
 
@@ -2725,9 +2756,16 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     // -------- security_audit_logs (마스터 전용 조회) --------
 
-    suspend fun listSecurityAuditLogs(limit: Int = 50): List<SecurityAuditLog> =
-        col("security_audit_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
+    suspend fun listSecurityAuditLogs(limit: Int = 50): List<SecurityAuditLog> {
+        val logs = col("security_audit_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
             .documents.mapNotNull { SecurityAuditLog.fromDoc(it) }
+        // v1.2.27: 감사 로그에도 '남원BP소팀 · 595호 [남원]' 표시 (기존 기록은 vehicles.linkedUid 보조 매칭)
+        if (logs.none { it.targetRole == "vehicle" }) return logs
+        val lookupSession = Session(uid = "", role = Role.MASTER, name = "", phone = "")
+        val vehicles = loadSecurityVehicles(lookupSession)
+        val branchNames = loadSecurityBranchNames(lookupSession)
+        return logs.map { decorateSecurityLog(it, vehicles, branchNames) }
+    }
 
     /** 마스터 화면 실시간 보안 알림 구독 (최신 20건) */
     fun observeSecurityAuditLogs(limit: Int = 20): Flow<List<SecurityAuditLog>> = callbackFlow {
@@ -2756,8 +2794,56 @@ class SafetyRepository(private val appContext: Context? = null) {
             Role.BRANCH_MANAGER -> col("security_blocks").whereEqualTo("branchId", session.branchId ?: "")
             else -> return emptyList()
         }
-        return query.get().await().documents.mapNotNull { SecurityBlock.fromDoc(it) }
+        val blocks = query.get().await().documents.mapNotNull { SecurityBlock.fromDoc(it) }
             .sortedByDescending { it.blockedAt }
+        // v1.2.27: 차량 차단은 '남원BP소팀 · 595호 [남원]'처럼 누구인지 보이게 표시
+        if (blocks.none { it.targetRole == "vehicle" }) return blocks
+        val vehicles = loadSecurityVehicles(session)
+        val branchNames = loadSecurityBranchNames(session)
+        return blocks.map { decorateSecurityBlock(it, vehicles, branchNames) }
+    }
+
+    /** v1.2.27: 보안 기록 대상 차량 표시 보강용 차량 목록 (권한 범위: 마스터·본부=전체, 소팀장=본인 지사) */
+    private suspend fun loadSecurityVehicles(session: Session): List<Vehicle> = runCatching {
+        when (session.role) {
+            Role.MASTER, Role.HQ -> col("vehicles").get().await().documents.mapNotNull { Vehicle.fromDoc(it) }
+            Role.BRANCH_MANAGER -> col("vehicles").whereEqualTo("branchId", session.branchId ?: "").get().await()
+                .documents.mapNotNull { Vehicle.fromDoc(it) }
+            else -> emptyList()
+        }
+    }.getOrDefault(emptyList())
+
+    private suspend fun loadSecurityBranchNames(session: Session): Map<String, String> = runCatching {
+        val list: List<Branch> = when (session.role) {
+            Role.MASTER, Role.HQ -> col("branches").get().await().documents.mapNotNull { Branch.fromDoc(it) }
+            Role.BRANCH_MANAGER -> listOfNotNull(getBranch(session.branchId ?: ""))
+            else -> emptyList()
+        }
+        list.associate { it.id to it.displayTeamName }
+    }.getOrDefault(emptyMap())
+
+    private fun decorateSecurityBlock(b: SecurityBlock, vehicles: List<Vehicle>, branchNames: Map<String, String>): SecurityBlock {
+        if (b.targetRole != "vehicle") return b
+        val stored = b.callsign.trim()
+        val vByUid = vehicles.firstOrNull { !it.linkedUid.isNullOrBlank() && it.linkedUid == b.uid }
+        val v = vByUid ?: if (stored.isNotEmpty()) {
+            vehicles.firstOrNull { callSignsMatch(it.callsign, stored) && (b.branchId.isBlank() || it.branchId == b.branchId) }
+        } else null
+        val cs = stored.ifEmpty { v?.callsign ?: "" }
+        val bid = b.branchId.ifBlank { v?.branchId ?: "" }
+        return b.copy(callsign = cs, area = v?.area ?: "", branchName = branchNames[bid] ?: "")
+    }
+
+    private fun decorateSecurityLog(l: SecurityAuditLog, vehicles: List<Vehicle>, branchNames: Map<String, String>): SecurityAuditLog {
+        if (l.targetRole != "vehicle") return l
+        val stored = l.callsign.trim()
+        val vByUid = vehicles.firstOrNull { !it.linkedUid.isNullOrBlank() && it.linkedUid == l.uid }
+        val v = vByUid ?: if (stored.isNotEmpty()) {
+            vehicles.firstOrNull { callSignsMatch(it.callsign, stored) && (l.branchId.isBlank() || it.branchId == l.branchId) }
+        } else null
+        val cs = stored.ifEmpty { v?.callsign ?: "" }
+        val bid = l.branchId.ifBlank { v?.branchId ?: "" }
+        return l.copy(callsign = cs, branchId = bid, area = v?.area ?: "", branchName = branchNames[bid] ?: "")
     }
 
     /**

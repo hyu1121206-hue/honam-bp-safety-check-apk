@@ -80,8 +80,12 @@
            차량: 정기점검 카드·제출기록 상세 [삭제](본인 차량 기록만) → 관리자 현황·집계에도 실시간 반영.
    v1224-1: 긴급 발송 확인 방식 2종 선택(간편 확인: 버튼만 눌러 확인 / 문구 입력 확인: 기본값) ·
            ackMode 저장(urgent_messages.ackMode: "button"|"text") · 차량 긴급 팝업 버튼 모드(입력창 없이 [확인 완료]) ·
-           즉시발송처리 결과 발송 방식 배지(버튼 확인/문구 입력) · 발송 화면 로그아웃 차량 안내 1줄. */
-const CACHE = 'honam-safety-on-pwa-v1226-1';
+           즉시발송처리 결과 발송 방식 배지(버튼 확인/문구 입력) · 발송 화면 로그아웃 차량 안내 1줄.
+   v1227-1: v1.2.27 — 하단 내비 5탭 고정(현황·알림·점검·뉴스·관리) + 상단 세부 탭(소팀장·본부·마스터 공통) ·
+           폰 기종별 시스템 내비바 겹침 방지(viewport-fit=cover · env(safe-area-inset-bottom) · 본문 하단 패딩) ·
+           마스터·본부 보안 잠금/감사 로그에 소팀명·호출부호 [지역] 표시(기존 기록 linkedUid 보조 매칭) ·
+           595호 가입/입장 권한 오류 단계 표시(list/binding/update) + 바인딩 정리 1회 재시도. */
+const CACHE = 'honam-safety-on-pwa-v1227-1';
 const SHELL = [
   './',
   './index.html',
@@ -104,6 +108,7 @@ const SHELL = [
   './js/vehiclecard.js',
   './js/urgent.js',
   './js/adminschedule.js',
+  './js/nav.js',
   './js/app.js',
   './player.html',
   '../assets/icon-192.png',
