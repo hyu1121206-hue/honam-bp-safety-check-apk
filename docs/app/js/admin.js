@@ -99,7 +99,10 @@ export async function renderAdmin(root, { session, onLogout }) {
       contentEl.appendChild(schedHost);
       cleanup = await renderAdminScheduleTab(schedHost, { session, isAlive: () => token === tabToken });
       contentEl.appendChild(el("hr", { class: "divider" }));
-      await renderChecklistEditor(contentEl, {
+      // v1.2.27: 점검 항목 관리는 자기 전용 host 에 그립니다(예전에는 contentEl 을 clear 해서 위 발송 폼이 지워졌음)
+      const checklistHost = el("div", {});
+      contentEl.appendChild(checklistHost);
+      await renderChecklistEditor(checklistHost, {
         session, onlyBranchId: null,
         title: "안전 점검스케줄 · 점검 항목 관리",
         note: "위 폼에서 소팀·차량을 골라 날짜·시각·안전 문구 알림을 발송하고, 여기서는 모든 지사·차량에 공통 적용되는 체크리스트 문항을 관리합니다.",
