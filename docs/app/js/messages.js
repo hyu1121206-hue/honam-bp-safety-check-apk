@@ -34,7 +34,7 @@ function installSection(kind, apkUrl) {
   if (kind === "vehicle_web") {
     return `① 웹앱 바로 열기 (설치 없음 · 모바일키퍼 업무폰 OK):\n${vehicleWebUrl()}\n· Safari·브라우저에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 사용할 수 있습니다.\n· 안드로이드 개인폰은 선택 페이지에서 APK를 받을 수 있습니다: ${SELECT_PAGE_URL}`;
   }
-  return `① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n${SELECT_PAGE_URL}\n· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n· 아이폰·모바일키퍼 업무폰(차량): [차량 기사님용 웹앱 열기] 버튼 → 홈 화면에 추가\n(안드로이드 APK 직다운: ${url})`;
+  return `① 설치·접속 (안드로이드·아이폰·업무폰 선택):\n${SELECT_PAGE_URL}\n· 안드로이드(관리자·개인폰 권장): [안드로이드 앱 다운로드] 버튼 → APK 설치\n· 아이폰·모바일키퍼 업무폰(차량): [차량 BP용 웹앱 열기] 버튼 → 홈 화면에 추가\n(안드로이드 APK 직다운: ${url})`;
 }
 
 function joinStepSection(kind, deepLink, tabLabel) {

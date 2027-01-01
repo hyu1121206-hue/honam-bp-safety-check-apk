@@ -1302,10 +1302,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       · 팝업 안내 "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다."
       · localStorage 세션 · bindings/{uid} · 웹 푸시 구독 해제 → 로그인 화면으로 강제 이동 */
   let forceLoggedOut = false;
-  const handleVehicleRevoked = () => {
+  const handleVehicleRevoked = (title = "차량 등록 해제", msg = "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다.", hint = "다시 이용하려면 지사팀장에게 차량 재등록을 요청하세요.") => {
     if (forceLoggedOut) return;
     forceLoggedOut = true;
-    const msg = "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다.";
     (async () => {
       try { await disableWebPush(); } catch {}
       try { await core.forceLogoutVehicle(msg); } catch {}
@@ -1315,10 +1314,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         try { toast(msg, "error"); } catch {}
         try {
           showModal({
-            title: "차량 등록 해제",
+            title,
             body: el("div", {}, [
               el("div", { style: { fontWeight: "700" }, text: msg }),
-              el("div", { class: "small muted mt6", text: "다시 이용하려면 지사팀장에게 차량 재등록을 요청하세요." }),
+              el("div", { class: "small muted mt6", text: hint }),
             ]),
             actions: [{ label: "확인", kind: "primary" }],
             dismissable: false,
@@ -1327,8 +1326,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       }, 80);
     })();
   };
+  // v1.2.20: 1차량 = 1기기 잠금 — 이 기기 deviceId 로 고정되어 있는데 다른 기기 값으로 바뀌면(소팀장 [기기 초기화] 후 다른 기기가 먼저 묶음) 즉시 로그아웃 + 안내
+  const myDeviceId = core.getDeviceId();
   const unsubVehicleDoc = core.observeVehicle(vehicleId, (v) => {
-    if (!v || v.active !== true) handleVehicleRevoked();
+    if (!v || v.active !== true) { handleVehicleRevoked(); return; }
+    if (v.boundDeviceId && v.boundDeviceId !== myDeviceId) {
+      handleVehicleRevoked("기기 연결 해제", core.VEHICLE_DEVICE_LOCKED_MESSAGE, "이 기기에서는 더 이상 사용할 수 없습니다. 기기를 바꾸셨다면 소팀장에게 [기기 초기화]를 요청해 주세요.");
+    }
   });
 
   await load();

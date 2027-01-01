@@ -444,6 +444,10 @@ service cloud.firestore {
 
       // v1.2.2: 차량 본인은 가입·로그인 상태 필드까지 수정 가능 (join.lua 와 동일 — 바인딩이 살아 있을 때만)
       // v1.2.18: 관리자 수정 시에도 contactPhone 은 null/빈 문자열 또는 숫자(0으로 시작, 8~11자리)만 허용
+      // v1.2.20: 1차량 = 1기기 잠금 —
+      //   · 차량 본인: boundDeviceId 가 비어 있을 때 최초 1회만 문자열 deviceId(8~64자) + boundAt(양수) 설정 허용.
+      //     이미 값이 고정된 뒤의 다른 기기 값 덮어쓰기·비우기(null)는 DENY.
+      //   · 소팀장/본부/마스터: 위 canManageBranch 관리자 분기로 boundDeviceId=null · boundAt=null 초기화 허용.
       allow update: if (canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()))
             && (request.resource.data.get('contactPhone', null) == null
                 || (request.resource.data.contactPhone is string
@@ -453,7 +457,22 @@ service cloud.firestore {
             && vehicleId == vehicleOf()
             && request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName',
-                           'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs']));
+                           'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs',
+                           'boundDeviceId', 'boundAt'])
+            && (
+              // ① 기기 고정 필드를 건드리지 않는 일반 업데이트
+              request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName',
+                           'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs'])
+              ||
+              // ② 최초 1회 기기 고정 — 기존 boundDeviceId 가 없거나 빈 값일 때만
+              ((resource.data.get('boundDeviceId', null) == null || resource.data.get('boundDeviceId', null) == '')
+                && request.resource.data.get('boundDeviceId', null) is string
+                && request.resource.data.get('boundDeviceId', '') != ''
+                && request.resource.data.get('boundDeviceId', '').matches('^[A-Za-z0-9._-]{8,64}$')
+                && request.resource.data.get('boundAt', null) is int
+                && request.resource.data.get('boundAt', 0) > 0)
+            ));
 
       allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
     }

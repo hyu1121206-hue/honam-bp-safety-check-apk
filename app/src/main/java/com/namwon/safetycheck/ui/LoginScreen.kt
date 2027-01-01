@@ -445,7 +445,8 @@ fun LoginScreen(
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 "지사팀장이 등록한 [호출부호 + 핸드폰번호]와 일치하는 차량은 별도 승인 없이 바로 입장·사용됩니다.\n" +
-                                    "일치하지 않거나 비활성화된 차량은 가입이 차단됩니다. (무료 기본 모드: 사전 등록 데이터 대조 + 선택 PIN)",
+                                    "일치하지 않거나 비활성화된 차량은 가입이 차단됩니다. (무료 기본 모드: 사전 등록 데이터 대조 + 선택 PIN)\n" +
+                                    "한 차량은 처음 로그인한 기기 1대에만 연결됩니다. 기기를 바꿘다면 소팀장에게 [기기 초기화]를 요청하세요.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

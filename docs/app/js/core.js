@@ -18,7 +18,10 @@ import {
   formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidContactPhone, isValidDate,
   isValidTime, parseMinutes, formatMinutes, nowMinutes, today, plusDays, minusDay, monthKey,
   plusMonths, daysOfMonth, pinHash, phoneHash, passwordHash, routeError, monthDateFilter,
+  VEHICLE_DEVICE_LOCKED_MESSAGE, isVehicleDeviceLocked, needsVehicleDeviceBind,
 } from "./util.js";
+// v1.2.20: 다른 기기 잠금 안내 문구는 화면(vehicle.js 등)에서도 그대로 씁니다.
+export { VEHICLE_DEVICE_LOCKED_MESSAGE };
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -34,6 +37,10 @@ const TAB_SESSION_KEY = "honam_tab_session_active";
 // v1.2.0 최종 정책: 한 번 로그인하면 자동 로그인 체크 여부와 무관하게 localStorage 에 세션 유지 —
 //   [로그아웃] 버튼을 눌렀을 때만 지웁니다. (평문 비밀번호·PIN 은 저장하지 않음 — bindings/{uid} 로만 복원 확인)
 const LOCAL_SESSION_KEY = "honam_session_active";
+// v1.2.20: 1차량 = 1기기 잠금 — 이 기기/브라우저에 지속 저장되는 고유 deviceId 와 다른 기기 차단 안내 키
+const DEVICE_ID_KEY = "honam_device_id";
+const DEVICE_LOCKED_NOTICE_KEY = "honam_device_locked_notice";
+let memoryDeviceId = "";
 const MAX_FAILS = 5;
 const AUTO_LOCK_MINUTES = 15;
 
@@ -55,6 +62,32 @@ export function isTabSessionActive() { try { return sessionStorage.getItem(TAB_S
 export function markLocalSessionActive() { try { localStorage.setItem(LOCAL_SESSION_KEY, "1"); localStorage.setItem(TAB_SESSION_KEY, "1"); } catch {} }
 export function clearLocalSession() { try { localStorage.removeItem(LOCAL_SESSION_KEY); } catch {} }
 export function isLocalSessionActive() { try { return localStorage.getItem(LOCAL_SESSION_KEY) === "1"; } catch { return false; } }
+
+/* ---------------- v1.2.20: 1차량 = 1기기 잠금 ---------------- */
+/** 이 기기(브라우저) 고유 deviceId — localStorage 에 UUID 로 지속 저장(처음 한 번만 생성) */
+export function getDeviceId() {
+  try {
+    const saved = localStorage.getItem(DEVICE_ID_KEY);
+    if (saved && /^[A-Za-z0-9._-]{8,64}$/.test(saved)) return saved;
+    let id;
+    try { id = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") ? crypto.randomUUID() : ""; } catch { id = ""; }
+    if (!id) id = "dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+    localStorage.setItem(DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    if (!memoryDeviceId) memoryDeviceId = "dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+    return memoryDeviceId;
+  }
+}
+/** 세션 복원 중 다른 기기 잠금으로 로그아웃한 경우 로그인 화면에 보여 줄 안내 보관 */
+export function setDeviceLockedNotice(msg) { try { sessionStorage.setItem(DEVICE_LOCKED_NOTICE_KEY, String(msg || "")); } catch {} }
+export function takeDeviceLockedNotice() {
+  try {
+    const v = sessionStorage.getItem(DEVICE_LOCKED_NOTICE_KEY);
+    if (v) sessionStorage.removeItem(DEVICE_LOCKED_NOTICE_KEY);
+    return v || null;
+  } catch { return null; }
+}
 
 export function loadRememberedLogin() {
   const p = loginPrefs();
@@ -118,6 +151,9 @@ export function parseVehicle(id, d) {
     isLoggedIn: safeBool(d.isLoggedIn) === true,
     lastLoginAtMs: safeLong(d.lastLoginAtMs), lastLogoutAtMs: safeLong(d.lastLogoutAtMs),
     webPush: safeBool(d.webPush) === true,
+    // v1.2.20: 1차량 = 1기기 잠금 — 최초 로그인한 기기의 deviceId (비어 있으면 아직 미연결)
+    boundDeviceId: safeStr(d.boundDeviceId) || "",
+    boundAt: safeLong(d.boundAt),
   };
   v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
   // v1.2.2: 호출부호와 대상자 이름이 같은 경우(예: 590호 [남원] · 590호) 중복 표기 제거 → 한 번만 표시
@@ -644,11 +680,52 @@ export async function restoreSession() {
     const session = { uid, role, name, phone, branchId: safeStr(bd.branchId), vehicleId: safeStr(bd.vehicleId) };
     let valid = true;
     try { valid = await isSessionStillValid(session); } catch { valid = true; }
-    if (valid) return session;
+    if (valid) {
+      // v1.2.20: 차량은 세션 복원 때도 1차량=1기기 잠금 확인 — 비어 있으면 이 기기로 묶고, 다른 기기면 즉시 로그아웃 + 안내
+      if (session.role === "vehicle") {
+        const dev = await ensureVehicleDevice(session.vehicleId);
+        if (!dev.ok) {
+          if (dev.notice) setDeviceLockedNotice(dev.notice);
+          await deleteDoc(bindingRef(uid)).catch(() => {});
+          await signOut(auth).catch(() => {});
+          return null;
+        }
+      }
+      return session;
+    }
     await deleteDoc(bindingRef(uid)).catch(() => {});
     await signOut(auth).catch(() => {});
     return null;
   } catch { return null; }
+}
+
+/**
+ * v1.2.20: 차량 세션의 1차량=1기기 잠금 확인.
+ *  · boundDeviceId 가 비어 있으면 현재 기기 deviceId 로 최초 1회 고정(규칙도 최초 1회만 허용)
+ *  · 이미 다른 기기에 고정되어 있으면 { ok:false, notice } → 즉시 로그아웃
+ *  · 문서가 없으면 { ok:false }(차량 삭제 등) · 일시적 네트워크 오류는 세션 유지
+ */
+async function ensureVehicleDevice(vehicleId) {
+  if (!vehicleId) return { ok: false, notice: "" };
+  const deviceId = getDeviceId();
+  let snap = null;
+  try { snap = await getDoc(doc(db, "vehicles", vehicleId)); } catch { return { ok: true }; }
+  if (!snap.exists()) return { ok: false, notice: "" };
+  const v = parseVehicle(snap.id, snap.data());
+  if (!v) return { ok: false, notice: "" };
+  if (isVehicleDeviceLocked(v.boundDeviceId, deviceId)) return { ok: false, notice: VEHICLE_DEVICE_LOCKED_MESSAGE };
+  if (needsVehicleDeviceBind(v.boundDeviceId)) {
+    try {
+      await updateDoc(doc(db, "vehicles", vehicleId), { boundDeviceId: deviceId, boundAt: Date.now(), updatedAt: serverTimestamp() });
+    } catch {
+      // 다른 기기가 먼저 묶었을 수 있음 → 다시 확인
+      const re = await getDoc(doc(db, "vehicles", vehicleId)).catch(() => null);
+      const rv = re && re.exists() ? parseVehicle(re.id, re.data()) : null;
+      if (rv && isVehicleDeviceLocked(rv.boundDeviceId, deviceId)) return { ok: false, notice: VEHICLE_DEVICE_LOCKED_MESSAGE };
+      // 그 밖의 오류(오프라인 등)는 세션 유지 — 다음 세션 복원 때 다시 시도
+    }
+  }
+  return { ok: true };
 }
 
 async function isSessionStillValid(s) {
@@ -881,17 +958,38 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
       return { ok: false, message: "지사팀장이 등록한 호출부호·핸드폰번호와 일치하지 않습니다.\n관리자에 의해 차량 등록이 해제(삭제)된 경우 로그인할 수 없습니다. 팀장님께 확인해 주세요." };
     }
     lastAttemptBranchId = matched.branchId;
+    // v1.2.20: 1차량 = 1기기 잠금 — 이미 다른 기기에 연결된 차량이면 로그인 정보를 넣어도 즉시 차단
+    const deviceId = getDeviceId();
+    if (isVehicleDeviceLocked(matched.boundDeviceId, deviceId)) {
+      return { ok: false, credentialFailure: false, message: VEHICLE_DEVICE_LOCKED_MESSAGE };
+    }
     // 사전 등록된 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
     // (소팀명은 참고값이며 비어 있거나 표기가 달라도 막지 않습니다. 차량 문서의 branchId 가 기준입니다. active=false 차량은 위 쿼리에서 이미 제외)
     const outcome = await saveBinding(uid, "vehicle", matched.callsign, phone, matched.branchId, matched.id, matched.pinHash, pin);
     if (!outcome.ok) return outcome;
     // v1.2.2: 웹앱 로그인도 '가입 완료'로 인정 — joinedAtMs · linkedUid · isLoggedIn · lastLoginAtMs 갱신 + 로그인 기록
+    // v1.2.20: 처음 로그인하는 기기 1대를 이 차량에 고정(boundDeviceId · boundAt) — 이후 다른 기기 로그인은 차단
     const now = Date.now();
-    await updateDoc(doc(db, "vehicles", matched.id), {
+    const bindNow = needsVehicleDeviceBind(matched.boundDeviceId);
+    const patch = {
       registered: true, registeredAt: matched.registeredAt || now,
       joinedAtMs: matched.joinedAtMs || now, linkedUid: uid,
       isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    };
+    if (bindNow) { patch.boundDeviceId = deviceId; patch.boundAt = now; }
+    try {
+      await updateDoc(doc(db, "vehicles", matched.id), patch);
+    } catch {
+      if (bindNow) {
+        // 다른 기기가 먼저 묶은 경우(경합) → 차단하고 바인딩 정리. 그 밖의 일시 오류는 로그인 유지(세션 복원 때 재시도)
+        const re = await getDoc(doc(db, "vehicles", matched.id)).catch(() => null);
+        const rv = re && re.exists() ? parseVehicle(re.id, re.data()) : null;
+        if (rv && isVehicleDeviceLocked(rv.boundDeviceId, deviceId)) {
+          await deleteDoc(bindingRef(uid)).catch(() => {});
+          return { ok: false, credentialFailure: false, message: VEHICLE_DEVICE_LOCKED_MESSAGE };
+        }
+      }
+    }
     await addVehicleLoginLog({ branchId: matched.branchId, vehicleId: matched.id, callsign: matched.callsign, action: "login", platform: "web", atMs: now }).catch(() => {});
     return { ok: true, session: { uid, role: "vehicle", name: matched.callsign, phone, branchId: matched.branchId, vehicleId: matched.id } };
   } catch (e) {
@@ -1247,6 +1345,8 @@ export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput,
       data.registered = false; data.registeredAt = null; data.fcmToken = null;
       // v1.2.2: 번호가 바뀌면 새 번호로 다시 가입해야 하므로 로그인 상태·가입 정보 초기화
       data.joinedAtMs = null; data.linkedUid = null; data.isLoggedIn = false; data.lastLoginAtMs = null;
+      // v1.2.20: 번호가 바뀌면 새 번호로 다시 로그인하므로 기기 고정도 해제
+      data.boundDeviceId = null; data.boundAt = null;
     }
     await setDoc(ref, data, { merge: true });
     // v1.2.14: 방금 지정한 PIN 평문을 가입 안내 문자에만 쓸 수 있도록 새 문서 id를 돌려줍니다(저장은 pinHash만).
@@ -1256,6 +1356,19 @@ export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput,
 export async function deleteVehicle(vehicleId) {
   try { await deleteDoc(doc(db, "vehicles", vehicleId)); return { ok: true }; }
   catch (e) { return { ok: false, message: routeError(e) }; }
+}
+/**
+ * v1.2.20: [기기 초기화] — 소팀장/본부/마스터가 차량의 1기기 고정을 해제합니다.
+ *  boundDeviceId=null · boundAt=null · isLoggedIn=false 로 초기화해 다음 로그인하는 기기 1대로 다시 고정됩니다.
+ */
+export async function resetVehicleDevice(vehicleId) {
+  try {
+    if (!vehicleId) throw new Error("차량 정보가 없습니다.");
+    await updateDoc(doc(db, "vehicles", vehicleId), {
+      boundDeviceId: null, boundAt: null, isLoggedIn: false, lastLogoutAtMs: Date.now(), updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
 /* ---------------- 체크리스트 항목 ---------------- */

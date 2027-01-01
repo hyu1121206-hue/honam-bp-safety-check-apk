@@ -5,6 +5,10 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** v1.2.20: 1차량 = 1기기 잠금 — 이미 다른 기기에 고정된 차량을 로그인·세션 복원할 때 보여 주는 안내(웹 util.js 와 같은 문구) */
+const val VEHICLE_DEVICE_LOCKED_MESSAGE =
+    "이미 다른 기기에 연결된 차량입니다. 기기를 바꾸셨다면 소팀장에게 [기기 초기화]를 요청해 주세요."
+
 /**
  * Firestore 문서 필드 읽기 안전 헬퍼 (v1.0.5).
  *
@@ -293,7 +297,20 @@ data class Vehicle(
     val lastLoginAtMs: Long? = null,
     val lastLogoutAtMs: Long? = null,
     val webPush: Boolean = false,
+    /** v1.2.20: 1차량 = 1기기 잠금 — 최초 로그인한 기기의 deviceId(비어 있으면 아직 미연결) */
+    val boundDeviceId: String = "",
+    val boundAt: Long? = null,
 ) {
+    /** v1.2.20: 다른 기기에 고정되어 이 기기로는 로그인·사용할 수 없는 상태인지 (웹 isVehicleDeviceLocked 와 동일) */
+    fun isDeviceLockedBy(currentDeviceId: String): Boolean {
+        val bound = boundDeviceId.trim()
+        val mine = currentDeviceId.trim()
+        return bound.isNotEmpty() && bound != mine
+    }
+
+    /** v1.2.20: 최초 1회 기기 고정이 필요한지 — boundDeviceId 가 비어 있으면 지금 기기로 묶는다 */
+    val needsDeviceBind: Boolean
+        get() = boundDeviceId.trim().isEmpty()
     /** 예: "592호 [무주]" */
     val displayCallSign: String
         get() {
@@ -348,6 +365,9 @@ data class Vehicle(
                 lastLoginAtMs = doc.safeLong("lastLoginAtMs"),
                 lastLogoutAtMs = doc.safeLong("lastLogoutAtMs"),
                 webPush = doc.safeBool("webPush") ?: false,
+                // v1.2.20: 1차량 = 1기기 잠금
+                boundDeviceId = doc.safeString("boundDeviceId") ?: "",
+                boundAt = doc.safeLong("boundAt"),
             )
         }
     }

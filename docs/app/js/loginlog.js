@@ -12,6 +12,11 @@ export function vehicleJoinPill(v) {
 export function vehicleLoginPill(v) {
   return v.isLoggedIn ? Pill.loginOn("● 로그인됨") : Pill.loginOff("● 미로그인");
 }
+/** v1.2.20: 1차량 = 1기기 잠금 배지 — 기기 고정됨(초록) / 기기 미연결(회색) */
+export function vehicleDevicePill(v) {
+  const bound = !!(v && String(v.boundDeviceId || "").trim());
+  return bound ? Pill.green("기기 고정됨") : Pill.gray("기기 미연결");
+}
 
 /** 로그인 배지 옆 시각 — 로그인 중이면 최근 접속 시각, 아니면 최근 로그아웃/마지막 로그인 시각 */
 export function vehicleLoginMeta(v) {

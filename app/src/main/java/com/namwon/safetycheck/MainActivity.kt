@@ -110,7 +110,12 @@ class MainActivity : ComponentActivity() {
                     // 자동 로그인 체크박스가 켜져 있고, 서버 bindings/{uid} 가 유효할 때만 세션을 복원해
                     // 로그인 화면을 건너뜁니다. 체크가 꺼져 있으면 항상 로그인 화면부터 시작합니다.
                     session = if (runCatching { repo.isAutoLoginEnabled() }.getOrDefault(true)) {
-                        repo.restoreSession()
+                        val restored = repo.restoreSession()
+                        // v1.2.20: 세션 복원 중 다른 기기 잠금으로 로그아웃된 경우 로그인 화면 배너로 안내
+                        if (restored == null) {
+                            runCatching { repo.consumeRestoreNotice() }.getOrNull()?.let { loginNotice = it }
+                        }
+                        restored
                     } else null
                     loading = false
                 }

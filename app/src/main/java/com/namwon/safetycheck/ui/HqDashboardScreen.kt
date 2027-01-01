@@ -156,10 +156,14 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var branchFilter by remember { mutableStateOf("all") }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
+    // v1.2.20: [기기 초기화] 완료 안내 (초록 배너)
+    var info by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
     // v1.2.2: [로그인 기록] 팝업 대상 차량
     var logTarget by remember { mutableStateOf<Vehicle?>(null) }
+    // v1.2.20: 1차량 = 1기기 잠금 — 본부/마스터 [기기 초기화] 확인 다이얼로그 대상 차량
+    var resetTarget by remember { mutableStateOf<Vehicle?>(null) }
     val scope = rememberCoroutineScope()
     var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
     var csvBusy by remember { mutableStateOf(false) }
@@ -316,6 +320,7 @@ fun HqOverviewTab(repo: SafetyRepository) {
         }
         Spacer(Modifier.height(8.dp))
         MessageBanner(message)
+        MessageBanner(info, isError = false)
         if (loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
@@ -535,6 +540,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
                             inspections = inspections.filter { it.vehicleId == v.id },
                             onLoginLog = { logTarget = v },
                             onPhotoZoom = { zoomPhoto = it },
+                            // v1.2.20: 현황 차량 카드에서 본부/마스터도 [기기 초기화] 가능
+                            onResetDevice = { resetTarget = v },
                         )
                     }
                 }
@@ -547,6 +554,26 @@ fun HqOverviewTab(repo: SafetyRepository) {
         PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
     }
     logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
+    // v1.2.20: [기기 초기화] — 기기 고정을 해제해 다음 로그인하는 기기 1대로 다시 고정
+    resetTarget?.let { v ->
+        AlertDialog(
+            onDismissRequest = { resetTarget = null },
+            title = { Text("기기 초기화") },
+            text = { Text("이 차량의 기기 연결을 초기화합니다. 다음 로그인하는 기기 1대로 다시 고정됩니다.") },
+            confirmButton = {
+                Button(onClick = {
+                    val target = v
+                    resetTarget = null
+                    scope.launch {
+                        repo.resetVehicleDevice(target.id)
+                            .onSuccess { info = "기기 연결을 초기화했습니다. 다음 로그인하는 기기 1대로 다시 고정됩니다."; message = null }
+                            .onFailure { message = it.message ?: "기기 초기화 실패"; info = null }
+                    }
+                }) { Text("기기 초기화", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { resetTarget = null }) { Text("취소") } },
+        )
+    }
 }
 
 // =====================================================================

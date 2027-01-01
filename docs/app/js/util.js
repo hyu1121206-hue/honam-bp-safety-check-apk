@@ -319,6 +319,18 @@ export function displayTarget(callsign, area) {
   const base = formatCallSign(callsign);
   return area ? `${base} [${area}]` : base;
 }
+/* ---------------- v1.2.20: 1차량 = 1기기 잠금 판정 (Android Models.kt 와 동일 규칙) ---------------- */
+export const VEHICLE_DEVICE_LOCKED_MESSAGE = "이미 다른 기기에 연결된 차량입니다. 기기를 바꾸셨다면 소팀장에게 [기기 초기화]를 요청해 주세요.";
+/** 이미 다른 기기에 고정된 차량인지 — boundDeviceId 가 있고 현재 기기와 다르면 로그인·세션 차단 */
+export function isVehicleDeviceLocked(boundDeviceId, deviceId) {
+  const bound = String(boundDeviceId || "").trim();
+  const mine = String(deviceId || "").trim();
+  return !!bound && bound !== mine;
+}
+/** 최초 1회 기기 고정이 필요한지 — boundDeviceId 가 비어 있으면 지금 기기로 묶는다 */
+export function needsVehicleDeviceBind(boundDeviceId) {
+  return !String(boundDeviceId || "").trim();
+}
 export function isConfirmValid(input) { return String(input || "").replace(/\s/g, "") === CONFIRM_TEXT; }
 export function isConfirmTextValid(input) { return String(input || "").replace(/\s/g, "") === CONFIRM_TEXT; }
 export function normalizeSafetyMessages(list) {

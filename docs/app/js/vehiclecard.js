@@ -8,7 +8,7 @@ import {
 import * as core from "./core.js";
 import { buildRoundBadges, vehicleStatusBadge, roundsOfVehicle } from "./rounds.js";
 import { buildVehicleInspectionBadges } from "./inspection.js";
-import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
+import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 
 /** 예정/발송/확인(앱 열기) 시각 — 안전메시지 체크 구역 한 줄 서브 정보 */
 export function buildScheduleSubInfo(schedules, vehicle, receipt) {
@@ -36,6 +36,8 @@ export function buildScheduleSubInfo(schedules, vehicle, receipt) {
  */
 export function buildVehicleCardSections(vehicle, {
   branchId, date, branchName = "", schedules = [], submissions = [], receipt = null, newsView = null, inspections = [],
+  // v1.2.20: 소팀장/본부/마스터 [기기 초기화] — 함수를 넘길 때만 버튼 표시
+  onResetDevice = null,
 }) {
   const wrap = el("div", { class: "v-card" });
   const subs = submissions || [];
@@ -49,7 +51,7 @@ export function buildVehicleCardSections(vehicle, {
   // ---- ① 헤더 줄: [호출부호] + 가입·로그인 배지 + 우측 상태 배지 · [로그인 기록] · [전화] ----
   const main = el("div", { class: "v-head-main" }, [
     el("strong", { class: "v-title", text: vehicleTitle(vehicle) }),
-    el("div", { class: "v-pills" }, [vehicleJoinPill(vehicle), vehicleLoginPill(vehicle)]),
+    el("div", { class: "v-pills" }, [vehicleJoinPill(vehicle), vehicleLoginPill(vehicle), vehicleDevicePill(vehicle)]),
   ]);
   const loginMeta = vehicleLoginMeta(vehicle);
   if (loginMeta) main.appendChild(el("div", { class: "v-meta", text: loginMeta }));
@@ -59,6 +61,11 @@ export function buildVehicleCardSections(vehicle, {
     el("span", { class: `pill ${status.cls}`, text: status.text }),
     el("div", { class: "v-actions" }, [
       loginLogButton(vehicle, branchId, { class: "btn btn-outline btn-sm" }),
+      // v1.2.20: 1차량 = 1기기 잠금 — 본부/마스터도 현황 카드에서 기기 고정을 초기화할 수 있습니다.
+      onResetDevice ? el("button", {
+        type: "button", class: "btn btn-outline btn-sm", text: "기기 초기화", disabled: !vehicle.boundDeviceId,
+        on: { click: () => onResetDevice(vehicle) },
+      }) : null,
       el("a", {
         class: "icon-btn", href: `tel:${callPhoneOf(vehicle)}`, text: "📞",
         "aria-label": `${vehicleTitle(vehicle)} 전화`, title: vehicle.contactPhone ? "전화 (통화 가능 번호)" : "전화",

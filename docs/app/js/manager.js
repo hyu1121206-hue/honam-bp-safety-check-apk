@@ -14,7 +14,7 @@ import { renderSecurityBlocksTab } from "./security.js";
 import { openSendLinkModal, buildVehicleMessage } from "./messages.js";
 import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
-import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
+import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { roundsOfVehicle, roundStatusSummary } from "./rounds.js";
 import { buildVehicleCardSections } from "./vehiclecard.js";
 import { renderAdminNewsTab } from "./news.js";
@@ -928,7 +928,7 @@ export async function renderManager(root, { session, onLogout }) {
           el("div", { class: "small muted", text: "블루넷(로그인): " + prettyPhone(v.phone) }),
           v.contactPhone ? el("div", { class: "small", style: { fontWeight: "700", color: "var(--royal)" }, text: "통화: " + prettyPhone(v.contactPhone) }) : null,
           el("div", { class: "row row-wrap mt6" }, [
-            vehicleJoinPill(v), vehicleLoginPill(v), v.pinHash ? Pill.gray("PIN 있음") : Pill.gray("PIN 없음"), !v.active ? Pill.gray("사용 안 함") : null,
+            vehicleJoinPill(v), vehicleLoginPill(v), vehicleDevicePill(v), v.pinHash ? Pill.gray("PIN 있음") : Pill.gray("PIN 없음"), !v.active ? Pill.gray("사용 안 함") : null,
           ]),
           loginMeta ? el("div", { class: "small muted mt6", text: loginMeta }) : null,
           v.registeredAt ? el("div", { class: "small muted", text: "가입일 " + formatStamp(v.registeredAt) }) : null,
@@ -941,6 +941,15 @@ export async function renderManager(root, { session, onLogout }) {
             kinds: [], initialKind: "vehicle_web",
           }), "primary", { class: "btn btn-primary btn-sm grow" }),
           loginLogButton(v, branchId, { class: "btn btn-outline btn-sm" }),
+          // v1.2.20: 1차량 = 1기기 잠금 — 기기를 바꿄을 때 소팀장이 고정을 해제(다음 로그인 기기 1대로 재고정)
+          button("기기 초기화", async () => {
+            if (!v.boundDeviceId) { toast("아직 연결된 기기가 없습니다.", "info"); return; }
+            const ok = await confirmDialog("기기 초기화", "이 차량의 기기 연결을 초기화합니다. 다음 로그인하는 기기 1대로 다시 고정됩니다.", { okLabel: "기기 초기화" });
+            if (!ok) return;
+            const r = await core.resetVehicleDevice(v.id);
+            if (r.ok) { toast("기기 연결을 초기화했습니다.", "ok"); info = "기기 연결을 초기화했습니다. 다음 로그인하는 기기 1대로 다시 고정됩니다."; message = null; await reload(); }
+            else { message = r.message || "기기 초기화 실패"; render(); }
+          }, "outline", { class: "btn btn-outline btn-sm", disabled: !v.boundDeviceId }),
           button("수정", () => openVehicleDialog(v, async (id, justPin) => { rememberPin(id || v.id, justPin); await reload(); info = "차량 정보를 수정했습니다."; render(); }), "outline", { class: "btn btn-outline btn-sm" }),
           button("삭제", async () => {
             const ok = await confirmDialog("차량 삭제", `'${v.displayCallSign}' 차량을 삭제할까요?\n지금까지의 제출 기록은 남지만, 이 차량은 더 이상 로그인·알림을 받을 수 없습니다.`, { okLabel: "삭제", danger: true });

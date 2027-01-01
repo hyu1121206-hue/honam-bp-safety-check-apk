@@ -372,6 +372,20 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
             receipt: receiptByVehicle.get(v.id) || null,
             newsView: newsViewByVehicle.get(v.id) || null,
             inspections: inspByVehicle.get(v.id) || [],
+            // v1.2.20: 본부/마스터 [기기 초기화] — 1차량=1기기 고정 해제(다음 로그인 기기 1대로 재고정)
+            onResetDevice: async (veh) => {
+              if (!veh || !veh.boundDeviceId) return;
+              const ok = await confirmDialog("기기 초기화", "이 차량의 기기 연결을 초기화합니다. 다음 로그인하는 기기 1대로 다시 고정됩니다.", { okLabel: "기기 초기화" });
+              if (!ok) return;
+              const r = await core.resetVehicleDevice(veh.id);
+              if (!r.ok) { toast(r.message || "기기 초기화 실패", "error"); return; }
+              toast("기기 연결을 초기화했습니다.", "ok");
+              const list = state.vehiclesByBranch.get(branch.id) || [];
+              const next = new Map(state.vehiclesByBranch);
+              next.set(branch.id, list.map((x) => (x.id === veh.id ? { ...x, boundDeviceId: "", boundAt: null, isLoggedIn: false } : x)));
+              state.vehiclesByBranch = next;
+              render();
+            },
           });
           c.appendChild(el("div", { class: "item" }, [vCard]));
         }

@@ -112,6 +112,7 @@ import com.namwon.safetycheck.data.SafetyRound
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
+import com.namwon.safetycheck.data.VEHICLE_DEVICE_LOCKED_MESSAGE
 import com.namwon.safetycheck.data.WEATHER_OPTIONS
 import com.namwon.safetycheck.data.isConfirmTextValid
 import com.namwon.safetycheck.util.PhotoUtils
@@ -289,14 +290,22 @@ fun VehicleChecklistScreen(
     }
 
     // v1.2.4: 내 차량 문서 실시간 구독 — 관리자가 차량을 삭제·비활성화하면 즉시 강제 로그아웃
+    // v1.2.20: 1차량 = 1기기 잠금 — 내 기기로 고정된 차량이 다른 기기 값으로 바뀌면(소팀장 [기기 초기화] 후 다른 기기가 먼저 묶음)
+    //          즉시 강제 로그아웃 + '이미 다른 기기에 연결된 차량입니다...' 안내
     var vehicleRevoked by remember { mutableStateOf(false) }
+    val myDeviceId = remember { runCatching { repo.getOrCreateDeviceId() }.getOrDefault("") }
     LaunchedEffect(vehicleId) {
         val vid = vehicleId ?: return@LaunchedEffect
         runCatching {
             repo.observeVehicleDocument(vid).collect { v ->
-                if (!vehicleRevoked && (v == null || !v.active)) {
+                if (vehicleRevoked) return@collect
+                val msg = when {
+                    v == null || !v.active -> "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다."
+                    myDeviceId.isNotEmpty() && v.isDeviceLockedBy(myDeviceId) -> VEHICLE_DEVICE_LOCKED_MESSAGE
+                    else -> null
+                }
+                if (msg != null) {
                     vehicleRevoked = true
-                    val msg = "관리자에 의해 차량 등록이 해제(삭제)되어 로그아웃되었습니다."
                     val cb = onForceLogout
                     if (cb != null) cb(msg) else onLogout()
                 }

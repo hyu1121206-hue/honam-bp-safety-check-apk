@@ -53,6 +53,13 @@ private const val KEY_VEHICLE_CALLSIGN = "remember_vehicle_callsign"
 private const val KEY_VEHICLE_PHONE = "remember_vehicle_phone"
 private const val KEY_MASTER_NAME = "remember_master_name"
 private const val KEY_MASTER_PHONE = "remember_master_phone"
+// v1.2.20: 1차량 = 1기기 잠금 — 이 기기에 지속 저장되는 고유 deviceId (UUID · 웹 localStorage 의 honam_device_id 와 같은 역할)
+private const val DEVICE_PREFS = "safety_device_prefs"
+private const val KEY_DEVICE_ID = "device_id"
+private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9._-]{8,64}$")
+
+/** v1.2.20: 기기 잠금 확인 결과 (ok=false 면 notice 를 로그인 화면에 안내) */
+private data class DeviceCheck(val ok: Boolean, val notice: String = "")
 
 class SafetyRepository(private val appContext: Context? = null) {
 
@@ -105,6 +112,33 @@ class SafetyRepository(private val appContext: Context? = null) {
     // 마지막 로그인 시도에서 추정된 대상 역할·지사 (자동 차단 기록용, 개인정보 없음)
     private var lastAttemptRole: String = "unknown"
     private var lastAttemptBranchId: String = ""
+    // v1.2.20: 세션 복원이 다른 기기 잠금으로 거부된 경우 로그인 화면에 보여 줄 안내
+    var lastRestoreNotice: String? = null
+        private set
+
+    fun consumeRestoreNotice(): String? {
+        val v = lastRestoreNotice
+        lastRestoreNotice = null
+        return v
+    }
+
+    private var memoryDeviceId: String? = null
+
+    /**
+     * v1.2.20: 이 기기 고유 deviceId — SharedPreferences 에 UUID 로 지속 저장(처음 한 번만 생성).
+     * 1차량 = 1기기 잠금의 기준값입니다(웹앱의 localStorage UUID 와 같은 역할).
+     */
+    fun getOrCreateDeviceId(): String {
+        val prefs = appContext?.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
+        val saved = prefs?.getString(KEY_DEVICE_ID, null)
+        if (!saved.isNullOrBlank() && DEVICE_ID_PATTERN.matches(saved)) return saved
+        if (prefs != null) {
+            val id = java.util.UUID.randomUUID().toString()
+            prefs.edit().putString(KEY_DEVICE_ID, id).apply()
+            return id
+        }
+        return memoryDeviceId ?: java.util.UUID.randomUUID().toString().also { memoryDeviceId = it }
+    }
 
     // ======================= 인증 / 세션 =======================
 
@@ -135,11 +169,57 @@ class SafetyRepository(private val appContext: Context? = null) {
         }
         val session = Session(uid, role, name, phone, doc.getString("branchId"), doc.getString("vehicleId"))
         val stillValid = runCatching { isSessionStillValid(session) }.getOrDefault(true)
-        if (stillValid) return session
+        if (stillValid) {
+            // v1.2.20: 차량은 세션 복원 때도 1차량=1기기 잠금 확인 — 비어 있으면 이 기기로 묶고, 다른 기기면 즉시 로그아웃 + 안내
+            if (session.role == Role.VEHICLE) {
+                val dev = ensureVehicleDevice(session.vehicleId)
+                if (!dev.ok) {
+                    runCatching { bindingRef(uid).delete().await() }
+                    runCatching { auth.signOut() }
+                    if (dev.notice.isNotEmpty()) lastRestoreNotice = dev.notice
+                    return null
+                }
+            }
+            return session
+        }
         // 권한이 회수/비활성화된 세션 → 바인딩 삭제 후 로그아웃
         runCatching { bindingRef(uid).delete().await() }
         runCatching { auth.signOut() }
         return null
+    }
+
+    /**
+     * v1.2.20: 차량 세션의 1차량=1기기 잠금 확인.
+     *  · boundDeviceId 가 비어 있으면 현재 기기 deviceId 로 최초 1회 고정(규칙도 최초 1회만 허용)
+     *  · 이미 다른 기기에 고정되어 있으면 ok=false + notice → 즉시 로그아웃
+     *  · 문서가 없으면 ok=false(차량 삭제 등) · 일시적 네트워크 오류는 세션 유지
+     */
+    private suspend fun ensureVehicleDevice(vehicleId: String?): DeviceCheck {
+        if (vehicleId.isNullOrBlank()) return DeviceCheck(false)
+        val deviceId = getOrCreateDeviceId()
+        val ref = col("vehicles").document(vehicleId)
+        val snap = runCatching { ref.get().await() }.getOrElse { return DeviceCheck(true) }
+        if (!snap.exists()) return DeviceCheck(false)
+        val v = Vehicle.fromDoc(snap) ?: return DeviceCheck(false)
+        if (v.isDeviceLockedBy(deviceId)) return DeviceCheck(false, VEHICLE_DEVICE_LOCKED_MESSAGE)
+        if (v.needsDeviceBind) {
+            val ok = runCatching {
+                ref.update(
+                    mapOf(
+                        "boundDeviceId" to deviceId,
+                        "boundAt" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }.isSuccess
+            if (!ok) {
+                // 다른 기기가 먼저 묶었을 수 있음 → 다시 확인. 그 밖의 오류(오프라인 등)는 세션 유지
+                val re = runCatching { ref.get().await() }.getOrNull()
+                val rv = if (re != null && re.exists()) Vehicle.fromDoc(re) else null
+                if (rv != null && rv.isDeviceLockedBy(deviceId)) return DeviceCheck(false, VEHICLE_DEVICE_LOCKED_MESSAGE)
+            }
+        }
+        return DeviceCheck(true)
     }
 
     private suspend fun isSessionStillValid(s: Session): Boolean = when (s.role) {
@@ -409,6 +489,11 @@ class SafetyRepository(private val appContext: Context? = null) {
                 )
             }
             lastAttemptBranchId = matched.branchId
+            // v1.2.20: 1차량 = 1기기 잠금 — 이미 다른 기기에 연결된 차량이면 로그인 정보를 넣어도 즉시 차단
+            val deviceId = getOrCreateDeviceId()
+            if (matched.isDeviceLockedBy(deviceId)) {
+                return LoginOutcome.Failure(VEHICLE_DEVICE_LOCKED_MESSAGE, credentialFailure = false)
+            }
             // 1-2) 사전 등록 차량 = 지사(소팀장)가 보낸 차량 → 별도 승인 없이 바로 통과.
             //      (소팀명은 참고값이며, 비어 있거나 표기가 달라도 가입을 막지 않습니다. 차량 문서의 branchId 가 기준입니다.)
             // 2) 일치 → PIN 검증(설정된 차량만) → 바인딩 생성 → 가입 완료 저장
@@ -438,8 +523,23 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             if (!token.isNullOrBlank()) updates["fcmToken"] = token
+            // v1.2.20: 처음 로그인하는 기기 1대를 이 차량에 고정(boundDeviceId · boundAt) — 이후 다른 기기 로그인은 차단
+            val bindNow = matched.needsDeviceBind
+            if (bindNow) {
+                updates["boundDeviceId"] = deviceId
+                updates["boundAt"] = now
+            }
             // 본인 차량 문서는 바인딩이 생긴 뒤라야 규칙(차량 본인 토큰/가입 필드만 수정)을 통과합니다.
-            runCatching { col("vehicles").document(matched.id).update(updates).await() }
+            val updated = runCatching { col("vehicles").document(matched.id).update(updates).await() }.isSuccess
+            if (!updated && bindNow) {
+                // 다른 기기가 먼저 묶은 경우(경합) → 차단하고 바인딩 정리. 그 밖의 일시 오류는 로그인 유지(세션 복원 때 재시도)
+                val re = runCatching { col("vehicles").document(matched.id).get().await() }.getOrNull()
+                val rv = if (re != null && re.exists()) Vehicle.fromDoc(re) else null
+                if (rv != null && rv.isDeviceLockedBy(deviceId)) {
+                    runCatching { bindingRef(uid).delete().await() }
+                    return LoginOutcome.Failure(VEHICLE_DEVICE_LOCKED_MESSAGE, credentialFailure = false)
+                }
+            }
             // v1.2.2: 로그인 기록 (vehicle_login_logs) — 실제 로그인 성공 시에만 기록
             runCatching {
                 col("vehicle_login_logs").add(
@@ -1170,6 +1270,9 @@ class SafetyRepository(private val appContext: Context? = null) {
             data["linkedUid"] = null
             data["isLoggedIn"] = false
             data["lastLoginAtMs"] = null
+            // v1.2.20: 번호가 바뀌면 새 번호로 다시 로그인하므로 기기 고정도 해제
+            data["boundDeviceId"] = null
+            data["boundAt"] = null
         }
         ref.set(data, SetOptions.merge()).await()
         val saved = ref.get().await()
@@ -1180,6 +1283,25 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     suspend fun deleteVehicle(vehicleId: String): Result<Unit> = runCatching {
         col("vehicles").document(vehicleId).delete().await()
+    }
+
+    /**
+     * v1.2.20: [기기 초기화] — 소팀장/본부/마스터가 차량의 1기기 고정을 해제합니다.
+     *  boundDeviceId=null · boundAt=null · isLoggedIn=false 로 초기화해 다음 로그인하는 기기 1대로 다시 고정됩니다.
+     */
+    suspend fun resetVehicleDevice(vehicleId: String): Result<Unit> = runCatching {
+        if (vehicleId.isBlank()) error("차량 정보가 없습니다.")
+        // update() 는 null 값을 받지 않으므로 set(merge) 로 기록합니다(웹 updateDoc 과 같은 결과: null 로 초기화).
+        col("vehicles").document(vehicleId).set(
+            hashMapOf(
+                "boundDeviceId" to null,
+                "boundAt" to null,
+                "isLoggedIn" to false,
+                "lastLogoutAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+            SetOptions.merge(),
+        ).await()
     }
 
     /** 지사 문서 삭제 (마스터·본부만 가능 · firestore.rules 의 branches delete 권한과 대응) */

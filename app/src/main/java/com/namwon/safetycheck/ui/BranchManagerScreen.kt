@@ -1785,6 +1785,8 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
     var showNew by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Vehicle?>(null) }
     var deleteTarget by remember { mutableStateOf<Vehicle?>(null) }
+    // v1.2.20: 1차량 = 1기기 잠금 — [기기 초기화] 확인 다이얼로그 대상 차량
+    var resetTarget by remember { mutableStateOf<Vehicle?>(null) }
     var linkTarget by remember { mutableStateOf<Vehicle?>(null) }
     // v1.2.14: 소팀장이 차량 등록/수정에서 **방금 지정한** PIN 4자리(메모리 평문) — 차량 id → PIN.
     //  Firestore 에는 pinHash(SHA-256)만 저장되어 복원할 수 없으므로, 이 화면이 살아 있는 동안(= 직후)에만
@@ -1864,6 +1866,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                     ) {
                         VehicleJoinPill(v)
                         VehicleLoginPill(v.isLoggedIn)
+                        VehicleDevicePill(v)
                         if (v.pinHash != null) StatusPill("PIN 있음", PillGrayBg, PillGrayFg) else StatusPill("PIN 없음", PillGrayBg, PillGrayFg)
                         if (!v.active) StatusPill("사용 안 함", PillGrayBg, PillGrayFg)
                     }
@@ -1876,7 +1879,16 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { logTarget = v }, modifier = Modifier.fillMaxWidth()) { Text("로그인 기록") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { logTarget = v }, modifier = Modifier.weight(1f)) { Text("로그인 기록") }
+                    Spacer(Modifier.width(6.dp))
+                    // v1.2.20: 1차량 = 1기기 잠금 — 기기를 바꿄을 때 소팀장이 고정을 해제(다음 로그인 기기 1대로 재고정)
+                    OutlinedButton(
+                        onClick = { resetTarget = v },
+                        enabled = v.boundDeviceId.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("기기 초기화") }
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { linkTarget = v }, modifier = Modifier.weight(1f)) { Text("가입 링크 보내기") }
@@ -1943,6 +1955,31 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                 info = "차량 정보를 수정했습니다."
                 reloadKey++
             },
+        )
+    }
+    resetTarget?.let { v ->
+        AlertDialog(
+            onDismissRequest = { resetTarget = null },
+            title = { Text("기기 초기화") },
+            text = { Text("이 차량의 기기 연결을 초기화합니다. 다음 로그인하는 기기 1대로 다시 고정됩니다.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = v
+                        resetTarget = null
+                        scope.launch {
+                            repo.resetVehicleDevice(target.id)
+                                .onSuccess {
+                                    info = "기기 연결을 초기화했습니다. 다음 로그인하는 기기 1대로 다시 고정됩니다."
+                                    message = null
+                                    reloadKey++
+                                }
+                                .onFailure { message = it.message ?: "기기 초기화 실패" }
+                        }
+                    },
+                ) { Text("기기 초기화", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { resetTarget = null }) { Text("취소") } },
         )
     }
     deleteTarget?.let { v ->

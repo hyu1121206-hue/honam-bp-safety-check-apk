@@ -91,6 +91,8 @@ fun VehicleCardSections(
     inspections: List<MonthlyInspection>,
     onLoginLog: () -> Unit,
     onPhotoZoom: (String) -> Unit,
+    // v1.2.20: 본부/마스터 [기기 초기화] — 함수를 넘길 때만 버튼 표시(소팀장 오늘 현황은 기본 null)
+    onResetDevice: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val rounds = remember(schedules, submissions, date, branchId, vehicle.id) {
@@ -109,6 +111,7 @@ fun VehicleCardSections(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     VehicleJoinPill(vehicle)
                     VehicleLoginPill(vehicle.isLoggedIn)
+                    VehicleDevicePill(vehicle)
                 }
                 if (loginMeta.isNotBlank()) {
                     Text(
@@ -131,6 +134,9 @@ fun VehicleCardSections(
                 StatusPill(badge.text, badge.bg, badge.fg)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onLoginLog) { Text("로그인 기록") }
+                    if (onResetDevice != null) {
+                        TextButton(onClick = onResetDevice, enabled = vehicle.boundDeviceId.isNotBlank()) { Text("기기 초기화") }
+                    }
                     IconButton(onClick = { dialPhone(context, vehicle.callPhone) }) {
                         Icon(Icons.Default.Phone, contentDescription = if (vehicle.contactPhone.isNotBlank()) "전화 (통화 가능 번호)" else "전화", tint = MaterialTheme.colorScheme.primary)
                     }

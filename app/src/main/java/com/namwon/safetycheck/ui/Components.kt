@@ -191,6 +191,13 @@ fun VehicleLoginPill(isLoggedIn: Boolean) {
     else StatusPill("● 미로그인", PillLoginOffBg, PillLoginOffFg)
 }
 
+/** v1.2.20: 1차량 = 1기기 잠금 배지 — 기기 고정됨(초록) / 기기 미연결(회색) */
+@Composable
+fun VehicleDevicePill(vehicle: Vehicle) {
+    if (vehicle.boundDeviceId.isNotBlank()) StatusPill("기기 고정됨", PillGreenBg, PillGreenFg)
+    else StatusPill("기기 미연결", PillGrayBg, PillGrayFg)
+}
+
 /** v1.2.2: 로그인 배지 옆 시각 — 로그인 중이면 최근 접속, 아니면 최근 로그아웃/마지막 로그인 */
 fun vehicleLoginMeta(v: Vehicle): String =
     when {

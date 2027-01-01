@@ -254,6 +254,8 @@ function renderLogin() {
   let masterName = remembered.masterName, masterPhone = remembered.masterPhone, masterPass = "";
   let autoLogin = core.isAutoLoginEnabled();
   let busy = false, message = null, pinRequired = false;
+  // v1.2.20: 세션 복원 중 다른 기기로 잠겨 로그아웃된 경우 로그인 화면에 안내 표시
+  try { const notice = core.takeDeviceLockedNotice(); if (notice) message = notice; } catch {}
   let failStreak = 0, cooldownLeft = 0;
 
   const hero = el("div", { class: "login-hero" }, [
@@ -340,7 +342,7 @@ function renderLogin() {
       theCard.appendChild(field("PIN 4자리 (선택)", pinIn));
       theCard.appendChild(makeAutoLoginRow());
       theCard.appendChild(submitBtn);
-      theCard.appendChild(el("div", { class: "small muted mt10 pre", text: "지사팀장이 등록한 [호출부호 + 핸드폰번호]와 일치하는 차량은 별도 승인 없이 바로 입장·사용됩니다.\n일치하지 않거나 비활성화된 차량은 가입이 차단됩니다." }));
+      theCard.appendChild(el("div", { class: "small muted mt10 pre", text: "지사팀장이 등록한 [호출부호 + 핸드폰번호]와 일치하는 차량은 별도 승인 없이 바로 입장·사용됩니다.\n일치하지 않거나 비활성화된 차량은 가입이 차단됩니다.\n한 차량은 처음 로그인한 기기 1대에만 연결됩니다. 기기를 바꿨다면 소팀장에게 [기기 초기화]를 요청하세요." }));
       submitBtn.addEventListener("click", async () => {
         busy = true; message = null; pinRequired = false; refreshBtn();
         const r = await core.joinVehicle(vehicleCallSign, vehiclePhone, vehiclePin, vehicleTeam);
