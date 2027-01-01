@@ -223,7 +223,18 @@ export function openNewsVideoModal(item, { onClose = null, vehicleMode = false }
       allowfullscreen: true,
       referrerpolicy: "strict-origin-when-cross-origin",
       loading: "eager",
-      on: { load: () => { /* 로딩 안내는 플레이어 응답(onMessage) 또는 9초 타임아웃까지 유지 */ } },
+      on: {
+        load: () => {
+          // YouTube IFrame API 와 같은 'listening' 핸드셰이크 — 보내야 플레이어가 상태/오류(onError) 메시지를 보내 줍니다.
+          for (const ms of [0, 600, 1500]) {
+            setTimeout(() => {
+              try { if (frame.contentWindow) frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: "honam-news-player", channel: "widget" }), "https://www.youtube.com"); } catch {}
+            }, ms);
+          }
+          // iframe 로드 후 1.2초 안에 오류가 없으면 로딩 안내를 숨김 (재생 불가 영상은 onError/타임아웃이 폴백 처리)
+          setTimeout(() => { if (!failed) markSettled(); }, 1200);
+        },
+      },
     });
     iframe = frame;
     wrap.appendChild(frame);
@@ -243,8 +254,8 @@ export function openNewsVideoModal(item, { onClose = null, vehicleMode = false }
       if (msg.event === "onReady" || msg.event === "initialDelivery" || msg.event === "infoDelivery" || msg.event === "onStateChange") markSettled();
     };
     window.addEventListener("message", onMessage);
-    // 9초 안에 플레이어 응답이 없거나 iframe 이 막힌 경우에도 까만 화면 대신 폴백을 보여 줍니다.
-    timer = setTimeout(() => { if (!settled && !failed) showFallback("timeout"); }, 9000);
+    // 12초 안에 iframe 로드/플레이어 응답이 없으면(네트워크 차단 등) 까만 화면 대신 폴백을 보여 줍니다.
+    timer = setTimeout(() => { if (!settled && !failed) showFallback("timeout"); }, 12000);
 
     cleanupPlayer = () => {
       try { clearTimeout(timer); } catch {}
