@@ -773,6 +773,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   function renderNews() {
     const news = state.news;
     const items = (news && news.items) || [];
+    // v1.2.12: 안전뉴스 탭 상단에도 GPS 날씨 카드 (관리자 안전뉴스 탭과 같은 구성)
+    bodyEl.appendChild(weatherCardEl({ onDetail: openWeatherDetailModal }));
     renderNewsBody(bodyEl, {
       items,
       date: (news && news.date) || "",
