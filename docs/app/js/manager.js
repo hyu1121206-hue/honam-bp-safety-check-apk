@@ -39,6 +39,8 @@ export async function renderManager(root, { session, onLogout }) {
   let branch = null, loading = true, sub = initialSub, groupKey = groupOfSub(initialSub).key, lastPopupKey = null, renderedKey = "", tabToken = 0, tabCleanup = null;
   // v1.2.29: 오늘 현황 날짜 선택기에서 고른 날짜(기본 오늘 · null=오늘) — 상단 제출 현황·차량 카드·CSV 가 모두 이 날짜 기준
   let todayViewDate = null;
+  // v1.2.29: 오늘 현황 엑셀 모드("daily"|"monthly") — 날짜를 바꿔 화면을 다시 그려도 고른 모드를 유지
+  let todayCsvMode = "daily";
   const lastSubByGroup = { [groupKey]: sub };
 
   clear(root);
@@ -88,7 +90,7 @@ export async function renderManager(root, { session, onLogout }) {
 
   async function renderTabContent() {
     if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
-    if (sub !== "today") todayViewDate = null; // v1.2.29: 다른 탭에 갔다 오면 오늘 현황 날짜는 오늘로 초기화
+    if (sub !== "today") { todayViewDate = null; todayCsvMode = "daily"; } // v1.2.29: 다른 탭에 갔다 오면 오늘 현황 날짜·엑셀 모드는 기본값으로 초기화
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
@@ -308,13 +310,13 @@ export async function renderManager(root, { session, onLogout }) {
     host.appendChild(buildWebPushCard(session, { branchName: branch ? branch.name : "" }));
 
     // 제출 현황 + CSV — v1.2.29: 날짜 선택기가 고른 날짜(viewDate) 하나로 현황·카드·엑셀이 함께 움직임
-    const csvState = { mode: "daily", busy: false, error: null };
+    const csvState = { mode: todayCsvMode, busy: false, error: null };
     const csvArea = el("div", {});
     const renderCsvArea = () => {
       clear(csvArea);
       const chips = el("div", { class: "wrap-gap" }, [
-        el("button", { type: "button", class: `chip${csvState.mode === "daily" ? " selected" : ""}`, text: "일별 엑셀", on: { click: () => { csvState.mode = "daily"; csvState.error = null; renderCsvArea(); } } }),
-        el("button", { type: "button", class: `chip${csvState.mode === "monthly" ? " selected" : ""}`, text: "월별 엑셀", on: { click: () => { csvState.mode = "monthly"; csvState.error = null; renderCsvArea(); } } }),
+        el("button", { type: "button", class: `chip${csvState.mode === "daily" ? " selected" : ""}`, text: "일별 엑셀", on: { click: () => { csvState.mode = "daily"; todayCsvMode = "daily"; csvState.error = null; renderCsvArea(); } } }),
+        el("button", { type: "button", class: `chip${csvState.mode === "monthly" ? " selected" : ""}`, text: "월별 엑셀", on: { click: () => { csvState.mode = "monthly"; todayCsvMode = "monthly"; csvState.error = null; renderCsvArea(); } } }),
       ]);
       csvArea.appendChild(chips);
       if (csvState.mode === "daily") {
