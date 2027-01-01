@@ -21,7 +21,7 @@ PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
 APK_SHA256 = "4d746ab645487db399fcc99bedb3ff61949dbb4c07e726e77e529ab840bedb53"
-RELEASE_NOTES = "고정 브랜드 표기 통일: ADT캡스 남원지사 안전관리 → ADT캡스 호남BP팀 (웹앱·Android 로그인 화면 상단·하단 · 설치 페이지 · PWA 매니페스트 설명) · 고정 브랜드 외 소팀명 예시·기본 위치·패키지명은 그대로"
+RELEASE_NOTES = "고정 브랜드 표기를 ADT캡스 호남BP팀으로 통일 (웹앱·Android 로그인 화면 상단·하단 · 설치 페이지 · PWA 매니페스트 설명)"
 
 
 def s(v): return {"stringValue": v}
