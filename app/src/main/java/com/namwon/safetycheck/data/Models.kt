@@ -394,6 +394,8 @@ data class DailySchedule(
     val safetyMessages: List<String>,
     val status: String,
     val sentAt: Long?,
+    /** v1.2.18: 이 스케줄 문서가 만들어진 시각(ms) — 삭제 후 같은 ID 로 다시 만든 회차에 예전 제출이 붙지 않도록 비교합니다. */
+    val createdAt: Long? = null,
     /** 미제출 차량 재알림 간격(분), 기본 5분 */
     val repeatIntervalMinutes: Int = 5,
     /** 최대 재알림 횟수(스팸 방지), 기본 6회 */
@@ -459,6 +461,7 @@ data class DailySchedule(
                 safetyMessages = messages,
                 status = doc.safeString("status") ?: "scheduled",
                 sentAt = doc.safeLong("sentAt"),
+                createdAt = doc.safeTimestampMillis("createdAt"),
                 repeatIntervalMinutes = (doc.safeLong("repeatIntervalMinutes") ?: 5L).toInt().coerceAtLeast(1),
                 maxRepeatCount = (doc.safeLong("maxRepeatCount") ?: 6L).toInt().coerceAtLeast(0),
                 repeatCount = (doc.safeLong("repeatCount") ?: 0L).toInt().coerceAtLeast(0),

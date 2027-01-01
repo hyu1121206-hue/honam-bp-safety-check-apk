@@ -90,6 +90,7 @@ import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.data.seasonalSafetyTemplate
 import com.namwon.safetycheck.util.CsvExporter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -314,11 +315,40 @@ private fun ReapprovalDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(false) }
     val waiting = branch.isApprovalWaiting
-    AlertDialog(
+    SafeDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("마스터 재승인이 필요합니다", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+        title = "마스터 재승인이 필요합니다",
+        dismissable = !busy,
+        buttons = {
+            if (!waiting) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        message = null
+                        scope.launch {
+                            repo.requestBranchApproval(branch.id, session.phone)
+                                .onSuccess {
+                                    messageIsError = false
+                                    message = "재승인 요청을 보냈습니다. 마스터 승인을 기다려 주세요."
+                                }
+                                .onFailure {
+                                    messageIsError = true
+                                    message = it.message ?: "재승인 요청에 실패했습니다."
+                                }
+                            busy = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (busy) "요청 중…" else "재승인 요청하기", fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+            } else {
+                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("확인") }
+            }
+        },
+    ) {
+        Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(branch.displayTeamName, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
@@ -349,39 +379,8 @@ private fun ReapprovalDialog(
                     Spacer(Modifier.height(8.dp))
                     MessageBanner(message, isError = messageIsError)
                 }
-            }
-        },
-        confirmButton = {
-            if (!waiting) {
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        busy = true
-                        message = null
-                        scope.launch {
-                            repo.requestBranchApproval(branch.id, session.phone)
-                                .onSuccess {
-                                    messageIsError = false
-                                    message = "재승인 요청을 보냈습니다. 마스터 승인을 기다려 주세요."
-                                }
-                                .onFailure {
-                                    messageIsError = true
-                                    message = it.message ?: "재승인 요청에 실패했습니다."
-                                }
-                            busy = false
-                        }
-                    },
-                ) { Text(if (busy) "요청 중…" else "재승인 요청하기", fontWeight = FontWeight.Bold) }
-            } else {
-                Button(onClick = onDismiss) { Text("확인") }
-            }
-        },
-        dismissButton = {
-            if (!waiting) {
-                TextButton(onClick = onDismiss) { Text("닫기") }
-            }
-        },
-    )
+        }
+    }
 }
 
 /** v1.0.6: 소팀장 본인 PIN 변경 (기존 PIN 해시 비교 → 새 PIN SHA-256 해시로 저장) */
@@ -395,14 +394,47 @@ private fun ManagerPinChangeDialog(repo: SafetyRepository, branch: Branch, onDis
     var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
+    SafeDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("내 PIN 변경", fontWeight = FontWeight.Bold) },
-        text = {
+        title = "내 PIN 변경",
+        dismissable = !busy,
+        buttons = {
+            if (done) {
+                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("확인") }
+            } else {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        val cur = currentPin.trim()
+                        val np = newPin.trim()
+                        val cp = confirmPin.trim()
+                        when {
+                            hasPin && !cur.matches(Regex("^\\d{4}$")) -> error = "현재 PIN 4자리를 입력하세요."
+                            !np.matches(Regex("^\\d{4}$")) -> error = "새 PIN은 숫자 4자리로 입력하세요."
+                            np != cp -> error = "새 PIN과 새 PIN 확인이 일치하지 않습니다."
+                            hasPin && np == cur -> error = "현재 PIN과 다른 새 PIN을 입력하세요."
+                            else -> {
+                                busy = true
+                                error = null
+                                scope.launch {
+                                    repo.changeManagerPin(branch.id, cur, np)
+                                        .onSuccess { busy = false; done = true }
+                                        .onFailure { busy = false; error = it.message ?: "PIN 변경에 실패했습니다." }
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (busy) "저장 중…" else "저장", fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("취소") }
+            }
+        },
+    ) {
             if (done) {
                 Text("PIN을 변경했습니다.\n다음 로그인부터 새 PIN을 입력하세요.", style = MaterialTheme.typography.bodyMedium)
             } else {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column {
                     Text(
                         if (hasPin) "현재 PIN을 확인한 뒤 새 PIN으로 변경합니다.\nPIN은 SHA-256 해시로만 저장되며 평문은 저장되지 않습니다."
                         else "아직 PIN이 설정되지 않았습니다. 새 PIN만 입력하면 바로 설정됩니다.",
@@ -444,42 +476,7 @@ private fun ManagerPinChangeDialog(repo: SafetyRepository, branch: Branch, onDis
                     MessageBanner(error)
                 }
             }
-        },
-        confirmButton = {
-            if (done) {
-                Button(onClick = onDismiss) { Text("확인") }
-            } else {
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        val cur = currentPin.trim()
-                        val np = newPin.trim()
-                        val cp = confirmPin.trim()
-                        when {
-                            hasPin && !cur.matches(Regex("^\\d{4}$")) -> error = "현재 PIN 4자리를 입력하세요."
-                            !np.matches(Regex("^\\d{4}$")) -> error = "새 PIN은 숫자 4자리로 입력하세요."
-                            np != cp -> error = "새 PIN과 새 PIN 확인이 일치하지 않습니다."
-                            hasPin && np == cur -> error = "현재 PIN과 다른 새 PIN을 입력하세요."
-                            else -> {
-                                busy = true
-                                error = null
-                                scope.launch {
-                                    repo.changeManagerPin(branch.id, cur, np)
-                                        .onSuccess { busy = false; done = true }
-                                        .onFailure { busy = false; error = it.message ?: "PIN 변경에 실패했습니다." }
-                                }
-                            }
-                        }
-                    },
-                ) { Text(if (busy) "저장 중…" else "저장", fontWeight = FontWeight.Bold) }
-            }
-        },
-        dismissButton = {
-            if (!done) {
-                TextButton(onClick = onDismiss) { Text("취소") }
-            }
-        },
-    )
+    }
 }
 
 @Composable
@@ -531,23 +528,25 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
 
     LaunchedEffect(reloadKey) {
         loading = true
-        runCatching {
+        try {
             val v = repo.listVehicles(branchId).filter { it.active }
             val s = repo.listSubmissionsOfBranchOnDate(branchId, today)
             val scs = repo.listSchedulesOnDate(branchId, today)
             val nvs = runCatching { repo.listNewsViewsOnDate(today, onlyBranchId = branchId) }.getOrDefault(emptyList())
             val insps = runCatching { repo.listInspectionsForOverview(branchId) }.getOrDefault(emptyList())
             val rcs = runCatching { repo.listPushReceiptsOfBranchOnDate(branchId, today) }.getOrDefault(emptyList())
-            BranchTodayLoad(v, s, scs, nvs, insps, rcs)
-        }.onSuccess { load ->
-            vehicles = load.vehicles
-            submissions = load.submissions
-            schedules = load.schedules
-            newsViews = load.newsViews
-            inspections = load.inspections
-            receipts = load.receipts
+            vehicles = v
+            submissions = s
+            schedules = scs
+            newsViews = nvs
+            inspections = insps
+            receipts = rcs
             message = null
-        }.onFailure { message = it.message ?: "불러오기 실패" }
+        } catch (e: CancellationException) {
+            throw e // 화면 이탈·재조회로 인한 정상 취소 — 에러 배너로 표시하지 않음
+        } catch (e: Exception) {
+            message = e.message ?: "불러오기 실패"
+        }
         loading = false
     }
 
@@ -595,7 +594,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         val vSubs = subsByVehicle[v.id] ?: emptyList()
         val vRounds = roundsByVehicle[v.id] ?: emptyList()
         val vst = roundStatusSummary(vRounds)
-        vRounds.isNotEmpty() && vst.unsubmitted == 0 && vSubs.isNotEmpty()
+        vRounds.isNotEmpty() && vst.unsubmitted == 0 && vst.submittedAny > 0
     }
     val scs = schedules
     val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
@@ -1292,17 +1291,24 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     }
 
     // v1.2.6 · v1.2.15: 선택한 날짜의 daily_schedules만 실시간 구독 — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
+    // v1.2.18: 날짜 변경·화면 이탈로 구독이 정상 취소(CancellationException)될 때 그 메시지가
+    //   빨간 에러 배너("The coroutine scope left the composition")로 뜨지 않도록 CancellationException 은 다시 덒집니다.
     LaunchedEffect(branchId, selectedDate) {
         loading = true
         schedules = emptyList()
-        runCatching {
+        message = null
+        try {
             repo.observeSchedulesOfBranchOnDate(branchId, selectedDate).collect { list ->
                 schedules = list.filter { it.id.isNotBlank() }
                 loading = false
             }
-        }.onFailure {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             loading = false
-            message = it.message ?: "불러오기 실패"
+            val msg = e.message.orEmpty()
+            message = if (msg.contains("coroutine scope left the composition", ignoreCase = true) || msg.contains("LeftCompositionCancellation", ignoreCase = true)) null
+                else (msg.ifBlank { "불러오기 실패" })
         }
     }
 
@@ -1434,10 +1440,12 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
                 Text(
                     if (isPlanned) {
                         "${TimeUtils.dayLabel(target.date)} ${target.time} (${if (repo.isDaytime(target.time)) "주간" else "야간"}) 예약을 취소할까요?\n" +
-                            "취소하면 그 시각에 알림이 발송되지 않습니다."
+                            "취소하면 그 시각에 알림이 발송되지 않습니다.\n" +
+                            "취소하면 해당 회차의 대원 제출 기록도 함께 숨겨집니다(삭제)."
                     } else {
                         "${TimeUtils.dayLabel(target.date)} ${target.time} (${if (repo.isDaytime(target.time)) "주간" else "야간"}) " +
-                            "${if (target.isSent) "발송 완료" else "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다."
+                            "${if (target.isSent) "발송 완료" else "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다.\n" +
+                            "삭제하면 해당 회차의 대원 제출 기록도 함께 숨겨집니다(삭제)."
                     }
                 )
             },
@@ -2042,11 +2050,44 @@ private fun VehicleEditDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (vehicle == null) "차량 등록 (사전 등록)" else "차량 수정") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    // v1.2.18: SafeDialog — 맨 위 제목·맨 아래 [취소]/[저장] 버튼은 고정, 입력 칸만 스크롤(상태바·내비게이션 바에 가려지지 않음)
+    SafeDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = if (vehicle == null) "차량 등록 (사전 등록)" else "차량 수정",
+        dismissable = !saving,
+        buttons = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) { Text("취소") }
+                Button(
+                    enabled = !saving,
+                    onClick = {
+                        val pinParam: String? = when {
+                            vehicle == null -> if (pin.isBlank()) null else pin
+                            clearPin -> ""
+                            pin.isNotBlank() -> pin
+                            else -> null
+                        }
+                        saving = true
+                        error = null
+                        scope.launch {
+                            repo.saveVehicle(branchId, vehicle?.id, callsign, area, driverName, phone, contactPhone, pinParam, active)
+                                .onSuccess { saved ->
+                                    val justPin: String? = when {
+                                        pinParam == null -> null      // 기존 PIN 유지 — 평문은 알 수 없음(해시만 저장)
+                                        pinParam.isEmpty() -> ""      // PIN 해제
+                                        else -> pinParam             // 방금 지정한 PIN 4자리(평문) — 가입 문자에만 사용
+                                    }
+                                    onSaved(saved, justPin)
+                                }
+                                .onFailure { error = it.message ?: "저장 실패" }
+                            saving = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("저장") }
+            }
+        },
+    ) {
                 // 호출부호 + 담당지역 나란히 — v1.2.11: 좁은 다이얼로그에서도 호출부호 라벨이 한 줄에 들어가게 비율·라벨 정리
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -2165,36 +2206,5 @@ private fun VehicleEditDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 MessageBanner(error)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !saving,
-                onClick = {
-                    val pinParam: String? = when {
-                        vehicle == null -> if (pin.isBlank()) null else pin
-                        clearPin -> ""
-                        pin.isNotBlank() -> pin
-                        else -> null
-                    }
-                    saving = true
-                    error = null
-                    scope.launch {
-                        repo.saveVehicle(branchId, vehicle?.id, callsign, area, driverName, phone, contactPhone, pinParam, active)
-                            .onSuccess { saved ->
-                                val justPin: String? = when {
-                                    pinParam == null -> null      // 기존 PIN 유지 — 평문은 알 수 없음(해시만 저장)
-                                    pinParam.isEmpty() -> ""      // PIN 해제
-                                    else -> pinParam             // 방금 지정한 PIN 4자리(평문) — 가입 문자에만 사용
-                                }
-                                onSaved(saved, justPin)
-                            }
-                            .onFailure { error = it.message ?: "저장 실패" }
-                        saving = false
-                    }
-                },
-            ) { Text("저장") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
+    }
 }

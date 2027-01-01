@@ -18,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -223,20 +224,53 @@ fun AppUpdateDialog(
         }
     }
 
-    AlertDialog(
+    // v1.2.18: SafeDialog — 제목·하단 버튼 고정, 변경 사항·다운로드 상태 본문만 스크롤
+    SafeDialog(
         onDismissRequest = { if (!required) onDismiss() },
-        properties = DialogProperties(
-            dismissOnBackPress = !required,
-            dismissOnClickOutside = !required,
-        ),
-        title = {
-            Text(
-                if (required) "필수 업데이트" else "새 버전이 나왔습니다",
-                fontWeight = FontWeight.Bold,
-            )
+        title = if (required) "필수 업데이트" else "새 버전이 나왔습니다",
+        dismissable = !required,
+        buttons = {
+            when (val s = state) {
+                is UpdateDownloadState.Idle -> Button(
+                    enabled = canDownload,
+                    onClick = {
+                        runCatching {
+                            val (id, file) = enqueueApkDownload(context, info.apkDownloadUrl.trim(), info.latestVersionName)
+                            targetFile = file
+                            downloadId = id
+                            permissionNotice = false
+                            state = UpdateDownloadState.Downloading(-1)
+                        }.onFailure { e ->
+                            state = UpdateDownloadState.Failed("다운로드를 시작하지 못했습니다: ${e.message ?: "알 수 없는 오류"}")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("업데이트 다운로드") }
+                is UpdateDownloadState.Downloading -> Button(enabled = false, onClick = {}, modifier = Modifier.fillMaxWidth()) { Text("다운로드 중…") }
+                is UpdateDownloadState.Verifying -> Button(enabled = false, onClick = {}, modifier = Modifier.fillMaxWidth()) { Text("확인 중…") }
+                is UpdateDownloadState.ReadyToInstall -> Button(
+                    onClick = {
+                        if (!canInstallPackages(context)) {
+                            permissionNotice = true
+                            openInstallPermissionSettings(context)
+                        } else if (!launchApkInstaller(context, s.file)) {
+                            state = UpdateDownloadState.Failed("설치 화면을 열지 못했습니다. 브라우저에서 받아 설치해 주세요.")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("지금 설치") }
+                is UpdateDownloadState.Failed -> Button(
+                    enabled = canDownload,
+                    onClick = { openHttpsUrl(context, info.apkDownloadUrl) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("브라우저로 열기") }
+            }
+            if (!required) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("나중에") }
+            }
         },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    ) {
                 Text(
                     "현재 버전: v$currentVersionName ($currentVersionCode)",
                     style = MaterialTheme.typography.bodySmall,
@@ -354,46 +388,5 @@ fun AppUpdateDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-            }
-        },
-        confirmButton = {
-            when (val s = state) {
-                is UpdateDownloadState.Idle -> Button(
-                    enabled = canDownload,
-                    onClick = {
-                        runCatching {
-                            val (id, file) = enqueueApkDownload(context, info.apkDownloadUrl.trim(), info.latestVersionName)
-                            targetFile = file
-                            downloadId = id
-                            permissionNotice = false
-                            state = UpdateDownloadState.Downloading(-1)
-                        }.onFailure { e ->
-                            state = UpdateDownloadState.Failed("다운로드를 시작하지 못했습니다: ${e.message ?: "알 수 없는 오류"}")
-                        }
-                    },
-                ) { Text("업데이트 다운로드") }
-                is UpdateDownloadState.Downloading -> Button(enabled = false, onClick = {}) { Text("다운로드 중…") }
-                is UpdateDownloadState.Verifying -> Button(enabled = false, onClick = {}) { Text("확인 중…") }
-                is UpdateDownloadState.ReadyToInstall -> Button(
-                    onClick = {
-                        if (!canInstallPackages(context)) {
-                            permissionNotice = true
-                            openInstallPermissionSettings(context)
-                        } else if (!launchApkInstaller(context, s.file)) {
-                            state = UpdateDownloadState.Failed("설치 화면을 열지 못했습니다. 브라우저에서 받아 설치해 주세요.")
-                        }
-                    },
-                ) { Text("지금 설치") }
-                is UpdateDownloadState.Failed -> Button(
-                    enabled = canDownload,
-                    onClick = { openHttpsUrl(context, info.apkDownloadUrl) },
-                ) { Text("브라우저로 열기") }
-            }
-        },
-        dismissButton = if (required) {
-            null
-        } else {
-            { TextButton(onClick = onDismiss) { Text("나중에") } }
-        },
-    )
+    }
 }

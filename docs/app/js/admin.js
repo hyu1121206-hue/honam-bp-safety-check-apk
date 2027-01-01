@@ -279,18 +279,20 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
       if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
       inspByVehicle.get(insp.vehicleId).push(insp);
     }
-    const submittedIds = new Set(state.submissions.map((s) => s.vehicleId).filter((id) => activeIds.has(id)));
+    const submittedIds = new Set();
     const receiptByVehicle = new Map(state.receipts.map((r) => [r.vehicleId, r]));
     const newsViewByVehicle = new Map((state.newsViews || []).map((n) => [n.vehicleId, n]));
     const subsAllByVehicle = groupSubmissionsByVehicle(state.submissions);
     // v1.2.8: 상단 전체 제출 현황도 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다(모순 수정)
     // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 '미제출'이 아니라 '발송 알림 없음'(회색)으로 따로 집계
+    // v1.2.18: 삭제된 회차의 예전 제출은 제외 — 현재 살아 있는 회차에 scheduleId 가 엄격히 짝지어진 제출만 인정
     let done = 0, noAlarm = 0;
     for (const v of activeVehicles) {
       const vRounds = roundsOfVehicle(v.branchId, state.date, v.id, state.schedules.get(v.branchId) || [], subsAllByVehicle.get(v.id) || []);
       const vst = roundStatusSummary(vRounds);
+      if (vRounds.some((r) => r.submission)) submittedIds.add(v.id);
       if (!vRounds.length) { noAlarm += 1; continue; }
-      if (vst.unsubmitted === 0 && (subsAllByVehicle.get(v.id) || []).length > 0) done += 1;
+      if (vst.unsubmitted === 0 && vst.submittedAny > 0) done += 1;
     }
     const total = activeVehicles.length;
     const targetTotal = total - noAlarm;

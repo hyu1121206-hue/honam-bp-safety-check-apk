@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +55,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
@@ -205,48 +210,47 @@ fun VehicleLoginLogDialog(repo: SafetyRepository, vehicle: Vehicle, onDismiss: (
             .onSuccess { logs = it }
             .onFailure { error = it.message ?: "기록을 불러오지 못했습니다." }
     }
-    AlertDialog(
+    SafeDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${vehicle.displayCallSign} 로그인 기록", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                when {
-                    error != null -> Text("로그인 기록을 불러오지 못했습니다: $error", color = MaterialTheme.colorScheme.error)
-                    logs == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("불러오는 중…")
-                    }
-                    logs.isNullOrEmpty() -> Text("로그인·로그아웃 기록이 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> {
+        title = "${vehicle.displayCallSign} 로그인 기록",
+        buttons = {
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
+        when {
+            error != null -> Text("로그인 기록을 불러오지 못했습니다: $error", color = MaterialTheme.colorScheme.error)
+            logs == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("불러오는 중…")
+            }
+            logs.isNullOrEmpty() -> Text("로그인·로그아웃 기록이 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> {
+                Text(
+                    "최근 ${logs!!.size}건 · 최신순 (기록은 로그인·로그아웃 때만 남습니다)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                logs!!.forEach { l ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(TimeUtils.formatFullDateTime(l.atMs), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         Text(
-                            "최근 ${logs!!.size}건 · 최신순 (기록은 로그인·로그아웃 때만 남습니다)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            if (l.isLogin) "🟢 로그인" else "🔴 로그아웃",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (l.isLogin) PillLoginOnFg else PillLoginOffFg,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        logs!!.forEach { l ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(TimeUtils.formatFullDateTime(l.atMs), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                Text(
-                                    if (l.isLogin) "🟢 로그인" else "🔴 로그아웃",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (l.isLogin) PillLoginOnFg else PillLoginOffFg,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(l.platformLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(l.platformLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
-    )
+        }
+    }
 }
 
 /** v1.1.1: 안전 뉴스 시청 배지 — 0회면 회색 '안전뉴스 미시청', 1건 이상이면 파란/초록 배지 */
@@ -300,6 +304,74 @@ fun EmptyHint(text: String) {
 fun LoadingBox() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator()
+    }
+}
+
+// ===== v1.2.18: 긴 내용 다이얼로그 공통 틀 =====
+/**
+ * v1.2.18: 다이얼로그 공통 틀 — 맨 위 제목과 맨 아래 버튼은 항상 고정, 가운데 본문만 스크롤.
+ *  - Dialog 창을 화면 끝까지(edge-to-edge) 펼치고 WindowInsets.safeDrawing(상태바·내비게이션 바·컷아웃)만큼
+ *    안쪽으로 띄운 뒤 위아래 24.dp 여백을 더합니다 → 어떤 기기에서도 제목·버튼이 상태바/내비게이션 바에 가려지지 않습니다.
+ *  - 본문은 weight(1f, fill = false) + verticalScroll → 내용이 짧으면 다이얼로그가 내용만큼만 커지고,
+ *    길면 화면 안에서 본문 영역만 스크롤됩니다.
+ */
+@Composable
+fun SafeDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    subtitle: String? = null,
+    dismissable: Boolean = true,
+    buttons: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = { if (dismissable) onDismissRequest() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = dismissable,
+            dismissOnClickOutside = dismissable,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 12.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        content = content,
+                    )
+                    if (buttons != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Column(Modifier.fillMaxWidth(), content = buttons)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -358,63 +430,64 @@ fun SendLinkDialog(
         mutableStateOf(initialKind ?: kindOptions.firstOrNull() ?: JoinMessages.LinkKind.ALL)
     }
     val activeMessage = if (messageFor != null) messageFor(selectedKind) else message
-    AlertDialog(
+    SafeDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                if (messageFor != null && kindOptions.isNotEmpty()) {
-                    Text("링크 종류 (탭해서 선택)", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        kindOptions.forEach { k ->
-                            WeatherChip(
-                                text = k.label,
-                                selected = selectedKind == k,
-                                onClick = { selectedKind = k },
-                            )
-                        }
+        title = title,
+        buttons = {
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
+        Column {
+            if (messageFor != null && kindOptions.isNotEmpty()) {
+                Text("링크 종류 (탭해서 선택)", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    kindOptions.forEach { k ->
+                        WeatherChip(
+                            text = k.label,
+                            selected = selectedKind == k,
+                            onClick = { selectedKind = k },
+                        )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("보낼 문구 미리보기", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(6.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(
-                        activeMessage,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = { sendSms(context, phone, activeMessage); onDismiss() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("문자(SMS)로 보내기") }
-                Spacer(Modifier.height(6.dp))
-                FilledTonalButton(
-                    onClick = { shareText(context, "가입 링크 보내기", activeMessage); onDismiss() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("카카오톡/공유로 보내기") }
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = { copyText(context, "가입 링크", activeMessage); onDismiss() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("문구 복사") }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
-    )
+            Spacer(Modifier.height(8.dp))
+            Text("보낼 문구 미리보기", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(
+                    activeMessage,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { sendSms(context, phone, activeMessage); onDismiss() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("문자(SMS)로 보내기") }
+            Spacer(Modifier.height(6.dp))
+            FilledTonalButton(
+                onClick = { shareText(context, "가입 링크 보내기", activeMessage); onDismiss() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("카카오톡/공유로 보내기") }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { copyText(context, "가입 링크", activeMessage); onDismiss() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("문구 복사") }
+        }
+    }
 }
 
 /** 안드로이드 시계 선택 다이얼로그 (24시간제) */
@@ -500,21 +573,22 @@ fun PhotoThumbnail(photoBase64: String, size: Int = 64, onClick: () -> Unit) {
 @Composable
 fun PhotoZoomDialog(photoBase64: String, onDismiss: () -> Unit) {
     val bmp = remember(photoBase64) { PhotoUtils.decodeToImageBitmap(photoBase64) }
-    AlertDialog(
+    SafeDialog(
         onDismissRequest = onDismiss,
-        title = { Text("현장 사진") },
-        text = {
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp,
-                    contentDescription = "현장 사진 확대",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else {
-                Text("사진을 불러올 수 없습니다.")
-            }
+        title = "현장 사진",
+        buttons = {
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
-    )
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "현장 사진 확대",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Text("사진을 불러올 수 없습니다.")
+        }
+    }
 }

@@ -151,15 +151,28 @@ fun WeatherDetailDialog(state: WeatherUiState, onDismiss: () -> Unit) {
     fun openUrl(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(16.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-                Text("🌤️ 오늘의 날씨 안전뉴스", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    // v1.2.18: SafeDialog — 제목·하단 버튼 고정, 날씨 상세 본문만 스크롤
+    SafeDialog(
+        onDismissRequest = onDismiss,
+        title = "🌤️ 오늘의 날씨 안전뉴스",
+        buttons = {
+            Text("기상청 공식 날씨 안내", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { openUrl(WeatherRepo.KMA_HOME_URL) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("기상청 날씨누리 ↗", fontSize = 12.sp, maxLines = 1)
+                }
+                OutlinedButton(onClick = { openUrl(WeatherRepo.KMA_WARNING_URL) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                    Text("기상청 기상특보 ↗", fontSize = 12.sp, maxLines = 1)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = state.onRefresh, enabled = !state.loading, modifier = Modifier.weight(1f)) { Text("↻ 새로고침") }
+                Button(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("닫기") }
+            }
+        },
+    ) {
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (w != null) {
@@ -214,22 +227,6 @@ fun WeatherDetailDialog(state: WeatherUiState, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Text("기상청 공식 날씨 안내", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { openUrl(WeatherRepo.KMA_HOME_URL) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                        Text("기상청 날씨누리 ↗", fontSize = 12.sp, maxLines = 1)
-                    }
-                    OutlinedButton(onClick = { openUrl(WeatherRepo.KMA_WARNING_URL) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                        Text("기상청 기상특보 ↗", fontSize = 12.sp, maxLines = 1)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = state.onRefresh, enabled = !state.loading, modifier = Modifier.weight(1f)) { Text("↻ 새로고침") }
-                    Button(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("닫기") }
-                }
-            }
-        }
     }
 }
 

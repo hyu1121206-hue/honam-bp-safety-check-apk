@@ -113,39 +113,37 @@ fun InspectionPhotoDialog(insp: MonthlyInspection, index: Int, onDismiss: () -> 
     val context = LocalContext.current
     val fileName = inspectionPhotoFileName(insp, index)
     val bmp = remember(b64) { PhotoUtils.decodeToImageBitmap(b64) }
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                Text("${insp.schema.menuLabel} 사진", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp, contentDescription = "점검 사진 확대", contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
-                    )
-                } else {
-                    Text("사진을 불러올 수 없습니다.")
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "${inspectionCallsignLine(insp.callsign, insp.area)} · ${insp.date} · 사진 ${index + 1}/${insp.photos.size}",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            val ok = PhotoUtils.savePhotoToGallery(context, b64, fileName)
-                            Toast.makeText(context, if (ok) "사진을 저장했습니다. (Pictures/호남안전ON)" else "사진을 저장하지 못했습니다.", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("⬇ 사진 다운로드") }
-                    OutlinedButton(onClick = { PhotoUtils.sharePhoto(context, b64, fileName) }, modifier = Modifier.weight(1f)) { Text("📤 공유") }
-                }
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+    SafeDialog(
+        onDismissRequest = onDismiss,
+        title = "${insp.schema.menuLabel} 사진",
+        buttons = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {
+                        val ok = PhotoUtils.savePhotoToGallery(context, b64, fileName)
+                        Toast.makeText(context, if (ok) "사진을 저장했습니다. (Pictures/호남안전ON)" else "사진을 저장하지 못했습니다.", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("⬇ 사진 다운로드") }
+                OutlinedButton(onClick = { PhotoUtils.sharePhoto(context, b64, fileName) }, modifier = Modifier.weight(1f)) { Text("📤 공유") }
             }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp, contentDescription = "점검 사진 확대", contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
+            )
+        } else {
+            Text("사진을 불러올 수 없습니다.")
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "${inspectionCallsignLine(insp.callsign, insp.area)} · ${insp.date} · 사진 ${index + 1}/${insp.photos.size}",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -164,18 +162,15 @@ fun InspectionDetailDialog(
     var photoTarget by remember { mutableStateOf<Pair<MonthlyInspection, Int>?>(null) }
     val ctx = LocalContext.current
     val schemas = if (type != null) listOf(inspectionTypeOf(type)) else INSPECTION_TYPES
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth().padding(10.dp),
-        ) {
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                Text("${inspectionCallsignLine(callsign, area)} · 점검 상세", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    (if (branchName.isNotBlank()) "$branchName · " else "") + inspectionCallsignLine(callsign, area),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
+    // v1.2.18: SafeDialog — 제목·닫기 버튼 고정, 가운데 점검 상세만 스크롤
+    SafeDialog(
+        onDismissRequest = onDismiss,
+        title = "${inspectionCallsignLine(callsign, area)} · 점검 상세",
+        subtitle = (if (branchName.isNotBlank()) "$branchName · " else "") + inspectionCallsignLine(callsign, area),
+        buttons = {
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
                 schemas.forEach { schema ->
                     val allOfType = inspections.filter { it.type == schema.key }.sortedByDescending { it.createdAtMs }
                     val inPeriod = inspections.inCurrentPeriod(schema.key)
@@ -277,10 +272,6 @@ fun InspectionDetailDialog(
                         }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
-            }
-        }
     }
     photoTarget?.let { (insp, idx) -> InspectionPhotoDialog(insp, idx, onDismiss = { photoTarget = null }) }
 }
@@ -329,17 +320,51 @@ fun InspectionFormDialog(
     }
     val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> addPhoto(uri) }
 
-    Dialog(onDismissRequest = { if (!submitting) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                Text("${schema.icon} ${schema.menuLabel} ${if (isEdit) "수정" else "작성"}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    (if (isEdit) "제출한 기록을 다시 고칠 수 있습니다." else
-                        if (schema.period == "quarter") "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업)" else "월 1회 정기점검"),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
+    // v1.2.18: SafeDialog — 제목·하단 버튼 고정, 입력 본문만 스크롤
+    SafeDialog(
+        onDismissRequest = { if (!submitting) onDismiss() },
+        title = "${schema.icon} ${schema.menuLabel} ${if (isEdit) "수정" else "작성"}",
+        subtitle = (if (isEdit) "제출한 기록을 다시 고칠 수 있습니다." else
+            if (schema.period == "quarter") "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업)" else "월 1회 정기점검"),
+        dismissable = !submitting,
+        buttons = {
+            if (!submitting) {
+                val missing = schema.items.count { (items[it.key] ?: "").isBlank() }
+                val hintParts = buildList {
+                    if (missing > 0) add("미입력 항목 ${missing}개")
+                    if (photos.isEmpty()) add("사진 0장 (최소 1장 필수)")
+                }
+                if (hintParts.isNotEmpty()) {
+                    Text("제출하려면: " + hintParts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = PillRedFg, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+            Button(
+                enabled = !submitting,
+                onClick = {
+                    val missingItem = schema.items.firstOrNull { (items[it.key] ?: "").isBlank() }
+                    if (missingItem != null) { error = "'${missingItem.label}' 항목에 답해 주세요."; return@Button }
+                    if (photos.isEmpty()) { error = "사진을 최소 1장 이상 첨부해 주세요"; return@Button }
+                    submitting = true; error = null
+                    scope.launch {
+                        val result =
+                            if (existing != null) repo.updateInspection(session, existing, items, notes, photos)
+                            else repo.submitInspection(
+                                session = session, type = type, date = InspectionPeriod.kstDateStr(),
+                                callsign = vehicle?.callsign ?: session.name, area = vehicle?.area.orEmpty(),
+                                branchName = branchName, itemsIn = items, notes = notes, photos = photos,
+                            )
+                        submitting = false
+                        result.onSuccess { saved -> onSaved(saved) }
+                            .onFailure { error = it.message ?: "저장하지 못했습니다." }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(if (submitting) "저장 중…" else (if (isEdit) "수정 저장" else "제출하기"), fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = onDismiss, enabled = !submitting, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
                 MessageBanner(error)
                 SectionCard {
                     Text("호출부 (로그인한 호출부 자동 입력)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -446,44 +471,6 @@ fun InspectionFormDialog(
                         modifier = Modifier.fillMaxWidth(), minLines = 3,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                if (!submitting) {
-                    val missing = schema.items.count { (items[it.key] ?: "").isBlank() }
-                    val hintParts = buildList {
-                        if (missing > 0) add("미입력 항목 ${missing}개")
-                        if (photos.isEmpty()) add("사진 0장 (최소 1장 필수)")
-                    }
-                    if (hintParts.isNotEmpty()) {
-                        Text("제출하려면: " + hintParts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = PillRedFg, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                    }
-                }
-                Button(
-                    enabled = !submitting,
-                    onClick = {
-                        val missingItem = schema.items.firstOrNull { (items[it.key] ?: "").isBlank() }
-                        if (missingItem != null) { error = "'${missingItem.label}' 항목에 답해 주세요."; return@Button }
-                        if (photos.isEmpty()) { error = "사진을 최소 1장 이상 첨부해 주세요"; return@Button }
-                        submitting = true; error = null
-                        scope.launch {
-                            val result =
-                                if (existing != null) repo.updateInspection(session, existing, items, notes, photos)
-                                else repo.submitInspection(
-                                    session = session, type = type, date = InspectionPeriod.kstDateStr(),
-                                    callsign = vehicle?.callsign ?: session.name, area = vehicle?.area.orEmpty(),
-                                    branchName = branchName, itemsIn = items, notes = notes, photos = photos,
-                                )
-                            submitting = false
-                            result.onSuccess { saved -> onSaved(saved) }
-                                .onFailure { error = it.message ?: "저장하지 못했습니다." }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) { Text(if (submitting) "저장 중…" else (if (isEdit) "수정 저장" else "제출하기"), fontWeight = FontWeight.Bold) }
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(onClick = onDismiss, enabled = !submitting, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
-            }
-        }
     }
     zoomPhoto?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null }) }
 }

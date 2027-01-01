@@ -1312,15 +1312,20 @@ private fun HistoryTabContent(
 @Composable
 private fun CheckHistoryDetailDialog(sub: CheckSubmission, onDismiss: () -> Unit, onEdit: () -> Unit) {
     var zoom by remember { mutableStateOf<String?>(null) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                Text("안전체크 제출 상세", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    TimeUtils.dayLabel(sub.date) + (sub.scheduledTime?.takeIf { it.isNotBlank() }?.let { " · 알림 $it" } ?: "") + " · 제출 ${TimeUtils.formatStamp(sub.submittedAt)}",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
+    // v1.2.18: SafeDialog — 맨 위 제목·맨 아래 [내용 수정]/[닫기] 버튼은 고정, 가운데 본문만 스크롤(상태바·내비게이션 바에 안 가림)
+    val subLine = TimeUtils.dayLabel(sub.date) +
+        (sub.scheduledTime?.takeIf { it.isNotBlank() }?.let { " · 알림 $it" } ?: "") +
+        " · 제출 ${TimeUtils.formatStamp(sub.submittedAt)}"
+    SafeDialog(
+        onDismissRequest = onDismiss,
+        title = "안전체크 제출 상세",
+        subtitle = subLine,
+        buttons = {
+            Button(onClick = onEdit, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("내용 수정", fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
                 SectionCard {
                     Text("BP근무자 ${sub.workerName.ifBlank { "-" }}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
@@ -1351,12 +1356,6 @@ private fun CheckHistoryDetailDialog(sub: CheckSubmission, onDismiss: () -> Unit
                         PhotoThumbnail(photoBase64 = sub.photoBase64, size = 120, onClick = { zoom = sub.photoBase64 })
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = onEdit, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("내용 수정", fontWeight = FontWeight.Bold) }
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
-            }
-        }
     }
     zoom?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoom = null }) }
 }
@@ -1421,36 +1420,73 @@ private fun CheckRoundDialog(
         editing = true
     }
 
-    Dialog(
+    // v1.2.18: SafeDialog — 맨 위 제목·맨 아래 버튼은 고정, 긴 본문(안전 문구·체크리스트·날씨·메모)만 스크롤
+    val remaining = templates.count { it.id !in form.checkedIds }
+    val msgsRemaining = msgs.indices.count { it !in form.checkedMsgIndices }
+    val isSubmitEnabled = form.workerName.isNotBlank() &&
+        templates.isNotEmpty() &&
+        remaining == 0 &&
+        msgsRemaining == 0 &&
+        form.weather.isNotEmpty() &&
+        confirmOk
+    val doSubmit: () -> Unit = doSubmit@{
+        submitting = true
+        error = null
+        scope.launch {
+            val checkedList = templates.filter { it.id in form.checkedIds }
+            val roundScheduleId = round.schedule?.id ?: sub?.scheduleId
+            val roundTime = round.schedule?.time ?: sub?.scheduledTime
+            repo.submitChecklist(
+                session = session,
+                date = date,
+                scheduledTime = roundTime,
+                checkedItemIds = checkedList.map { it.id },
+                checkedItems = checkedList.map { it.text },
+                memo = form.memo,
+                callsign = vehicle?.callsign ?: session.name,
+                driverName = vehicle?.driverName,
+                safetyMessages = msgs,
+                checkedMessageIndices = form.checkedMsgIndices.sorted(),
+                confirmText = confirmNormalized,
+                weather = form.weather,
+                photoBase64 = form.photoBase64,
+                workerName = form.workerName,
+                scheduleId = roundScheduleId,
+            ).onSuccess { onDismiss(true) }
+                .onFailure { error = it.message ?: "제출 실패" }
+            submitting = false
+        }
+    }
+    SafeDialog(
         onDismissRequest = { if (!submitting) onDismiss(false) },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth().padding(10.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    DayNightPill(round.time)
-                    if (round.time.isNotBlank()) Spacer(Modifier.width(6.dp))
+        title = if (round.time.isNotBlank()) "${round.time} 알림 · 안전체크" else "안전 알림 · 안전체크",
+        subtitle = "${TimeUtils.dayLabel(date)} · ${roleLabel}${roleIga} 보낸 안전 문구 ${msgs.size}개",
+        dismissable = !submitting,
+        buttons = {
+            if (!editing && sub != null) {
+                OutlinedButton(onClick = { startEditing() }, modifier = Modifier.fillMaxWidth()) { Text("내용 수정") }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = { onDismiss(false) }, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+            } else {
+                Button(
+                    onClick = doSubmit,
+                    enabled = isSubmitEnabled && !submitting,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) {
                     Text(
-                        if (round.time.isNotBlank()) "${round.time} 알림 · 안전체크" else "안전 알림 · 안전체크",
-                        style = MaterialTheme.typography.titleLarge,
+                        if (submitting) "제출 중…" else if (sub == null) "제출하기" else "수정 제출하기",
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
                     )
                 }
-                Text(
-                    "${TimeUtils.dayLabel(date)} · ${roleLabel}${roleIga} 보낸 안전 문구 ${msgs.size}개",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { if (sub != null) editing = false else onDismiss(false) },
+                    enabled = !submitting,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (sub != null) "수정 취소" else "닫기") }
+            }
+        },
+    ) {
                 MessageBanner(error)
 
                 if (!editing && sub != null) {
@@ -1519,10 +1555,6 @@ private fun CheckRoundDialog(
                             Text(sub.memo, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(onClick = { startEditing() }, modifier = Modifier.fillMaxWidth()) { Text("내용 수정") }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(onClick = { onDismiss(false) }, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
                 } else {
                     // ============ 작성 / 수정 폼 ============
                     // BP근무자 (회차마다 빈칸에서 직접 입력)
@@ -1725,53 +1757,6 @@ private fun CheckRoundDialog(
                     }
 
                     Spacer(Modifier.height(10.dp))
-                    val remaining = templates.count { it.id !in form.checkedIds }
-                    val msgsRemaining = msgs.indices.count { it !in form.checkedMsgIndices }
-                    val isSubmitEnabled = form.workerName.isNotBlank() &&
-                        templates.isNotEmpty() &&
-                        remaining == 0 &&
-                        msgsRemaining == 0 &&
-                        form.weather.isNotEmpty() &&
-                        confirmOk
-
-                    Button(
-                        onClick = {
-                            submitting = true
-                            error = null
-                            scope.launch {
-                                val checkedList = templates.filter { it.id in form.checkedIds }
-                                val roundScheduleId = round.schedule?.id ?: sub?.scheduleId
-                                val roundTime = round.schedule?.time ?: sub?.scheduledTime
-                                repo.submitChecklist(
-                                    session = session,
-                                    date = date,
-                                    scheduledTime = roundTime,
-                                    checkedItemIds = checkedList.map { it.id },
-                                    checkedItems = checkedList.map { it.text },
-                                    memo = form.memo,
-                                    callsign = vehicle?.callsign ?: session.name,
-                                    driverName = vehicle?.driverName,
-                                    safetyMessages = msgs,
-                                    checkedMessageIndices = form.checkedMsgIndices.sorted(),
-                                    confirmText = confirmNormalized,
-                                    weather = form.weather,
-                                    photoBase64 = form.photoBase64,
-                                    workerName = form.workerName,
-                                    scheduleId = roundScheduleId,
-                                ).onSuccess { onDismiss(true) }
-                                    .onFailure { error = it.message ?: "제출 실패" }
-                                submitting = false
-                            }
-                        },
-                        enabled = isSubmitEnabled && !submitting,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                    ) {
-                        Text(
-                            if (submitting) "제출 중…" else if (sub == null) "제출하기" else "수정 제출하기",
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-
                     if (!isSubmitEnabled && templates.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         val hints = buildList {
@@ -1787,16 +1772,7 @@ private fun CheckRoundDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { if (sub != null) editing = false else onDismiss(false) },
-                        enabled = !submitting,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (sub != null) "수정 취소" else "닫기") }
                 }
-                Spacer(Modifier.height(4.dp))
-            }
-        }
     }
 
     zoomPhoto?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null }) }

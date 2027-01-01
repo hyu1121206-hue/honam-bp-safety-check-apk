@@ -38,6 +38,20 @@ def b(v): return {"booleanValue": bool(v)}
 def i(v): return {"integerValue": str(int(v))}
 def nullv(): return {"nullValue": None}
 def ts(): return {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+def ts_ms(ms): return {"timestampValue": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ms / 1000))}
+
+def s_arr(values): return {"arrayValue": {"values": [s(v) for v in values]}}
+def i_arr(values): return {"arrayValue": {"values": [i(v) for v in values]}}
+
+MESSAGES = [
+    "출동 지령 시 즉시 이동·출동 우선 원칙 준수 — 불필요한 업무로 출동이 지연되지 않도록",
+    "교차로 진입 전 반드시 감속·좌우 확인 — 신호등 없는 교차로는 일시정지 후 안전 확인",
+    "운행 전 차량 상태·타이어 상태 점검 — 이상 있으면 조치 후 운행",
+    "사다리 설치 시 아웃트리거 반드시 설치 — 지반 상태·수평·고정 상태 확인",
+    "현장 도착 후 주변 위험요소 먼저 확인 — 작업 전 안전장비 착용 상태 확인",
+    "블랙아이스·도로 결빙 구간 주의 — 제설되지 않은 도로는 무리하게 진입 금지",
+    "출동시간보다 안전한 도착이 우선입니다 — 오늘도 무사고로 복귀합시다.",
+]
 
 
 def call(method, url, token, body=None):
@@ -87,6 +101,49 @@ def main() -> int:
             "createdAt": ts(),
         }})
         print("create temp vehicle:", st, "phone =", VEHICLE_PHONE, "contactPhone =", VEHICLE_CONTACT_PHONE)
+        return 0
+
+    if mode == "legacy_round":
+        # v1.2.18 버그 재현 시드: 그날 첫 예약 문서 ID({branchId}_{date})로 아침 회차 + 제출을 만들고, 이어서 recreate 로
+        #   같은 ID 의 새 회차(18:00 예정)를 다시 만듭니다 — 새 회차에 아침 제출이 붙지 않는지 확인
+        date = sys.argv[2]
+        sched_id = f"{BRANCH_ID}_{date}"
+        sub_id = f"{BRANCH_ID}_{date}_{VEHICLE_ID}"
+        now_ms = int(time.time() * 1000)
+        created_ms = now_ms - 3 * 3600 * 1000  # 3시간 전에 만든 아침 스케줄
+        sub_ms = now_ms - 2 * 3600 * 1000      # 2시간 전 아침 제출 (08:07:41)
+        st, res = call("PATCH", f"{BASE}/daily_schedules/{urllib.parse.quote(sched_id, safe='')}", token, {"fields": {
+            "branchId": s(BRANCH_ID), "date": s(date), "time": s("08:00"), "mode": s("manual"),
+            "status": s("sent"), "repeatIntervalMinutes": i(5), "maxRepeatCount": i(6), "repeatCount": i(0),
+            "targetVehicleIds": s_arr([VEHICLE_ID]), "safetyMessages": s_arr(MESSAGES),
+            "createdAt": ts_ms(created_ms), "sentAt": ts_ms(sub_ms - 60000), "sentAtMs": i(sub_ms - 60000),
+            "updatedAt": ts_ms(sub_ms),
+        }})
+        print("seed legacy morning schedule:", sched_id, st, "" if st == 200 else res)
+        st, res = call("PATCH", f"{BASE}/submissions/{urllib.parse.quote(sub_id, safe='')}", token, {"fields": {
+            "branchId": s(BRANCH_ID), "vehicleId": s(VEHICLE_ID), "callsign": s("999호"), "driverName": s("홍길동"),
+            "date": s(date), "safetyMessages": s_arr(MESSAGES), "checkedMessageIndices": i_arr(list(range(len(MESSAGES)))),
+            "checkedItemIds": s_arr(["item1"]), "checkedItems": s_arr(["음주·숙취 없음 확인", "차량 외관·타이어·등화·브레이크 점검"]),
+            "safetyMessageChecked": b(True), "confirmText": s("확인완료"), "scheduledTime": s("08:00"),
+            "scheduleId": s(sched_id), "submittedAt": i(sub_ms), "weather": s("폭설"), "workerName": s("홍길동"), "memo": s("아침 제출"),
+        }})
+        print("seed legacy morning submission:", sub_id, st, "" if st == 200 else res)
+        return 0
+
+    if mode == "recreate":
+        # 아침 스케줄 삭제 후 같은 날 첫 예약 ID 재사용 — 새 시각(예: 18:00) 예정 회차 생성
+        date, new_time = sys.argv[2], sys.argv[3]
+        sched_id = f"{BRANCH_ID}_{date}"
+        st, _ = call("DELETE", f"{BASE}/daily_schedules/{urllib.parse.quote(sched_id, safe='')}", token)
+        print("delete morning schedule:", sched_id, st)
+        now_ms = int(time.time() * 1000)
+        st, res = call("PATCH", f"{BASE}/daily_schedules/{urllib.parse.quote(sched_id, safe='')}", token, {"fields": {
+            "branchId": s(BRANCH_ID), "date": s(date), "time": s(new_time), "mode": s("manual"),
+            "status": s("scheduled"), "repeatIntervalMinutes": i(5), "maxRepeatCount": i(6), "repeatCount": i(0),
+            "targetVehicleIds": s_arr([VEHICLE_ID]), "safetyMessages": s_arr(MESSAGES),
+            "createdAt": ts_ms(now_ms), "updatedAt": ts_ms(now_ms),
+        }})
+        print("recreate schedule (same id, new time):", sched_id, new_time, st, "" if st == 200 else res)
         return 0
 
     if mode == "show":

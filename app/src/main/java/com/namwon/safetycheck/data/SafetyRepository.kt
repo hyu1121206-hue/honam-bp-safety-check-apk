@@ -1653,6 +1653,20 @@ class SafetyRepository(private val appContext: Context? = null) {
             .get().await()
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
 
+    /** v1.2.18: 제출이 ‘현재 살아 있는 이 스케줄’의 제출인지 엄격 판정
+     *  - submission.scheduleId 가 스케줄 id 와 정확히 일치해야 함(없거나 다른 id = 기존/삭제된 회차 → 제외)
+     *  - scheduledTime 이 있으면 스케줄 시각과 같아야 함
+     *  - 스케줄이 다시 만들어진 시각(createdAt)보다 이전에 제출된 것이면 예전(삭제된) 회차의 제출로 보고 제외
+     *    (하루 첫 예약 문서 ID {branchId}_{date} 는 삭제 후 같은 날 다시 만들면 재사용되기 때문) */
+    fun submissionMatchesSchedule(sub: CheckSubmission, sc: DailySchedule): Boolean {
+        if (sub.scheduleId.isNullOrBlank() || sub.scheduleId != sc.id) return false
+        val st = sub.scheduledTime
+        if (!st.isNullOrBlank() && sc.time.isNotBlank() && st != sc.time) return false
+        val created = sc.createdAt
+        if (created != null && created > 0L && sub.submittedAt > 0L && sub.submittedAt < created) return false
+        return true
+    }
+
     /** v1.1.0: 오늘(그날) 알림 회차별 스케줄·제출을 짝지어 화면용 목록으로 반환 */
     fun buildVehicleRounds(
         branchId: String,
@@ -1669,9 +1683,8 @@ class SafetyRepository(private val appContext: Context? = null) {
             if (!sc.targetsVehicle(vehicleId)) return@forEach
             val isLegacy = sc.id == legacyId
             val docId = roundSubmissionDocId(branchId, date, vehicleId, sc.id, sc.time)
-            val sub = submissions.firstOrNull { it.id == docId && it.id !in used }
-                ?: submissions.firstOrNull { it.scheduleId == sc.id && it.id !in used }
-                ?: if (!isLegacy) submissions.firstOrNull { it.id == legacyId && it.scheduledTime == sc.time && it.id !in used } else null
+            // v1.2.18: scheduleId 엄격 매칭만 인정 — 예전 ‘하루 1건 문서’ fallback 제거
+            val sub = submissions.firstOrNull { it.id !in used && submissionMatchesSchedule(it, sc) }
             if (sub != null) used.add(sub.id)
             val msgs = sc.safetyMessages.takeIf { it.isNotEmpty() }
                 ?: sub?.safetyMessages?.takeIf { it.isNotEmpty() }

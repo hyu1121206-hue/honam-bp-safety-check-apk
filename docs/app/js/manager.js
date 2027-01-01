@@ -313,7 +313,8 @@ export async function renderManager(root, { session, onLogout }) {
         const vRounds = roundsOfVehicle(branchId, t0, v.id, todaySchedules, vSubs);
         if (!vRounds.length) { noAlarmNow += 1; continue; }
         const vst = roundStatusSummary(vRounds);
-        if (vst.unsubmitted === 0 && vSubs.length > 0) doneNow += 1;
+        // v1.2.18: 삭제된 회차의 예전 제출은 제외 — 현재 회차에 scheduleId 가 짝지어진 제출만 완료로 인정
+        if (vst.unsubmitted === 0 && vst.submittedAny > 0) doneNow += 1;
       }
       const targetNow = vehicles.length - noAlarmNow;
       const pctNow = targetNow ? Math.round((doneNow / targetNow) * 100) : 0;
@@ -663,7 +664,7 @@ export async function renderManager(root, { session, onLogout }) {
         ]));
         body.appendChild(el("div", { class: "row row-wrap mt6" }, [
           isPlanned ? button("취소", async () => {
-            const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.`, { okLabel: "예약 취소", danger: true });
+            const ok = await confirmDialog("예약 취소", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) 예약을 취소할까요?\n취소하면 그 시각에 알림이 발송되지 않습니다.\n취소하면 해당 회차의 대원 제출 기록도 함께 숨겨집니다(삭제).`, { okLabel: "예약 취소", danger: true });
             if (!ok) return;
             const r = await core.deleteSchedule(s);
             if (!r.ok) { state.message = r.message || "취소 실패"; state.info = null; render(); return; }
@@ -673,7 +674,7 @@ export async function renderManager(root, { session, onLogout }) {
           }, "outline", { class: "btn btn-outline btn-sm" })
           // v1.2.4: 발송 완료·놓침 알림도 관리자(소팀장·본부·마스터)가 [삭제]할 수 있습니다.
           : button("삭제", async () => {
-            const ok = await confirmDialog("알림 삭제", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) ${s.isSent ? "발송 완료" : "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다.`, { okLabel: "삭제", danger: true });
+            const ok = await confirmDialog("알림 삭제", `${dayLabel(s.date)} ${s.time} (${core.isDaytime(s.time) ? "주간" : "야간"}) ${s.isSent ? "발송 완료" : "놓침"} 알림을 삭제할까요?\n삭제한 알림은 다시 복구할 수 없습니다.\n삭제하면 해당 회차의 대원 제출 기록도 함께 숨겨집니다(삭제).`, { okLabel: "삭제", danger: true });
             if (!ok) return;
             const r = await core.deleteSchedule(s);
             if (!r.ok) { state.message = r.message || "삭제 실패"; state.info = null; render(); return; }

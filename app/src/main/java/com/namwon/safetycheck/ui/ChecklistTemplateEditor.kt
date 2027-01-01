@@ -198,11 +198,31 @@ private fun TemplateEditDialog(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (item == null) "점검 항목 추가" else "점검 항목 수정") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    SafeDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = if (item == null) "점검 항목 추가" else "점검 항목 수정",
+        dismissable = !saving,
+        buttons = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) { Text("취소") }
+                Button(
+                    enabled = !saving,
+                    onClick = {
+                        saving = true
+                        error = null
+                        scope.launch {
+                            val order = orderText.toIntOrNull() ?: defaultOrder
+                            repo.saveTemplate(item?.id, text, order, active)
+                                .onSuccess { onSaved() }
+                                .onFailure { error = it.message ?: "저장 실패" }
+                            saving = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("저장") }
+            }
+        },
+    ) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -227,24 +247,5 @@ private fun TemplateEditDialog(
                 }
                 Spacer(Modifier.height(6.dp))
                 MessageBanner(error)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !saving,
-                onClick = {
-                    saving = true
-                    error = null
-                    scope.launch {
-                        val order = orderText.toIntOrNull() ?: defaultOrder
-                        repo.saveTemplate(item?.id, text, order, active)
-                            .onSuccess { onSaved() }
-                            .onFailure { error = it.message ?: "저장 실패" }
-                        saving = false
-                    }
-                },
-            ) { Text("저장") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
+    }
 }

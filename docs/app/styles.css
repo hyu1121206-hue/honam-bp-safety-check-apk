@@ -195,17 +195,24 @@ select.input { padding-right: 30px; }
 .photo-zoom { max-width: 100%; max-height: 70vh; border-radius: 10px; display: block; margin: 0 auto; }
 
 /* 모달 */
+/* v1.2.18: 맨 위 제목·맨 아래 버튼이 상태바·내비게이션 바·화면 끝에 가려지지 않도록
+   safe-area 인셋 + 위아래 여백 안에서 max-height 를 제한하고, 가운데 본문(.modal-body)만 스크롤합니다. */
 .modal-overlay {
   position: fixed; inset: 0; background: rgba(9, 20, 40, 0.55); z-index: 100;
-  display: flex; align-items: center; justify-content: center; padding: 16px;
+  display: flex; align-items: center; justify-content: center;
+  padding: max(16px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
+  box-sizing: border-box;
 }
 .modal {
-  background: #fff; border-radius: 16px; width: min(440px, 100%); max-height: 88vh; overflow-y: auto;
+  background: #fff; border-radius: 16px; width: min(440px, 100%);
+  max-height: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 40px);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 40px);
+  display: flex; flex-direction: column; overflow: hidden;
   padding: 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
 }
-.modal-title { margin: 0 0 8px; font-size: 17px; font-weight: 800; color: var(--navy); }
-.modal-body { font-size: 14.5px; }
-.modal-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.modal-title { margin: 0 0 8px; font-size: 17px; font-weight: 800; color: var(--navy); flex-shrink: 0; }
+.modal-body { font-size: 14.5px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+.modal-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; flex-shrink: 0; }
 @media (min-width: 420px) { .modal-actions { flex-direction: row; justify-content: flex-end; } }
 
 /* 토스트 */

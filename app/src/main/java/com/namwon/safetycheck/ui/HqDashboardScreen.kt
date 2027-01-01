@@ -238,7 +238,6 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val activeBranches = if (branchFilter == "all") allActiveBranches else allActiveBranches.filter { it.id == branchFilter }
     val activeVehicles = activeBranches.flatMap { vehiclesByBranch[it.id] ?: emptyList() }.filter { it.active }
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
-    val submittedIds = submissions.map { it.vehicleId }.filter { it in activeVehicleIds }.toSet()
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
     // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/4건 (Y회) 배지 · v1.2.16)
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
@@ -252,11 +251,13 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val noAlarm = activeVehicles.count { (roundsByVehicle[it.id] ?: emptyList()).isEmpty() }
     val targetTotal = total - noAlarm
     val done = activeVehicles.count { v ->
-        val vSubs = submissionsByVehicle[v.id] ?: emptyList()
         val vRounds = roundsByVehicle[v.id] ?: emptyList()
         val vst = roundStatusSummary(vRounds)
-        vRounds.isNotEmpty() && vst.unsubmitted == 0 && vSubs.isNotEmpty()
+        vRounds.isNotEmpty() && vst.unsubmitted == 0 && vst.submittedAny > 0
     }
+    // v1.2.18: 수신(제출) 판정도 현재 살아 있는 회차에 짝지어진 제출만 인정(삭제된 회차의 예전 제출 제외)
+    val submittedIds = roundsByVehicle.filterValues { rounds -> rounds.any { it.submission != null } }.keys
+        .filter { it in activeVehicleIds }.toSet()
     val receivedCount = activeVehicles.count { it.id in receiptByVehicle }
     val sentVehicleIds = activeVehicles.filter { v -> (schedules[v.branchId] ?: emptyList()).any { it.isSent } }.map { it.id }.toSet()
     val notReceivedCount = sentVehicleIds.count { it !in receiptByVehicle && it !in submittedIds }
@@ -816,11 +817,30 @@ private fun BranchEditDialog(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (branch == null) "지사 · 소팀장 권한 등록" else "지사 · 소팀장 수정") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    SafeDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = if (branch == null) "지사 · 소팀장 권한 등록" else "지사 · 소팀장 수정",
+        dismissable = !saving,
+        buttons = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) { Text("취소") }
+                Button(
+                    enabled = !saving,
+                    onClick = {
+                        saving = true
+                        error = null
+                        scope.launch {
+                            repo.saveBranch(branch?.id, name, managerTitle, managerPhone, managerPin, active)
+                                .onSuccess { onSaved(it, managerPin) } // v1.2.16: 방금 지정한 PIN 평문도 함께 전달
+                                .onFailure { error = it.message ?: "저장 실패" }
+                            saving = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("저장") }
+            }
+        },
+    ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -874,25 +894,7 @@ private fun BranchEditDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 MessageBanner(error)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !saving,
-                onClick = {
-                    saving = true
-                    error = null
-                    scope.launch {
-                        repo.saveBranch(branch?.id, name, managerTitle, managerPhone, managerPin, active)
-                            .onSuccess { onSaved(it, managerPin) } // v1.2.16: 방금 지정한 PIN 평문도 함께 전달
-                            .onFailure { error = it.message ?: "저장 실패" }
-                        saving = false
-                    }
-                },
-            ) { Text("저장") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
+    }
 }
 
 // =====================================================================
@@ -1114,11 +1116,28 @@ private fun HqAdminDialog(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (admin == null) "본부 관리자 추가" else "본부 관리자 수정") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    SafeDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = if (admin == null) "본부 관리자 추가" else "본부 관리자 수정",
+        dismissable = !saving,
+        buttons = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) { Text("취소") }
+                Button(
+                    enabled = !saving,
+                    onClick = {
+                        saving = true
+                        error = null
+                        scope.launch {
+                            onSave(name, phone, pin).onFailure { error = it.message ?: "저장 실패" }
+                            saving = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("저장") }
+            }
+        },
+    ) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("이름") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -1152,23 +1171,7 @@ private fun HqAdminDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 MessageBanner(error)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !saving,
-                onClick = {
-                    saving = true
-                    error = null
-                    scope.launch {
-                        onSave(name, phone, pin).onFailure { error = it.message ?: "저장 실패" }
-                        saving = false
-                    }
-                },
-            ) { Text("저장") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
-    )
+    }
 }
 
 /** v1.2.0: 소팀별 3종 정기점검 상태 요약 (완료 = 3종 모두 제출·이상 없음 / 불량 = 1건 이상 불량 / 그 외 미제출) */

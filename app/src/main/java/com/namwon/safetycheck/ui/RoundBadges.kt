@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -296,11 +297,15 @@ private fun RoundSubmissionDetailDialog(
     val title = (if (whenTxt.isNotBlank()) "$whenTxt " else "") + "회차 제출 상세"
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    // v1.2.18: SafeDialog — 제목·닫기 버튼 고정, 가운데 본문만 스크롤(상태바·내비게이션 바에 가려지지 않음)
+    SafeDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+        title = title,
+        buttons = {
+            OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("닫기") }
+        },
+    ) {
+        Column {
                 Text(
                     listOf(branchName, vehicle.displayTitle, "${TimeUtils.dayLabel(date)} ($date)")
                         .filter { it.isNotBlank() }.joinToString(" · "),
@@ -376,10 +381,8 @@ private fun RoundSubmissionDetailDialog(
                         Text("특이사항 메모: ${sub.memo}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
-    )
+        }
+    }
 
     zoomPhoto?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null }) }
 }

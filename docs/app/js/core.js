@@ -156,6 +156,8 @@ export function parseSchedule(id, d) {
   const s = {
     id, branchId, date, time, mode: safeStr(d.mode) || "manual", safetyMessages: messages,
     status: safeStr(d.status) || "scheduled", sentAt: safeLong(d.sentAt),
+    // v1.2.18: 스케줄 문서 생성 시각(ms) — 삭제 후 같은 ID 로 다시 만든 회차에 예전 제출이 붙지 않도록 비교
+    createdAt: safeLong(d.createdAt),
     repeatIntervalMinutes: Math.max(1, (safeLong(d.repeatIntervalMinutes) ?? 5)),
     maxRepeatCount: Math.max(0, (safeLong(d.maxRepeatCount) ?? 6)),
     repeatCount: Math.max(0, (safeLong(d.repeatCount) ?? 0)),
@@ -1555,6 +1557,20 @@ export async function listVehicleSubmissionsOnDate(branchId, vehicleId, date) {
     where("branchId", "==", branchId), where("vehicleId", "==", vehicleId), where("date", "==", date)));
   return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
 }
+/** v1.2.18: 제출이 ‘현재 살아 있는 이 스케줄’의 제출인지 엄격 판정 (Kotlin SafetyRepository.submissionMatchesSchedule 과 동일 규칙)
+ *  - submission.scheduleId 가 스케줄 id 와 정확히 일치해야 함(없거나 다른 id = 구 제출·삭제된 회차 → 제외)
+ *  - scheduledTime 이 있으면 스케줄 시각과 같아야 함
+ *  - 스케줄이 다시 만들어진 시각(createdAt)보다 이전에 제출된 것이면 예전(삭제된) 회차의 제출로 보고 제외
+ *    (하루 첫 예약 문서 ID {branchId}_{date} 는 삭제 후 같은 날 다시 만들면 재사용되기 때문) */
+export function submissionMatchesSchedule(sub, sc) {
+  if (!sub || !sc) return false;
+  if (!sub.scheduleId || sub.scheduleId !== sc.id) return false;
+  const st = sub.scheduledTime;
+  if (st && sc.time && st !== sc.time) return false;
+  const created = sc.createdAt;
+  if (created && created > 0 && sub.submittedAt && sub.submittedAt > 0 && sub.submittedAt < created) return false;
+  return true;
+}
 /** 오늘(그날) 스케줄과 내 제출을 짝지어 회차 목록으로 만든다 (Android buildVehicleRounds 와 동일 규칙) */
 export function buildVehicleRounds(branchId, date, vehicleId, schedules, submissions) {
   const legacyId = legacyScheduleIdOf(branchId, date);
@@ -1579,12 +1595,8 @@ export function buildVehicleRounds(branchId, date, vehicleId, schedules, submiss
     if (!scheduleTargetsVehicle(sc, vehicleId)) continue;
     const isLegacy = sc.id === legacyId;
     const docId = roundSubmissionDocId(branchId, date, vehicleId, sc);
-    let sub = (submissions || []).find((s) => s.id === docId && !used.has(s.id))
-      || (submissions || []).find((s) => s.scheduleId === sc.id && !used.has(s.id));
-    if (!sub && !isLegacy) {
-      // v1.1.0 이전 앱 호환: 하루 1건 문서의 scheduledTime 이 이 회차 시각이면 이 회차 제출로 인정
-      sub = (submissions || []).find((s) => s.id === legacyId && s.scheduledTime === sc.time && !used.has(s.id));
-    }
+    // v1.2.18: scheduleId 엄격 매칭만 인정 — 예전 ‘하루 1건 문서’ fallback 제거
+    const sub = (submissions || []).find((s) => !used.has(s.id) && submissionMatchesSchedule(s, sc)) || null;
     if (sub) used.add(sub.id);
     const msgs = (sc.safetyMessages && sc.safetyMessages.length) ? sc.safetyMessages
       : ((sub && sub.safetyMessages && sub.safetyMessages.length) ? sub.safetyMessages : [...DEFAULT_SAFETY_MESSAGES]);

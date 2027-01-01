@@ -20,8 +20,8 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "1716b435178009cbc6485ba7a1a535200fe537bfbbd3f32c49d5bcdaa4fadfe7"
-RELEASE_NOTES = "차량에 통화 가능 번호(선택) 추가 — 📞 전화 버튼은 통화 가능 번호로 연결, 없으면 블루넷(로그인) 번호로 연결 · 주소록에서 불러오기 · 현황 카드에 통화 번호 표시"
+APK_SHA256 = "96395aa0145e15105c5cad358bdf8e1b61cbb55bfaacc78229ad573a60934e46"
+RELEASE_NOTES = "차량에 통화 가능 번호(선택) 추가 — 📞 전화 버튼은 통화 가능 번호로 연결, 없으면 블루넷(로그인) 번호로 연결 · 주소록 불러오기 · 현황 카드에 통화 번호 표시 · 모달 맨 위/맨 아래 가려짐 수정 · 삭제된 회차 제출 기록이 새 회차에 붙던 버그 수정 · 요청 리스트 오류 메시지 수정"
 
 
 def s(v): return {"stringValue": v}
