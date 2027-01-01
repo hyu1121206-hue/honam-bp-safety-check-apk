@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "6bc05b16401ac11b4b8121b94815d03116a6fb5d5797bd2d4085442b01a0a88f"
+APK_SHA256 = "7a242b8bf00b798243f945ce4f81761a5e9aadd3bfc1a7a787fe3ce7dc9f87e9"
 RELEASE_NOTES = (
     "🚨 긴급 안전 메시지 — 소팀장·본부·마스터 [긴급 발송](소팀장별 그룹 체크·2열 그리드) → 차량 자동 긴급 팝업(닫기 불가 · '확인했습니다 안전하게 근무하겠습니다' 타이핑 확인) · "
     "3분 간격 최대 10회 반복 푸시 · [즉시발송처리 결과] 일별 조회·삭제 · 구버전 차량 업데이트 안내 푸시(버전당 최대 5회 · 1시간 간격) · "

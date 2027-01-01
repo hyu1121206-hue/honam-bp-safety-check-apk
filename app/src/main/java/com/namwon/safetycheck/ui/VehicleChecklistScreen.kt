@@ -327,9 +327,10 @@ fun VehicleChecklistScreen(
         runCatching { repo.reportAppVersion(vid) }
     }
     // v1.2.23: 내 차량이 대상인 미확인 긴급 메시지 실시간 구독 → 닫을 수 없는 자동 팝업
-    LaunchedEffect(vehicleId) {
+    LaunchedEffect(vehicleId, branchId) {
         val vid = vehicleId ?: return@LaunchedEffect
-        runCatching { repo.observeUrgentMessagesForVehicle(vid).collect { list -> urgentMessages = list } }
+        val bid = branchId ?: return@LaunchedEffect
+        runCatching { repo.observeUrgentMessagesForVehicle(vid, bid).collect { list -> urgentMessages = list } }
     }
     LaunchedEffect(urgentMessages.firstOrNull()?.id) {
         urgentAckInput = ""

@@ -252,9 +252,8 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
                         if (busy) return@Button
                         busy = true
                         scope.launch {
-                            val ids = selected.toList()
-                            val bIds = vehicles.filter { it.id in selected }.map { it.branchId }.distinct()
-                            val r = runCatching { repo.createUrgentMessage(session, title, body, ids, bIds) }.getOrNull()
+                            val pairs = vehicles.filter { it.id in selected }.map { it.id to it.branchId }
+                            val r = runCatching { repo.createUrgentMessage(session, title, body, pairs) }.getOrNull()
                             busy = false
                             confirmOpen = false
                             if (r?.isSuccess == true) {

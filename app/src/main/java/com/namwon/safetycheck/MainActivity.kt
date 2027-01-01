@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.google.firebase.FirebaseApp
 import com.namwon.safetycheck.data.AppReleaseInfo
 import com.namwon.safetycheck.data.JoinMessages
@@ -79,7 +81,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // v1.2.23: 상단 헤더(딥 네이비 #092049) 위에서 상태바 시계·배터리·와이파이 아이콘이 흰색으로 보이도록
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
         FirebaseApp.initializeApp(this)
         NotificationHelper.createChannel(this)
         requestNotificationPermission()

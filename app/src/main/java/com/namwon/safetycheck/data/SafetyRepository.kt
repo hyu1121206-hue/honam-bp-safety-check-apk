@@ -1409,9 +1409,9 @@ class SafetyRepository(private val appContext: Context? = null) {
         ).await()
     }
 
-    /** 차량 화면 — 내 차량이 대상인 미확인(pending) 긴급 메시지 실시간 구독 */
-    fun observeUrgentMessagesForVehicle(vehicleId: String): Flow<List<UrgentMessage>> = callbackFlow {
-        val reg = col("urgent_messages").whereArrayContains("targetVehicleIds", vehicleId)
+    /** 차량 화면 — 내 소팀(branchId) 문서 중 내 차량이 대상인 미확인(pending) 긴급 메시지 실시간 구독 */
+    fun observeUrgentMessagesForVehicle(vehicleId: String, branchId: String): Flow<List<UrgentMessage>> = callbackFlow {
+        val reg = col("urgent_messages").whereEqualTo("branchId", branchId).whereArrayContains("targetVehicleIds", vehicleId)
             .addSnapshotListener { snap, _ ->
                 val list = runCatching {
                     snap?.documents?.mapNotNull { UrgentMessage.fromDoc(it) }
@@ -1436,9 +1436,9 @@ class SafetyRepository(private val appContext: Context? = null) {
         ).await()
     }
 
-    /** 소팀장 — 자기 소팀(branchIds array-contains) 긴급 메시지 실시간 구독 → dateKey 필터 */
+    /** 소팀장 — 자기 소팀(branchId == branchId) 긴급 메시지 실시간 구독 → dateKey 필터 */
     fun observeUrgentMessagesForManager(dateKey: String, branchId: String): Flow<List<UrgentMessage>> = callbackFlow {
-        val reg = col("urgent_messages").whereArrayContains("branchIds", branchId)
+        val reg = col("urgent_messages").whereEqualTo("branchId", branchId)
             .addSnapshotListener { snap, _ ->
                 val list = runCatching {
                     snap?.documents?.mapNotNull { UrgentMessage.fromDoc(it) }
@@ -1469,32 +1469,38 @@ class SafetyRepository(private val appContext: Context? = null) {
         col("urgent_messages").document(msgId).delete().await()
     }
 
-    /** 관리자·소팀장 — 긴급 메시지 즉시 발송(urgent_messages 문서 생성) */
+    /** 관리자·소팀장 — 긴급 메시지 즉시 발송: 소팀(branchId)마다 urgent_messages 문서 1개 생성 */
     suspend fun createUrgentMessage(
         session: Session, titleInput: String, bodyInput: String,
-        targetVehicleIds: List<String>, branchIds: List<String>,
-    ): Result<String> = runCatching {
+        vehicles: List<Pair<String, String>>,  // (vehicleId, branchId)
+    ): Result<List<String>> = runCatching {
         val body = bodyInput.trim()
         if (body.isEmpty()) error("안전 문구 본문을 입력하세요.")
         if (body.length > 500) error("안전 문구는 500자 이하로 입력하세요.")
-        val ids = targetVehicleIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (ids.isEmpty()) error("보낼 차량을 1대 이상 선택하세요.")
         val title = titleInput.trim().ifEmpty { "🚨 긴급 안전 메시지" }
-        val bIds = branchIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (bIds.isEmpty()) error("발송 대상 차량의 소팀 정보를 찾을 수 없습니다.")
+        val pairs = vehicles.map { it.first.trim() to it.second.trim() }.filter { it.first.isNotEmpty() && it.second.isNotEmpty() }.distinctBy { it.first }
+        if (pairs.isEmpty()) error("발송할 차량을 1대 이상 선택하세요.")
+        val grouped = pairs.groupBy({ it.second }, { it.first })
+        if (session.role == Role.BRANCH_MANAGER && grouped.keys.any { it != (session.branchId ?: "") }) error("자기 소팀 차량만 발송할 수 있습니다.")
         val now = System.currentTimeMillis()
-        val targets = ids.associateWith {
-            mapOf("status" to "pending", "ackedAt" to null, "ackText" to null, "sendCount" to 0, "lastSentAt" to 0L)
+        val dateKey = TimeUtils.kstDateOfMs(now)
+        val out = mutableListOf<String>()
+        for ((bid, ids) in grouped) {
+            val targets = ids.associateWith {
+                mapOf("status" to "pending", "ackedAt" to null, "ackText" to null, "sendCount" to 0, "lastSentAt" to 0L)
+            }
+            val data = mapOf(
+                "branchId" to bid, "branchIds" to listOf(bid),
+                "targetVehicleIds" to ids, "targets" to targets,
+                "title" to title, "body" to body,
+                "createdByName" to session.name, "createdByRole" to session.role.wire,
+                "createdByBranchId" to (session.branchId ?: ""),
+                "createdAt" to now, "dateKey" to dateKey, "deleted" to false,
+                "maxSends" to 10, "intervalMs" to 180000L,
+            )
+            out += col("urgent_messages").add(data).await().id
         }
-        val data = mapOf(
-            "branchIds" to bIds, "targetVehicleIds" to ids, "targets" to targets,
-            "title" to title, "body" to body,
-            "createdByName" to session.name, "createdByRole" to session.role.wire,
-            "createdByBranchId" to (session.branchId ?: ""),
-            "createdAt" to now, "dateKey" to TimeUtils.kstDateOfMs(now), "deleted" to false,
-            "maxSends" to 10, "intervalMs" to 180000L,
-        )
-        col("urgent_messages").add(data).await().id
+        out
     }
 
     /** 지사 문서 삭제 (마스터·본부만 가능 · firestore.rules 의 branches delete 권한과 대응) */
