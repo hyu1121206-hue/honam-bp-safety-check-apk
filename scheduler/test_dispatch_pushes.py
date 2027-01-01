@@ -129,6 +129,7 @@ class _BaseTest(unittest.TestCase):
     def setUp(self):
         self.db = FakeDB()
         self.sent = []          # send_to_tokens 호출 기록: (tokens, title, body, data)
+        self.web_sends = []     # send_web_pushes 호출 기록: (subs, title, body, data, tag, url)
         self.logs = []          # push_logs 기록
         self.now_ms = None
 
@@ -149,7 +150,7 @@ class _BaseTest(unittest.TestCase):
         self._patch("init_firebase", self._fake_init)
         self._patch("fetch_active_vehicles", self._fake_vehicles)
         self._patch("send_to_tokens", self._fake_send)
-        self._patch("send_web_pushes", lambda subs, title, body, data, tag: (0, 0, []))
+        self._patch("send_web_pushes", self._fake_web)
         self._patch("write_push_log", self._fake_log)
 
     def tearDown(self):
@@ -169,6 +170,10 @@ class _BaseTest(unittest.TestCase):
     def _fake_send(self, messaging, tokens, title, body, data, channel_id=None):
         self.sent.append({"tokens": list(tokens), "title": title, "body": body, "data": dict(data), "channel": channel_id})
         return len(tokens), 0, []
+
+    def _fake_web(self, subs, title, body, data, tag, url=None):
+        self.web_sends.append({"subs": list(subs), "title": title, "body": body, "data": dict(data), "tag": tag, "url": url})
+        return len(subs), 0, []
 
     def _fake_log(self, db, firestore, payload, suffix=""):
         log_id = f"{payload['date']}_{payload['branchId']}{suffix}"
@@ -262,8 +267,9 @@ class LegacyScheduleTest(_BaseTest):
     def test_sent_at_as_datetime_is_used(self):
         sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
         sched["status"] = "sent"
-        # 2026-12-31 18:05 KST = 09:05 UTC
-        sched["sentAt"] = datetime(2026, 12, 31, 9, 5, tzinfo=timezone.utc)
+        # 오늘(실행일) 18:05 KST — --now 는 날짜를 바꾸지 않으므로 실행일 기준으로 만든다
+        today_kst = datetime.now(dp.KST)
+        sched["sentAt"] = datetime(today_kst.year, today_kst.month, today_kst.day, 18, 5, tzinfo=dp.KST)
         self.run_at("18:07")                      # 2분 경과 → 아직
         self.assertEqual(len(self.repeats()), 0)
         self.run_at("18:10")                      # 5분 경과 → 1차
@@ -813,6 +819,298 @@ class UrgentMessageTest(_BaseTest):
             dp.build_urgent_push_text({"body": "", "ackMode": "button"}, 2, 10),
             ("🚨 긴급 안전 메시지 (2/10회)", "호남안전ON 긴급 안전 메시지 · 확인 완료 버튼을 눌러 주세요"),
         )
+
+
+class WebPushChannelsTest(_BaseTest):
+    """v1.2.28: 웹 푸시(web_push_subscriptions) 전면 연결 — 업데이트 안내 · 긴급 · 재로그인 · GPS.
+
+    fcmToken 이 없는 웹앱(PWA) 차량도 활성 웹 푸시 구독이 있으면 발송되어야 합니다.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.store.get("vehicles", {}).clear()
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.28", "latestVersionCode": 41})
+
+    def _sub(self, uid, vid, **over):
+        s = {
+            "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": vid, "name": "590호",
+            "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+        }
+        s.update(over)
+        self.db.put("web_push_subscriptions", uid, s)
+        return s
+
+    def _web_vehicle(self, vid="v_web", **over):
+        v = {
+            "branchId": "zz_branch", "callsign": "590호", "active": True,
+            "notificationPermission": "granted", "locationPermission": "granted", "isLoggedIn": True,
+            # 기본은 최신 버전 → 업데이트 안내가 끼어들지 않게 한다(업데이트 테스트는 appVersion="1.2.27" 을 넘김)
+            "appVersion": "1.2.28",
+        }
+        v.update(over)
+        self.db.put("vehicles", vid, v)
+        return v
+
+    def _urgent_msg(self, **over):
+        m = {
+            "title": "🚨 긴급 안전 메시지", "body": "폭우로 하천이 범람하고 있습니다. 교량과 저지대 도로는 절대 통행하지 마세요.",
+            "branchIds": ["zz_branch"], "targetVehicleIds": ["v_web"],
+            "targets": {"v_web": {"status": "pending", "ackedAt": None, "ackText": None, "sendCount": 0, "lastSentAt": 0}},
+            "createdByName": "프로브소팀장", "createdByRole": "branch_manager", "createdByBranchId": "zz_branch",
+            "createdAt": 1000, "dateKey": "2026-12-31", "deleted": False,
+            "maxSends": 10, "intervalMs": 180000, "ackMode": "button",
+        }
+        m.update(over)
+        self.db.put("urgent_messages", "u1", m)
+        return m
+
+    # ---------- 헬퍼 ----------
+    def test_usable_sub_and_map_filters(self):
+        self.assertFalse(dp.usable_web_push_sub({"endpoint": "", "p256dh": "p", "auth": "a"}))
+        self.assertFalse(dp.usable_web_push_sub({"endpoint": "e", "p256dh": "p"}))
+        self.assertTrue(dp.usable_web_push_sub({"endpoint": "e", "p256dh": "p", "auth": "a"}))
+        self._sub("s_ok", "v1")
+        self._sub("s_off", "v1", active=False)
+        self._sub("s_mgr", "v1", role="branch_manager")
+        self._sub("s_bad", "v1", auth="")
+        self._sub("s_other", "v2")
+        m = dp.fetch_vehicle_web_push_subscriptions(self.db)
+        self.assertEqual(sorted(x["_id"] for x in m.get("v1", [])), ["s_ok"])
+        self.assertEqual(sorted(x["_id"] for x in m.get("v2", [])), ["s_other"])
+        only_v1 = dp.fetch_vehicle_web_push_subscriptions(self.db, ["v1"])
+        self.assertEqual(list(only_v1.keys()), ["v1"])
+
+    # ---------- 1) 업데이트 안내 ----------
+    def test_update_notice_web_only_vehicle_without_fcm_token(self):
+        self._web_vehicle(appVersion="1.2.27")  # fcmToken 없음 · 구버전 v1.2.27
+        self._sub("s_upd", "v_web")
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 0, "FCM 토큰이 없으니 FCM 발송은 없음")
+        self.assertEqual(len(self.web_sends), 1)
+        ws = self.web_sends[0]
+        self.assertEqual(ws["title"], "호남안전ON · 새 버전(v1.2.28) 업데이트 안내")
+        self.assertEqual(ws["body"], "새 버전이 출시되었습니다. 앱을 열어 업데이트를 적용해 주세요.")
+        self.assertEqual([s["_id"] for s in ws["subs"]], ["s_upd"])
+        self.assertEqual(ws["url"], dp.UPDATE_NOTICE_CLICK_URL)
+        self.assertEqual(ws["data"].get("type"), "update_notice")
+        self.assertEqual(ws["data"].get("version"), "1.2.28")
+        self.assertEqual(ws["data"].get("go"), "update")
+        v = self.db.get("vehicles", "v_web")
+        self.assertEqual(v["updateNoticeVersion"], "1.2.28")
+        self.assertEqual(v["updateNoticeCount"], 1)
+        self.assertGreater(v["updateNoticeLastSentAt"], 0)
+        log = self.db.get("push_logs", "2026-12-31_update_v_web")
+        self.assertEqual(log["webSentCount"], 1)
+        self.assertEqual(log["webTargetCount"], 1)
+        self.assertEqual(log["sentCount"], 0)
+
+    def test_update_notice_web_only_respects_one_hour_and_max_five(self):
+        self._web_vehicle(appVersion="1.2.27")
+        self._sub("s_upd", "v_web")
+        hours = []
+        for hh in range(9, 20):
+            before = len(self.web_sends)
+            self.run_at(f"{hh:02d}:00")
+            if len(self.web_sends) > before:
+                hours.append(hh)
+        self.assertEqual(hours, [9, 10, 11, 12, 13], "버전당 최대 5회 · 1시간 간격")
+        self.assertEqual(self.db.get("vehicles", "v_web")["updateNoticeCount"], 5)
+
+    def test_update_notice_both_channels_when_token_and_web_sub(self):
+        self._web_vehicle(appVersion="1.2.27", fcmToken="tok-and")
+        self._sub("s_upd", "v_web")
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.web_sends), 1)
+        self.assertEqual(self.db.get("vehicles", "v_web")["updateNoticeCount"], 1)
+        self.assertEqual(self.db.get("push_logs", "2026-12-31_update_v_web")["sentCount"], 1)
+        self.assertEqual(self.db.get("push_logs", "2026-12-31_update_v_web")["webSentCount"], 1)
+
+    def test_update_notice_skips_vehicle_without_any_channel(self):
+        self._web_vehicle(appVersion="1.2.27")  # 토큰도 없고 구독도 없음
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 0)
+        self.assertEqual(len(self.web_sends), 0)
+        self.assertNotIn("updateNoticeCount", self.db.get("vehicles", "v_web"))
+
+    def test_update_notice_not_sent_for_latest_version_or_inactive_sub(self):
+        self._web_vehicle(appVersion="1.2.28")
+        self._sub("s_upd", "v_web")
+        self.run_at("09:00")
+        self.assertEqual(len(self.web_sends), 0)
+        self._web_vehicle(appVersion="1.2.27")
+        self.db.get("web_push_subscriptions", "s_upd")["active"] = False
+        self.run_at("10:00")
+        self.assertEqual(len(self.web_sends), 0)
+    def test_decide_update_notice_accepts_web_subs(self):
+        latest = "1.2.28"
+        now = 10_000_000_000
+        sub = [{"endpoint": "e", "p256dh": "p", "auth": "a"}]
+        base = {"appVersion": "1.2.27"}
+        self.assertEqual(dp.decide_update_notice(base, latest, now), "skip")
+        self.assertEqual(dp.decide_update_notice(base, latest, now, web_subs=sub), "send")
+        self.assertEqual(dp.decide_update_notice(dict(base, appVersion="1.2.28"), latest, now, web_subs=sub), "skip")
+        full = dict(base, updateNoticeVersion=latest, updateNoticeCount=5, updateNoticeLastSentAt=now - 7200000)
+        self.assertEqual(dp.decide_update_notice(full, latest, now, web_subs=sub), "skip")
+
+    # ---------- 2) 긴급 안전 메시지 ----------
+    def test_urgent_web_only_vehicle_gets_web_push_and_count_advances(self):
+        self._web_vehicle()
+        self._sub("s_urg", "v_web")
+        self._urgent_msg()
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 0)
+        self.assertEqual(len(self.web_sends), 1)
+        ws = self.web_sends[0]
+        self.assertEqual(ws["title"], "🚨 긴급 안전 메시지 (1/10회)")
+        self.assertTrue(ws["body"].endswith(" · 확인 완료 버튼을 눌러 주세요"))
+        self.assertEqual(ws["url"], dp.URGENT_CLICK_URL)
+        self.assertEqual(ws["data"].get("type"), "urgent_message")
+        self.assertEqual(ws["data"].get("msgId"), "u1")
+        self.assertEqual(ws["data"].get("round"), "1")
+        self.assertEqual(ws["data"].get("go"), "urgent")
+        self.assertEqual(ws["tag"], "urgent-u1-1")
+        t = self.db.get("urgent_messages", "u1")["targets"]["v_web"]
+        self.assertEqual(t["sendCount"], 1)
+        self.assertGreater(t["lastSentAt"], 0)
+        # 3분 뒤 2회차 — 여전히 웹 푸시로 나가고 카운트가 2가 된다
+        self.web_sends.clear()
+        self.run_at("09:02")
+        self.assertEqual(len(self.web_sends), 0)
+        self.run_at("09:03")
+        self.assertEqual(len(self.web_sends), 1)
+        self.assertEqual(self.web_sends[0]["title"], "🚨 긴급 안전 메시지 (2/10회)")
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v_web"]["sendCount"], 2)
+
+    def test_urgent_both_channels_and_acked_stops(self):
+        self._web_vehicle(fcmToken="tok-urg")
+        self._sub("s_urg", "v_web")
+        self._urgent_msg()
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.web_sends), 1)
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v_web"]["sendCount"], 1)
+        self.web_sends.clear(); self.sent.clear()
+        self.db.get("urgent_messages", "u1")["targets"]["v_web"]["status"] = "acked"
+        self.run_at("09:03")
+        self.assertEqual(len(self.web_sends), 0)
+        self.assertEqual(len(self.sent), 0)
+
+    def test_urgent_without_token_or_sub_is_not_counted(self):
+        self._web_vehicle()
+        self._urgent_msg()
+        self.run_at("09:00")
+        self.assertEqual(len(self.web_sends), 0)
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v_web"]["sendCount"], 0)
+
+    def test_urgent_web_push_failure_does_not_advance_count(self):
+        self._web_vehicle()
+        self._sub("s_urg", "v_web")
+        self._urgent_msg()
+        self._patch("send_web_pushes", lambda subs, title, body, data, tag, url=None: (0, len(subs), []))
+        self.run_at("09:00")
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v_web"]["sendCount"], 0)
+
+    def test_expired_web_subscription_is_deactivated(self):
+        self._web_vehicle()
+        self._sub("s_dead", "v_web")
+        self._urgent_msg()
+        self._patch("send_web_pushes", lambda subs, title, body, data, tag, url=None: (0, len(subs), [s["_id"] for s in subs]))
+        self.run_at("09:00")
+        self.assertIs(self.db.get("web_push_subscriptions", "s_dead")["active"], False)
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v_web"]["sendCount"], 0)
+
+    # ---------- 3) 재로그인 안내 ----------
+    def test_relogin_web_only_vehicle_gets_web_push_and_is_cleared(self):
+        self._web_vehicle(isLoggedIn=False, reloginNoticePending=True, reloginNoticeReason="reset",
+                          reloginNoticeDeviceId="dev-old", boundDeviceId="dev-old")
+        self._sub("s_rel", "v_web")
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 0)
+        self.assertEqual(len(self.web_sends), 1)
+        ws = self.web_sends[0]
+        self.assertEqual(ws["title"], dp.RELOGIN_TITLE)
+        self.assertEqual(ws["body"], dp.RELOGIN_BODY)
+        self.assertEqual(ws["data"].get("type"), "relogin")
+        self.assertEqual(ws["data"].get("go"), "login")
+        self.assertEqual(ws["url"], dp.RELOGIN_CLICK_URL)
+        v = self.db.get("vehicles", "v_web")
+        self.assertIs(v["reloginNoticePending"], False)
+        self.assertEqual(v["reloginNoticeAttempts"], 0)
+        log = self.db.get("push_logs", "2026-12-31_relogin_v_web")
+        self.assertEqual(log["status"], "relogin")
+        self.assertEqual(log["webSentCount"], 1)
+
+    def test_relogin_decide_with_web_push(self):
+        base = {"isLoggedIn": False, "reloginNoticeDeviceId": "d", "boundDeviceId": "d"}
+        self.assertEqual(dp.decide_relogin_action(base), "clear", "기본값(웹 푸시 없음)은 기존처럼 clear")
+        self.assertEqual(dp.decide_relogin_action(base, has_web_push=True), "send")
+        self.assertEqual(dp.decide_relogin_action(dict(base, isLoggedIn=True), has_web_push=True), "clear")
+        self.assertEqual(dp.decide_relogin_action(dict(base, boundDeviceId="new"), has_web_push=True), "clear")
+        self.assertEqual(dp.decide_relogin_action(dict(base, reloginNoticeAttempts=3), has_web_push=True), "clear")
+
+    # ---------- 4) GPS 켜기 알림 ----------
+    def test_gps_notice_web_only_vehicle_gets_web_push_and_is_cleared(self):
+        self._web_vehicle(locationPermission="prompt", gpsNoticePending=True, gpsNoticeAt=1000)
+        self._sub("s_gps", "v_web")
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 0)
+        self.assertEqual(len(self.web_sends), 1)
+        ws = self.web_sends[0]
+        self.assertEqual(ws["title"], dp.GPS_NOTICE_TITLE)
+        self.assertEqual(ws["body"], dp.GPS_NOTICE_BODY)
+        self.assertEqual(ws["data"].get("type"), "gps_notice")
+        self.assertEqual(ws["url"], dp.GPS_NOTICE_CLICK_URL)
+        v = self.db.get("vehicles", "v_web")
+        self.assertIs(v["gpsNoticePending"], False)
+        log = self.db.get("push_logs", "2026-12-31_gps_v_web")
+        self.assertEqual(log["status"], "gps_notice")
+        self.assertEqual(log["webSentCount"], 1)
+
+    def test_gps_notice_already_granted_or_no_channel_is_cleared(self):
+        self._web_vehicle(locationPermission="granted", gpsNoticePending=True)
+        self._sub("s_gps", "v_web")
+        self.run_at("09:00")
+        self.assertEqual(len(self.web_sends), 0)
+        self.assertIs(self.db.get("vehicles", "v_web")["gpsNoticePending"], False)
+        # 구독 없는 차량은 여전히 발송 없이 대기 해제
+        self.db.get("vehicles", "v_web")["locationPermission"] = "prompt"
+        self.db.get("vehicles", "v_web")["gpsNoticePending"] = True
+        self.db.get("web_push_subscriptions", "s_gps")["active"] = False
+        self.run_at("10:00")
+        self.assertEqual(len(self.web_sends), 0)
+        self.assertIs(self.db.get("vehicles", "v_web")["gpsNoticePending"], False)
+
+    def test_gps_decide_with_web_push(self):
+        base = {"locationPermission": "prompt"}
+        self.assertEqual(dp.decide_gps_notice_action(base), "clear")
+        self.assertEqual(dp.decide_gps_notice_action(base, has_web_push=True), "send")
+        self.assertEqual(dp.decide_gps_notice_action(dict(base, locationPermission="granted"), has_web_push=True), "clear")
+        self.assertEqual(dp.decide_gps_notice_action(dict(base, fcmToken="t", notificationPermission="denied"), has_web_push=True), "send")
+        self.assertEqual(dp.decide_gps_notice_action(dict(base, gpsNoticeAttempts=3), has_web_push=True), "clear")
+
+    # ---------- 5) 실제 운영 시나리오 (남원BP 5대 웹앱 전원 fcmToken 없음) ----------
+    def test_live_like_scenario_web_only_branch_all_channels(self):
+        # 5대 모두 fcmToken 없음 · 웹 푸시 구독 있음 · v1.2.27 사용 중
+        for i in range(1, 6):
+            vid = f"v{i}"
+            self._web_vehicle(vid, appVersion="1.2.27")
+            self._sub(f"s{i}", vid)
+        self._urgent_msg(targetVehicleIds=["v1", "v2", "v3", "v4", "v5"],
+                         targets={f"v{i}": {"status": "pending", "ackedAt": None, "ackText": None, "sendCount": 0, "lastSentAt": 0} for i in range(1, 6)})
+        self.run_at("09:00")
+        self.assertEqual(len(self.sent), 0)
+        self.assertEqual(len(self.web_sends), 10, "업데이트 안내 5대 + 긴급 5대 × 1회 = 10회(웹 푸시 호출)")
+        for i in range(1, 6):
+            t = self.db.get("urgent_messages", "u1")["targets"][f"v{i}"]
+            self.assertEqual(t["sendCount"], 1)
+            self.assertEqual(self.db.get("vehicles", f"v{i}")["updateNoticeCount"], 1)
+        urgent_calls = [w for w in self.web_sends if w["data"].get("type") == "urgent_message"]
+        update_calls = [w for w in self.web_sends if w["data"].get("type") == "update_notice"]
+        self.assertEqual(len(urgent_calls), 5)
+        self.assertEqual(len(update_calls), 5)
 
 
 if __name__ == "__main__":

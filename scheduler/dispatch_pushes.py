@@ -424,17 +424,18 @@ def fetch_relogin_targets(db):
     return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
 
 
-def decide_relogin_action(vehicle):
+def decide_relogin_action(vehicle, has_web_push=False):
     """재로그인 안내 1건 처리 결정 — 'send' | 'clear'.
 
-    - send : isLoggedIn 이 false 이고 · fcmToken 이 있고 · 고정 기기(boundDeviceId)가 요청 당시 기기
-             (reloginNoticeDeviceId)와 같거나 비어 있을 때 → 1회 발송
-    - clear: 이미 로그인됨 · fcmToken 없음 · 새 기기로 고정이 바뀜 · 재시도 한도 초과 → 발송 없이 대기 해제
-      (새 기기로 로그인이 끝난 뒤 옛 토큰으로 잘못 쏘는 것을 방지)
+    - send : isLoggedIn 이 false 이고 · (fcmToken 있음 또는 활성 웹 푸시 구독 있음 · v1.2.28) 이고 ·
+             고정 기기(boundDeviceId)가 요청 당시 기기(reloginNoticeDeviceId)와 같거나 비어 있을 때 → 1회 발송
+    - clear: 이미 로그인됨 · FCM 토큰도 웹 푸시 구독도 없음 · 새 기기로 고정이 바뀜 · 재시도 한도 초과 → 발송 없이 대기 해제
+      (새 기기로 로그인이 끝난 뒤 옛 토큰·옛 구독으로 잘못 쏘는 것을 방지)
     """
     if vehicle.get("isLoggedIn") is True:
         return "clear"
-    if not str(vehicle.get("fcmToken") or "").strip():
+    has_fcm = bool(str(vehicle.get("fcmToken") or "").strip())
+    if not has_fcm and not has_web_push:
         return "clear"
     bound = str(vehicle.get("boundDeviceId") or "").strip()
     prev_device = str(vehicle.get("reloginNoticeDeviceId") or "").strip()
@@ -450,27 +451,37 @@ def decide_relogin_action(vehicle):
 
 
 def process_relogin_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
-    """재로그인 안내 대기 차량에 1회 푸시 발송 후 reloginNoticePending=false 로 해제. 발송 성공 수 반환."""
+    """재로그인 안내 대기 차량에 1회 푸시 발송 후 reloginNoticePending=false 로 해제. 발송 성공 수 반환.
+
+    v1.2.28: FCM(Android) 뿐 아니라 웹 푸시 구독(web_push_subscriptions)이 있는 웹앱 차량에도 발송합니다.
+    """
     targets = fetch_relogin_targets(db)
     if not targets:
         print("- 재로그인 안내 대기 차량 없음")
         return 0
     print(f"- 재로그인 안내 대기 {len(targets)}대")
+    web_map = fetch_vehicle_web_push_subscriptions(db, [v["_id"] for v in targets])
     sent_total = 0
     time_str = datetime.fromtimestamp(now_ms / 1000, KST).strftime("%H:%M")
     for v in targets:
         vid = v["_id"]
         reason = str(v.get("reloginNoticeReason") or "manual")
-        if decide_relogin_action(v) != "send":
+        token = v.get("fcmToken")
+        web_subs = web_map.get(vid, [])
+        if decide_relogin_action(v, has_web_push=bool(web_subs)) != "send":
             print(f"    · {vid}: 발송 불필요 → 대기 해제")
             if not dry_run:
                 db.collection("vehicles").document(vid).update(
                     {"reloginNoticePending": False, "updatedAt": firestore.SERVER_TIMESTAMP}
                 )
             continue
-        token = v.get("fcmToken")
         if dry_run:
-            print(f"    · DRY-RUN 재로그인 안내 대상 {vid}: {str(token)[:14]}… (사유 {reason})")
+            channels = []
+            if str(token or "").strip():
+                channels.append(f"FCM {str(token)[:14]}…")
+            if web_subs:
+                channels.append(f"웹 푸시 {len(web_subs)}건")
+            print(f"    · DRY-RUN 재로그인 안내 대상 {vid}: {' + '.join(channels)} (사유 {reason})")
             continue
         data = {
             "type": "relogin",
@@ -478,11 +489,12 @@ def process_relogin_notices(db, firestore, messaging, now_ms, date_str, dry_run=
             "url": RELOGIN_CLICK_URL,
             "vehicleId": vid,
         }
-        success, failed, invalid_vehicle_ids = send_to_tokens(
-            messaging, [(vid, token)], RELOGIN_TITLE, RELOGIN_BODY, data, channel_id=RELOGIN_CHANNEL_ID
+        fcm_success, fcm_failed, web_success, web_failed, invalid_vehicle_ids = send_vehicle_channels(
+            db, messaging, vid, token, web_subs, RELOGIN_TITLE, RELOGIN_BODY, data,
+            channel_id=RELOGIN_CHANNEL_ID, web_tag=f"relogin-{vid}",
         )
-        if invalid_vehicle_ids:
-            clear_invalid_tokens(db, invalid_vehicle_ids)
+        success = fcm_success + web_success
+        failed = fcm_failed + web_failed
         if success > 0:
             db.collection("vehicles").document(vid).update(
                 {
@@ -512,14 +524,20 @@ def process_relogin_notices(db, firestore, messaging, now_ms, date_str, dry_run=
                 "callSign": v.get("callsign") or "",
                 "status": "relogin",
                 "sentAtMs": now_ms,
-                "sentCount": success,
-                "failedCount": failed,
+                "sentCount": fcm_success,
+                "failedCount": fcm_failed,
+                "webSentCount": web_success,
+                "webFailedCount": web_failed,
+                "webTargetCount": len(web_subs),
                 "targetCount": 1,
                 "note": f"재로그인 안내 ({reason}) · 로그아웃 차량 1회 안내",
                 "updatedAt": firestore.SERVER_TIMESTAMP,
             }
         )
-        print(f"  → {vid} 재로그인 안내: FCM 성공 {success}건/실패 {failed}건 (사유 {reason})")
+        print(
+            f"  → {vid} 재로그인 안내: FCM 성공 {fcm_success}건/실패 {fcm_failed}건 · "
+            f"웹 푸시 성공 {web_success}건/실패 {web_failed}건 (사유 {reason})"
+        )
     return sent_total
 
 
@@ -534,17 +552,20 @@ def fetch_gps_notice_targets(db):
     return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
 
 
-def decide_gps_notice_action(vehicle):
+def decide_gps_notice_action(vehicle, has_web_push=False):
     """GPS 켜기 알림 1건 처리 결정 — 'send' | 'clear'.
 
-    - send : 위치(GPS)가 꺼져 있고 · fcmToken 이 있고 · 알림 권한이 꺼짐(denied/default)이 아니고 · 재시도 한도 미만
-    - clear: 이미 GPS 허용(granted) · fcmToken 없음 · 알림 권한 꺼짐(푸시 수신 불가) · 재시도 한도 초과 → 발송 없이 대기 해제
+    - send : 위치(GPS)가 꺼져 있고 · (FCM 토큰 + 알림 권한 granted) 또는 활성 웹 푸시 구독(v1.2.28) 이 있고 ·
+             재시도 한도 미만
+    - clear: 이미 GPS 허용(granted) · FCM 토큰도 웹 푸시 구독도 없음 · 알림 권한 꺼짐(푸시 수신 불가) ·
+             재시도 한도 초과 → 발송 없이 대기 해제
     """
     if str(vehicle.get("locationPermission") or "").strip() == "granted":
         return "clear"
-    if not str(vehicle.get("fcmToken") or "").strip():
-        return "clear"
-    if str(vehicle.get("notificationPermission") or "").strip() in ("denied", "default"):
+    fcm_ok = bool(str(vehicle.get("fcmToken") or "").strip())
+    if fcm_ok and str(vehicle.get("notificationPermission") or "").strip() in ("denied", "default"):
+        fcm_ok = False
+    if not fcm_ok and not has_web_push:
         return "clear"
     try:
         attempts = int(vehicle.get("gpsNoticeAttempts") or 0)
@@ -556,37 +577,48 @@ def decide_gps_notice_action(vehicle):
 
 
 def process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
-    """위치(GPS) 켜기 알림 대기 차량에 1회 푸시 발송 후 gpsNoticePending=false 로 해제. 발송 성공 수 반환."""
+    """위치(GPS) 켜기 알림 대기 차량에 1회 푸시 발송 후 gpsNoticePending=false 로 해제. 발송 성공 수 반환.
+
+    v1.2.28: FCM(Android) 뿐 아니라 웹 푸시 구독(web_push_subscriptions)이 있는 웹앱 차량에도 발송합니다.
+    """
     targets = fetch_gps_notice_targets(db)
     if not targets:
         print("- GPS 켜기 알림 대기 차량 없음")
         return 0
     print(f"- GPS 켜기 알림 대기 {len(targets)}대")
+    web_map = fetch_vehicle_web_push_subscriptions(db, [v["_id"] for v in targets])
     sent_total = 0
     time_str = datetime.fromtimestamp(now_ms / 1000, KST).strftime("%H:%M")
     for v in targets:
         vid = v["_id"]
-        if decide_gps_notice_action(v) != "send":
+        token = v.get("fcmToken")
+        web_subs = web_map.get(vid, [])
+        if decide_gps_notice_action(v, has_web_push=bool(web_subs)) != "send":
             print(f"    · {vid}: 발송 불필요 → 대기 해제")
             if not dry_run:
                 db.collection("vehicles").document(vid).update(
                     {"gpsNoticePending": False, "updatedAt": firestore.SERVER_TIMESTAMP}
                 )
             continue
-        token = v.get("fcmToken")
         if dry_run:
-            print(f"    · DRY-RUN GPS 켜기 알림 대상 {vid}: {str(token)[:14]}…")
+            channels = []
+            if str(token or "").strip():
+                channels.append(f"FCM {str(token)[:14]}…")
+            if web_subs:
+                channels.append(f"웹 푸시 {len(web_subs)}건")
+            print(f"    · DRY-RUN GPS 켜기 알림 대상 {vid}: {' + '.join(channels)}")
             continue
         data = {
             "type": "gps_notice",
             "url": GPS_NOTICE_CLICK_URL,
             "vehicleId": vid,
         }
-        success, failed, invalid_vehicle_ids = send_to_tokens(
-            messaging, [(vid, token)], GPS_NOTICE_TITLE, GPS_NOTICE_BODY, data, channel_id=GPS_NOTICE_CHANNEL_ID
+        fcm_success, fcm_failed, web_success, web_failed, invalid_vehicle_ids = send_vehicle_channels(
+            db, messaging, vid, token, web_subs, GPS_NOTICE_TITLE, GPS_NOTICE_BODY, data,
+            channel_id=GPS_NOTICE_CHANNEL_ID, web_tag=f"gps-{vid}",
         )
-        if invalid_vehicle_ids:
-            clear_invalid_tokens(db, invalid_vehicle_ids)
+        success = fcm_success + web_success
+        failed = fcm_failed + web_failed
         if success > 0:
             db.collection("vehicles").document(vid).update(
                 {
@@ -616,14 +648,20 @@ def process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=Fals
                 "callSign": v.get("callsign") or "",
                 "status": "gps_notice",
                 "sentAtMs": now_ms,
-                "sentCount": success,
-                "failedCount": failed,
+                "sentCount": fcm_success,
+                "failedCount": fcm_failed,
+                "webSentCount": web_success,
+                "webFailedCount": web_failed,
+                "webTargetCount": len(web_subs),
                 "targetCount": 1,
                 "note": "위치(GPS) 허용 요청 · GPS 꺼짐 차량 1회 안내",
                 "updatedAt": firestore.SERVER_TIMESTAMP,
             }
         )
-        print(f"  → {vid} GPS 켜기 알림: FCM 성공 {success}건/실패 {failed}건")
+        print(
+            f"  → {vid} GPS 켜기 알림: FCM 성공 {fcm_success}건/실패 {fcm_failed}건 · "
+            f"웹 푸시 성공 {web_success}건/실패 {web_failed}건"
+        )
     return sent_total
 
 
@@ -667,52 +705,82 @@ def update_notice_state(vehicle, latest_version):
     return max(0, count), max(0, last)
 
 
-def decide_update_notice(vehicle, latest_version, now_ms):
+def decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs=None):
+    """업데이트 안내 1건의 채널별 발송 여부 (v1.2.28). None 이면 건너뜀.
+
+    반환: {"app_version": str, "fcm": bool, "web": [구독...], "next_count": int} 또는 None
+    - skip: appVersion == latest(최신으로 접속 완료) · 이번 버전에서 이미 5회 발송 · 마지막 발송 후 1시간 미경과
+    - FCM: fcmToken 있음 + 알림 권한 granted (기존 동작 그대로)
+    - 웹 푸시(v1.2.28): 활성 web_push_subscriptions 가 있으면 fcmToken·알림 권한 필드가 없어도 발송
+      (웹앱 PWA 구독은 알림을 허용해야 만들어지므로 살아 있는 구독 자체가 수신 가능 표시)
+    - 두 채널 모두 없으면 skip
+    """
+    if not latest_version:
+        return None
+    app_version = str(vehicle.get("appVersion") or "").strip()
+    if app_version == latest_version:
+        return None
+    count, last = update_notice_state(vehicle, latest_version)
+    if count >= UPDATE_NOTICE_MAX_COUNT:
+        return None
+    if last > 0 and (now_ms - last) < UPDATE_NOTICE_INTERVAL_MS:
+        return None
+    fcm_ok = bool(str(vehicle.get("fcmToken") or "").strip()) and str(vehicle.get("notificationPermission") or "").strip() == "granted"
+    web = [s for s in (web_subs or []) if usable_web_push_sub(s)]
+    if not fcm_ok and not web:
+        return None
+    return {"app_version": app_version, "fcm": fcm_ok, "web": web, "next_count": count + 1}
+
+
+def decide_update_notice(vehicle, latest_version, now_ms, web_subs=None):
     """업데이트 안내 1건 처리 결정 — 'send' | 'skip'.
 
     - skip: appVersion == latest(최신으로 접속 완료) · fcmToken 없음 · 알림 권한 granted 아님 ·
             이번 버전에서 이미 5회 발송 · 마지막 발송 후 1시간 미경과
-    - send: 그 밖의 구버전(appVersion 없음 포함) 차량
+    - send: 그 밖의 구버전(appVersion 없음 포함) 차량 — v1.2.28: web_subs(활성 웹 푸시 구독)를 넘기면
+            fcmToken 이 없어도 웹 push 로 발송 대상
     """
-    if not latest_version:
-        return "skip"
-    app_version = str(vehicle.get("appVersion") or "").strip()
-    if app_version == latest_version:
-        return "skip"
-    if not str(vehicle.get("fcmToken") or "").strip():
-        return "skip"
-    if str(vehicle.get("notificationPermission") or "").strip() != "granted":
-        return "skip"
-    count, last = update_notice_state(vehicle, latest_version)
-    if count >= UPDATE_NOTICE_MAX_COUNT:
-        return "skip"
-    if last > 0 and (now_ms - last) < UPDATE_NOTICE_INTERVAL_MS:
-        return "skip"
-    return "send"
+    return "send" if decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs) else "skip"
 
 
 def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
-    """구버전 차량에 새 버전 안내 푸시(최소 1시간 간격 · 버전당 최대 5회). 발송 성공 수 반환."""
+    """구버전 차량에 새 버전 안내 푸시(최소 1시간 간격 · 버전당 최대 5회). 발송 성공 수 반환.
+
+    v1.2.28: FCM(Android) 뿐 아니라 웹 푸시 구독(web_push_subscriptions)이 있는 웹앱 차량에도 발송합니다.
+    """
     latest = fetch_latest_release_version(db)
     if not latest:
         print("- 최신 버전 정보 없음 → 업데이트 안내 건너뜀")
         return 0
     vehicles = fetch_all_vehicles(db)
-    targets = [v for v in vehicles if decide_update_notice(v, latest, now_ms) == "send"]
+    web_map = fetch_vehicle_web_push_subscriptions(db)
+    targets = []
+    for v in vehicles:
+        ch = decide_update_notice_channels(v, latest, now_ms, web_map.get(v["_id"], []))
+        if ch is not None:
+            targets.append((v, ch))
     if not targets:
         print(f"- 업데이트 안내 대상 없음 (최신 v{latest})")
         return 0
     print(f"- 업데이트 안내 대상 {len(targets)}대 (최신 v{latest} · 최대 {UPDATE_NOTICE_MAX_COUNT}회 · 1시간 간격)")
     sent_total = 0
     time_str = datetime.fromtimestamp(now_ms / 1000, KST).strftime("%H:%M")
-    for v in targets:
+    for v, ch in targets:
         vid = v["_id"]
-        token = v.get("fcmToken")
-        app_version = str(v.get("appVersion") or "").strip() or "미확인"
-        count, _last = update_notice_state(v, latest)
-        next_count = count + 1
+        token = v.get("fcmToken") if ch["fcm"] else None
+        web_subs = ch["web"]
+        app_version = ch["app_version"] or "미확인"
+        next_count = ch["next_count"]
         if dry_run:
-            print(f"    · DRY-RUN 업데이트 안내 대상 {vid} (v{app_version} → v{latest}, {next_count}/{UPDATE_NOTICE_MAX_COUNT}회)")
+            channels = []
+            if ch["fcm"]:
+                channels.append("FCM")
+            if web_subs:
+                channels.append(f"웹 푸시 {len(web_subs)}건")
+            print(
+                f"    · DRY-RUN 업데이트 안내 대상 {vid} (v{app_version} → v{latest}, "
+                f"{next_count}/{UPDATE_NOTICE_MAX_COUNT}회 · {' + '.join(channels)})"
+            )
             continue
         data = {
             "type": "update_notice",
@@ -721,12 +789,12 @@ def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=F
             "url": UPDATE_NOTICE_CLICK_URL,
             "vehicleId": vid,
         }
-        success, failed, invalid_vehicle_ids = send_to_tokens(
-            messaging, [(vid, token)], update_notice_title(latest), UPDATE_NOTICE_BODY, data,
-            channel_id=UPDATE_NOTICE_CHANNEL_ID,
+        fcm_success, fcm_failed, web_success, web_failed, _invalid = send_vehicle_channels(
+            db, messaging, vid, token, web_subs, update_notice_title(latest), UPDATE_NOTICE_BODY, data,
+            channel_id=UPDATE_NOTICE_CHANNEL_ID, web_tag=f"update-{vid}-{latest}",
         )
-        if invalid_vehicle_ids:
-            clear_invalid_tokens(db, invalid_vehicle_ids)
+        success = fcm_success + web_success
+        failed = fcm_failed + web_failed
         if success > 0:
             db.collection("vehicles").document(vid).update(
                 {
@@ -737,7 +805,10 @@ def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=F
                 }
             )
             sent_total += success
-            print(f"  → {vid} 업데이트 안내(v{app_version} → v{latest}) {next_count}/{UPDATE_NOTICE_MAX_COUNT}회: FCM 성공 {success}건/실패 {failed}건")
+            print(
+                f"  → {vid} 업데이트 안내(v{app_version} → v{latest}) {next_count}/{UPDATE_NOTICE_MAX_COUNT}회: "
+                f"FCM 성공 {fcm_success}건/실패 {fcm_failed}건 · 웹 푸시 성공 {web_success}건/실패 {web_failed}건"
+            )
             try:
                 db.collection("push_logs").document(f"{date_str}_update_{vid}").set(
                     {
@@ -747,9 +818,12 @@ def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=F
                         "callsign": v.get("callsign") or "",
                         "status": "update_notice",
                         "sentAtMs": now_ms,
-                        "sentCount": success,
-                        "failedCount": failed,
-                        "targetCount": 1,
+                        "sentCount": fcm_success,
+                        "failedCount": fcm_failed,
+                        "webSentCount": web_success,
+                        "webFailedCount": web_failed,
+                        "webTargetCount": len(web_subs),
+                        "targetCount": 1 if ch["fcm"] else 0,
                         "note": f"업데이트 안내 v{latest} ({next_count}/{UPDATE_NOTICE_MAX_COUNT}회 · 차량 v{app_version})",
                         "updatedAt": firestore.SERVER_TIMESTAMP,
                     }
@@ -855,18 +929,27 @@ def process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=
             print(f"- 긴급 [{msg_id}] 발송 대상 없음 (확인 완료·최대 횟수·간격 대기)")
             continue
         print(f"- 긴급 [{msg_id}] 발송 대상 {len(due_ids)}대 / 전체 {len(ids)}대 (최대 {max_sends}회 · {interval_ms // 1000}초 간격)")
+        # v1.2.28: 대상 차량들의 활성 웹 푸시 구독을 한 번에 조회 — fcmToken 없는 웹앱 차량에도 발송
+        web_map = fetch_vehicle_web_push_subscriptions(db, due_ids)
         for vid in due_ids:
             _status, send_count, _last = urgent_target_state(targets.get(vid))
             round_no = send_count + 1
             snap = db.collection("vehicles").document(vid).get()
             vehicle = (snap.to_dict() or {}) if getattr(snap, "exists", False) else {}
             token = vehicle.get("fcmToken")
-            if not str(token or "").strip():
-                print(f"    · {vid}: fcmToken 없음 → 건너뜀")
+            has_token = bool(str(token or "").strip())
+            web_subs = web_map.get(vid, [])
+            if not has_token and not web_subs:
+                print(f"    · {vid}: fcmToken·웹 푸시 구독 없음 → 건너뜀")
                 continue
             title, body = build_urgent_push_text(msg, round_no, max_sends)
             if dry_run:
-                print(f"    · DRY-RUN 긴급 대상 {vid}: {round_no}/{max_sends}회 · {title}")
+                channels = []
+                if has_token:
+                    channels.append("FCM")
+                if web_subs:
+                    channels.append(f"웹 푸시 {len(web_subs)}건")
+                print(f"    · DRY-RUN 긴급 대상 {vid}: {round_no}/{max_sends}회 · {' + '.join(channels)} · {title}")
                 continue
             data = {
                 "type": "urgent_message",
@@ -875,11 +958,12 @@ def process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=
                 "go": "urgent",
                 "url": URGENT_CLICK_URL,
             }
-            success, failed, invalid_vehicle_ids = send_to_tokens(
-                messaging, [(vid, token)], title, body, data, channel_id=URGENT_CHANNEL_ID
+            fcm_success, fcm_failed, web_success, web_failed, _invalid = send_vehicle_channels(
+                db, messaging, vid, token if has_token else None, web_subs, title, body, data,
+                channel_id=URGENT_CHANNEL_ID, web_tag=f"urgent-{msg_id}-{round_no}",
             )
-            if invalid_vehicle_ids:
-                clear_invalid_tokens(db, invalid_vehicle_ids)
+            success = fcm_success + web_success
+            failed = fcm_failed + web_failed
             if success > 0:
                 db.collection("urgent_messages").document(msg_id).update(
                     {
@@ -895,9 +979,12 @@ def process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=
                 cur["lastSentAt"] = now_ms
                 targets[vid] = cur
                 sent_total += success
-                print(f"  → {vid} 긴급 {round_no}/{max_sends}회: FCM 성공 {success}건/실패 {failed}건 · {title}")
+                print(
+                    f"  → {vid} 긴급 {round_no}/{max_sends}회: FCM 성공 {fcm_success}건/실패 {fcm_failed}건 · "
+                    f"웹 푸시 성공 {web_success}건/실패 {web_failed}건 · {title}"
+                )
             else:
-                print(f"  ✗ {vid} 긴급 {round_no}/{max_sends}회 발송 실패 — 다음 실행에서 재시도")
+                print(f"  ✗ {vid} 긴급 {round_no}/{max_sends}회 발송 실패 (성공 0/실패 {failed}) — 다음 실행에서 재시도")
     return sent_total
 
 
@@ -925,6 +1012,70 @@ def fetch_web_push_subscribers(db, branch_id, vehicle_ids, include_managers=True
             out.append(d)
         elif role == "branch_manager" and include_managers:
             out.append(d)
+    return out
+
+
+def send_vehicle_channels(db, messaging, vid, token, web_subs, title, body, data, channel_id=CHANNEL_ID, web_tag=""):
+    """차량 1대에 FCM(토큰 있으면) + 웹 푸시(활성 구독 있으면)를 동시에 발송 (v1.2.28).
+
+    반환: (fcm_success, fcm_failed, web_success, web_failed, invalid_vehicle_ids)
+    - 만료된 FCM 토큰은 fcmToken 삭제, 만료된 웹 푸시 구독(404/410)은 active=false 처리.
+    - 웹 푸시에는 data.url(있으면)을 payload.url 로도 실어 서비스워커가 그 주소로 엽니다.
+    """
+    token = str(token or "").strip()
+    fcm_success = fcm_failed = 0
+    invalid_ids = []
+    if token:
+        fcm_success, fcm_failed, invalid_ids = send_to_tokens(
+            messaging, [(vid, token)], title, body, data, channel_id=channel_id
+        )
+        if invalid_ids:
+            clear_invalid_tokens(db, invalid_ids)
+    web_success = web_failed = 0
+    if web_subs:
+        web_success, web_failed, expired = send_web_pushes(
+            web_subs, title, body, data, tag=web_tag, url=data.get("url")
+        )
+        if expired:
+            deactivate_web_push_subscriptions(db, expired)
+    return fcm_success, fcm_failed, web_success, web_failed, invalid_ids
+
+
+def usable_web_push_sub(sub):
+    """발송 가능한 웹 푸시 구독 문서인지 — endpoint·p256dh·auth 가 모두 있어야 발송됩니다."""
+    return (
+        isinstance(sub, dict)
+        and bool(str(sub.get("endpoint") or "").strip())
+        and bool(str(sub.get("p256dh") or "").strip())
+        and bool(str(sub.get("auth") or "").strip())
+    )
+
+
+def fetch_vehicle_web_push_subscriptions(db, vehicle_ids=None):
+    """활성 웹 푸시 구독(role == 'vehicle')을 vehicleId 기준 dict 로 묶어 돌려준다 (v1.2.28).
+
+    - 1차·재알림은 지사 단위 fetch_web_push_subscribers 를 쓰고, 재로그인·GPS·긴급·업데이트 안내는
+      차량 1대 단위로 발송하므로 vehicleId 로 바로 찾는다(차량 문서에 branchId 가 비어 있어도 동작).
+    - vehicle_ids 를 넘기면 그 차량들만 본다.
+    - 발송 키(endpoint·p256dh·auth)가 없는 구독은 제외한다.
+    """
+    try:
+        snaps = list(db.collection("web_push_subscriptions").where("active", "==", True).stream())
+    except Exception as exc:  # noqa: BLE001
+        print(f"    · 웹 푸시 구독 조회 실패: {exc}")
+        return {}
+    wanted = set(vehicle_ids) if vehicle_ids is not None else None
+    out = {}
+    for s in snaps:
+        d = dict(s.to_dict() or {}, _id=s.id)
+        if str(d.get("role") or "").strip() != "vehicle":
+            continue
+        vid = str(d.get("vehicleId") or "").strip()
+        if not vid or (wanted is not None and vid not in wanted):
+            continue
+        if not usable_web_push_sub(d):
+            continue
+        out.setdefault(vid, []).append(d)
     return out
 
 
