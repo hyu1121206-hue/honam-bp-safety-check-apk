@@ -4,7 +4,7 @@ ADT캡스 호남BP팀용 **안드로이드 APK 설치형 앱** 프로젝트입�
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.2.26 (versionCode 39)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.2.27 (versionCode 40)**
 >
 > 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
@@ -25,6 +25,7 @@ Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud
 | **대상 차량 (VEHICLE)** | 가입(소팀명+호출부호+핸드폰번호 대조) → 정해진 시각에 **알림** → 그날의 **안전 문구 각각 체크** → 체크리스트 → **날씨·사진** → **BP근무자 이름** → 정확히 **`확인완료`** 입력 → 제출 |
 
 ### 핵심 기능
+- **v1.2.27 · 하단 내비 5탭 + 상단 세부 탭 · safe-area 겹침 방지 · 안전 점검스케줄 통일 · 보안 기록 호출부호 표시**: 소팀장·본부·마스터 화면 공통으로 **하단 고정 내비 5탭(현황 · 알림 · 점검 · 뉴스 · 관리)** + **상단 세부 탭** 구조로 재편했습니다(가로 스크롤 0 · 선택 시 블루 `#2563EB` + 연파랑 `#EFF6FF` pill). `현황`=오늘 현황/차량 관리(HQ·마스터 전체 현황), `알림`=안전 점검스케줄·요청 리스트·🚨 긴급 발송·즉시발송처리 결과(+마스터 발송 로그), `점검`=블랙박스·사다리·소화기, `뉴스`=안전뉴스·중대재해, `관리`=보안 잠금(소팀장)/지사·소팀장·본부 관리자·보안 잠금(HQ)/지사·소팀장·본부 관리자·배포 관리·보안 관리·미리보기(마스터)로 기존 탭을 빠짐없이 담았습니다. 본부·마스터에 중복으로 쪼개져 있던 **`안전 알림` 탭을 제거**하고 소팀장 화면과 같은 **`안전 점검스케줄` 탭 하나**로 통일(소팀별 그룹 체크 2열 + 날짜 + 시각 + 문구 + `[스케줄 시작]` + 하단 `점검 항목 관리` 접기/펼치기)했습니다. 폰 기종별 시스템 내비바 겹침은 Android Compose 하단 바 `navigationBarsPadding()` · 웹 `viewport-fit=cover` + `padding-bottom: max(8px, env(safe-area-inset-bottom))` + 본문 `calc(84px + env(safe-area-inset-bottom) + 16px)` 패딩으로 막았습니다(차량 화면도 `.page` 하단 safe-area 적용). `보안 잠금`·마스터 `보안 관리`의 차단/감사 로그에 로그인 시도 호출부호·지사(소팀)를 저장(`callsign`·`branchId`, Firestore 규칙 허용)하고, 기존 기록은 `vehicles.linkedUid` 보조 매칭으로 **`남원BP소팀 · 595호 [남원]`** 처럼 표시합니다(없으면 `차량 (번호 미확인)`). 차량 가입/입장 권한 오류 시 이전 바인딩 정리를 **1회 재시도**하고 `(오류 위치: list/binding/update · permission-denied)` 를 메시지에 작게 표시합니다. 웹앱 `APP_VERSION="1.2.27"` / `sw.js` 캐시 `honam-safety-on-pwa-v1227-1` · Android `versionCode=40` · `versionName="1.2.27"` (2027-01-01)
 - **자동 로그인 체크박스**: 로그인 화면(관리자·차량·마스터 모두)의 `자동 로그인` 체크(기본 켜짐). 기기에는 체크값 Boolean 하나만 저장하고 비밀번호는 저장하지 않음 → 앱을 다시 열면 서버 `bindings/{uid}` 가 유효할 때만 로그인 화면을 건너뛰고 해당 대시보드로 바로 진입. 로그아웃하면 자동 로그인 해제·바인딩 삭제. 차단·잠금 모드·마스터 비밀번호 변경 시에는 서버 규칙이 세션을 거부
 - **이전 오류 보고서 보기**: 예기치 못한 오류로 앱이 종료되면 스택 요약을 기기에 저장해 다음 실행 때 다이얼로그로 보여 줌(비밀번호·전화번호 미저장)
 - **4단계 권한 + 마스터 최종 승인**: 마스터가 지정(이름+전화번호)한 사람만 초대→가입 신청 가능, 승인(`APPROVED`) 후에만 기능 활성화(규칙으로 서버측 강제)
