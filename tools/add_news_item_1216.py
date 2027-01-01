@@ -50,7 +50,8 @@ def decode_str(f: dict) -> str:
 
 
 def decode_item(mv: dict) -> dict:
-    f = mv.get("fields", {})
+    # REST 응답의 배열 원소는 {"mapValue": {"fields": {...}}} 형태
+    f = (mv.get("mapValue") or {}).get("fields", {}) if "mapValue" in mv else mv.get("fields", {})
     return {k: decode_str(f.get(k, {})) for k in ("title", "source", "youtubeUrl", "videoId", "summary", "region")}
 
 
