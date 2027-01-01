@@ -23,15 +23,17 @@ function blockCard(block, session, onChange) {
   );
 }
 
-export async function renderSecurityBlocksTab(container, { session }) {
+export async function renderSecurityBlocksTab(container, { session, isAlive = () => true }) {
   let blocks = [], loading = true, message = null;
   async function load() {
     loading = true;
     blocks = await core.listSecurityBlocks(session);
     loading = false;
+    if (!isAlive()) return;
     render();
   }
   function render() {
+    if (!isAlive()) return;
     clear(container);
     container.appendChild(el("div", { class: "row row-between" }, [
       el("div", { class: "title", text: "자동 잠금(차단) 목록" }),
@@ -53,7 +55,7 @@ export async function renderSecurityBlocksTab(container, { session }) {
   await load();
 }
 
-export async function renderSecurityAdminTab(container, { session }) {
+export async function renderSecurityAdminTab(container, { session, isAlive = () => true }) {
   let policy = null, logs = [], blocks = [], loading = true, message = null, info = null, saving = false;
   // v1.2.9: 마스터 원터치 DB 최적화·정리 · 절약 모드 상태 점검 리포트
   let report = null, optimizing = false;
@@ -69,9 +71,11 @@ export async function renderSecurityAdminTab(container, { session }) {
       policy = p; logs = l; blocks = b; if (rep) report = rep;
     } catch (e) { message = routeError(e); }
     loading = false;
+    if (!isAlive()) return;
     render();
   }
   function render() {
+    if (!isAlive()) return;
     clear(container);
     if (message) container.appendChild(banner(message, "error"));
     if (info) container.appendChild(banner(info, "ok"));

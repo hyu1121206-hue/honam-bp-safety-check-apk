@@ -98,7 +98,7 @@ export async function renderManager(root, { session, onLogout }) {
     else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: branchId, branch });
     else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
-    else await renderSecurityBlocksTab(contentEl, { session });
+    else await renderSecurityBlocksTab(contentEl, { session, isAlive: () => token === tabToken });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }
 
