@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "ed241ca25453a958ba32cd168229e41fba8037674064af6d813eaaba38ed4583"
+APK_SHA256 = "9ee950c4d820cfeba82184fc3c8f9734ae590f154df7f620ca17aa3e8277f55a"
 RELEASE_NOTES = "안전뉴스 영상 재생 수정(로딩 안내 · 방송사 정책 제한 시 썸네일 + 유튜브 바로 열기 폴백) · 정기점검 통합 미제출 팝업(매월 1~2일 · 블랙박스·사다리 매월 + 소화기 1·4·7·10월 · 오늘 그만 보기)"
 
 

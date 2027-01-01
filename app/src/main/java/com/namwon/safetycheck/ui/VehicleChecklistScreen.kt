@@ -712,7 +712,7 @@ fun VehicleChecklistScreen(
                                     Text("미제출", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                                 }
                                 Text(
-                                    if (type == "extinguisher") "${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey())} 분기 점검 · ${schema.items.size}개 항목"
+                                    if (type == "extinguisher") "${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey())} 점검 · ${schema.items.size}개 항목"
                                     else "${InspectionPeriod.monthLabel(InspectionPeriod.monthKey())} 점검 · ${schema.items.size}개 항목",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

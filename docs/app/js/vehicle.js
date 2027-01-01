@@ -480,7 +480,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         el("div", { class: "small muted mt6", text: `${p.y}년 ${p.m}월 · 블랙박스·사다리는 매월, 차량용 소화기는 1·4·7·10월에 점검합니다.` }),
         ...due.map((type) => {
           const schema = inspectionType(type);
-          const periodText = type === "extinguisher" ? `${quarterLabel(currentQuarter(now))} 분기 점검` : `${monthLabel(`${monthKey}-01`)} 점검`;
+          const periodText = type === "extinguisher" ? `${quarterLabel(currentQuarter(now))} 점검` : `${monthLabel(`${monthKey}-01`)} 점검`;
           return el("div", { class: "card", style: { margin: "8px 0 0" } }, [
             el("div", { class: "row row-between" }, [
               el("strong", { text: `${schema.icon} ${schema.menuLabel}` }),

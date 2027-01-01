@@ -59,8 +59,34 @@ def call(method: str, url: str, token: str, body: dict | None = None):
         return e.code, e.read().decode("utf-8", "ignore")
 
 
+def run_query(token, collection, field, value):
+    body = {"structuredQuery": {
+        "from": [{"collectionId": collection}],
+        "where": {"fieldFilter": {"field": {"fieldPath": field}, "op": "EQUAL", "value": s(value)}},
+    }}
+    st, res = call("POST", f"{BASE}:runQuery", token, body)
+    if st != 200 or not isinstance(res, list):
+        return []
+    return [((row or {}).get("document") or {}).get("name", "").rsplit("/", 1)[-1] for row in res if (row or {}).get("document")]
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "dels" and len(sys.argv) >= 3:
+        itype = sys.argv[2]
+        token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+        removed = 0
+        for did in run_query(token, "monthly_inspections", "branchId", BRANCH_ID):
+            if not did:
+                continue
+            st, _ = call("GET", f"{BASE}/monthly_inspections/{urllib.parse.quote(did, safe='')}", token)
+            if itype not in ("all",) and f"_{itype}_" not in did:
+                continue
+            st, _ = call("DELETE", f"{BASE}/monthly_inspections/{urllib.parse.quote(did, safe='')}", token)
+            print("delete inspection:", did, st)
+            removed += 1
+        print("DELS_1213", itype, removed)
+        return 0
     if mode != "insp" or len(sys.argv) < 3:
         print(__doc__)
         return 1
