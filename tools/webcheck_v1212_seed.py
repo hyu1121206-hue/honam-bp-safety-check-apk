@@ -203,6 +203,33 @@ def main() -> int:
         print("seed temp hq admin:", st, "" if st == 200 else res)
         return 0 if st == 200 else 1
 
+    if mode == "check":
+        left = 0
+        for coll, field in (("submissions", "branchId"), ("daily_schedules", "branchId"),
+                            ("push_receipts", "branchId"), ("news_views", "branchId"),
+                            ("monthly_inspections", "branchId"), ("vehicles", "branchId"),
+                            ("vehicle_login_logs", "branchId")):
+            ids = run_query(token, coll, field, BRANCH_ID)
+            if ids:
+                left += len(ids)
+            print(f"left {coll}:", ids)
+        for coll, field, val in (("bindings", "branchId", BRANCH_ID), ("bindings", "vehicleId", VEHICLE_ID),
+                                 ("bindings", "phone", HQ_PHONE), ("hq_admins", "phone", HQ_PHONE)):
+            ids = run_query(token, coll, field, val) if coll != "hq_admins" else []
+            if ids:
+                left += len(ids)
+            print(f"left {coll}/{field}={val}:", ids)
+        st, _ = call("GET", f"{BASE}/hq_admins/{HQ_PHONE}", token)
+        print("get hq_admins temp (404 expected):", st)
+        if st == 200:
+            left += 1
+        st, _ = call("GET", f"{BASE}/branches/{BRANCH_ID}", token)
+        print("get branch temp (404 expected):", st)
+        if st == 200:
+            left += 1
+        print("CHECK_1212_LEFT", left, "CLEAN" if left == 0 else "NOT_CLEAN")
+        return 0 if left == 0 else 1
+
     if mode == "cleanup":
         for coll, field in (("submissions", "branchId"), ("daily_schedules", "branchId"),
                             ("push_receipts", "branchId"), ("news_views", "branchId"),
