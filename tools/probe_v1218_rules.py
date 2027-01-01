@@ -152,15 +152,25 @@ def main() -> int:
         # ---------- 5) 기존 phone 검증 유지 ----------
         record("5-a) 소팀장 · 차량 create 잘못된 phone '12345'(거부 기대)", mgr_create("zz_p1218_bad2", vehicle_fields(contact_phone=None, callsign="995호", phone="12345")), False)
 
-        # ---------- 6) 차량 본인 update ----------
-        # 실제로 저장된 상태 확인: VEH_ID 는 contactPhone '0630000019'
-        st, _ = http("PATCH", f"{BASE}/vehicles/{VEH_ID}", tok_veh, {"fields": vehicle_fields(contact_phone="0630000029", callsign="996호")})
-        record("6-a) 차량 본인 · 본인 문서 contactPhone 변경(거부 기대 — 허용 키 아님)", st, False)
-        st, _ = http("PATCH", f"{BASE}/vehicles/{VEH_ID}", tok_veh, {"fields": {
-            "branchId": s(BRANCH), "callsign": s("996호"), "area": s("검증"), "phone": s(VEH_PHONE),
-            "active": b(True), "contactPhone": s("0630000019"), "isLoggedIn": b(True), "updatedAt": ts(),
+        # ---------- 6) 차량 본인 update (updateMask 로 바뀌는 필드만 지정) ----------
+        # 6-a: contactPhone 만 바꾸는 요청 → 허용 키 목록(hasOnly)에 없어 거부돼야 함
+        st, _ = http("PATCH", f"{BASE}/vehicles/{VEH_ID}?updateMask.fieldPaths=contactPhone&updateMask.fieldPaths=updatedAt", tok_veh, {"fields": {
+            "contactPhone": s("0630000029"), "updatedAt": ts(),
         }})
-        record("6-b) 차량 본인 · isLoggedIn 변경(contactPhone 그대로 · 허용 기대)", st, True)
+        record("6-a) 차량 본인 · 본인 문서 contactPhone 변경(거부 기대 — 허용 키 아님)", st, False)
+        # 6-b: isLoggedIn 만 바꾸는 요청 → 허용 키(차량 본인 가입·로그인 상태 필드) 중 하나 → 허용돼야 함
+        st, _ = http("PATCH", f"{BASE}/vehicles/{VEH_ID}?updateMask.fieldPaths=isLoggedIn&updateMask.fieldPaths=updatedAt", tok_veh, {"fields": {
+            "isLoggedIn": b(True), "updatedAt": ts(),
+        }})
+        record("6-b) 차량 본인 · isLoggedIn 변경(허용 기대)", st, True)
+        st, got_veh = http("GET", f"{BASE}/vehicles/{VEH_ID}", token)
+        vf = got_veh.get("fields", {}) if st == 200 else {}
+        vcp = vf.get("contactPhone", {}).get("stringValue")
+        vlog = vf.get("isLoggedIn", {}).get("booleanValue")
+        print("   → VEH_ID contactPhone =", vcp, "· isLoggedIn =", vlog, "(기대 0630000019 / True)")
+        ok_veh = (st == 200 and vcp == "0630000019" and vlog is True)
+        results.append(("6-c) 차량 본인 update 후 상태(contactPhone 유지 · isLoggedIn True)", st, ok_veh))
+        print(f"[{'PASS' if ok_veh else 'FAIL'}] 6-c) 차량 본인 update 후 상태(contactPhone 유지 · isLoggedIn True)")
 
         # 저장 상태 재확인 — 4-a~4-d 가 거부돼 contactPhone 은 '021234567' 유지돼야 함
         st, got = http("GET", f"{BASE}/vehicles/{CREATED_IDS[0]}", token)
