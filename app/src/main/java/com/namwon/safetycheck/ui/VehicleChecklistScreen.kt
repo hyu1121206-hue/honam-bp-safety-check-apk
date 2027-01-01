@@ -210,6 +210,9 @@ fun VehicleChecklistScreen(
     var stationaryItem by remember { mutableStateOf<SafetyNewsItem?>(null) }
     var speedCheckItem by remember { mutableStateOf<SafetyNewsItem?>(null) }
     var pendingNewsItem by remember { mutableStateOf<SafetyNewsItem?>(null) }
+    // v1.2.12: GPS 날씨 카드(홈·안전뉴스 탭 상단) + 오늘의 날씨 안전뉴스 상세 팝업 (차량 홈 첫 화면은 항상 HOME)
+    val weather = rememberWeatherState()
+    var showWeatherDetail by remember { mutableStateOf(false) }
 
     LaunchedEffect(reloadKey) {
         if (branchId == null || vehicleId == null) {
@@ -500,7 +503,10 @@ fun VehicleChecklistScreen(
                     onRefresh = { reloadKey++ },
                     onOpenMessageCard = { goCheckTab(true) },
                     onOpenNews = { tab = VehicleTab.NEWS },
+                    onOpenWeather = { showWeatherDetail = true },
                     newsView = newsView,
+                    news = safetyNews,
+                    weather = weather,
                     onRoundClick = { r ->
                         if (r.isSubmitted) { tab = VehicleTab.CHECK; openRoundDialog(r, false, today) }
                         else { tab = VehicleTab.CHECK; openRoundDialog(r, true, today) }
@@ -542,7 +548,9 @@ fun VehicleChecklistScreen(
                 VehicleTab.NEWS -> NewsTabContent(
                     news = safetyNews,
                     newsView = newsView,
+                    weather = weather,
                     onPlay = requestNewsPlay,
+                    onOpenWeatherDetail = { showWeatherDetail = true },
                 )
                 VehicleTab.HISTORY -> HistoryTabContent(
                     history = history,
@@ -581,6 +589,11 @@ fun VehicleChecklistScreen(
 
     playingNews?.let { item ->
         YoutubePlayerDialog(item = item, onDismiss = { playingNews = null })
+    }
+
+    // v1.2.12: 오늘의 날씨 안전뉴스 상세 팝업 (날씨 카드 · 4번째 뉴스 카드 · 홈 4번째 줄)
+    if (showWeatherDetail) {
+        WeatherDetailDialog(state = weather, onDismiss = { showWeatherDetail = false })
     }
 
     // v1.1.1: 주행 중 차단 경고 · 정차 확인 체크 폴백 팝업
@@ -718,7 +731,10 @@ private fun HomeTabContent(
     onOpenMessageCard: () -> Unit,
     onRoundClick: (SafetyRound) -> Unit,
     onOpenNews: () -> Unit,
+    onOpenWeather: () -> Unit,
     newsView: NewsView?,
+    news: SafetyNews?,
+    weather: WeatherUiState,
 ) {
     val sc = currentRound?.schedule
     val msgs = currentRound?.messages ?: DEFAULT_SAFETY_MESSAGES
@@ -728,6 +744,9 @@ private fun HomeTabContent(
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
+        // ---- v1.2.12: 홈 최상단 GPS 날씨 카드 (현재 기온 · 최저/최고 · 안전 한줄 팁) ----
+        WeatherCard(state = weather, onOpenDetail = onOpenWeather)
+        Spacer(Modifier.height(10.dp))
         if (!hasSchedule) {
             // ---- v1.2.10: 발송된 안전 알림이 없는 날 — 깔끔한 빈 상태만 안내 ----
             SectionCard {
@@ -825,25 +844,14 @@ private fun HomeTabContent(
         }
 
         Spacer(Modifier.height(10.dp))
-        // ---- v1.2.0: 오늘의 안전 뉴스 바로가기 (카드 클릭 → 안전뉴스 탭) + 오늘 시청 현황 배지 ----
-        Surface(
-            color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenNews),
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("📺 오늘의 안전 뉴스 바로가기", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    val done = if (newsView != null && newsView.viewCount > 0) newsView.distinctCount else 0
-                    if (done > 0) StatusPill("오늘 시청 ${done}/3건", PillBlueBg, PillBlueFg)
-                    else StatusPill("오늘 시청 0/3건", PillGrayBg, PillGrayFg)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "공식 방송사 교통·안전사고 뉴스 영상을 확인하세요. 눌러서 안전뉴스 탭으로 이동.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        // ---- v1.2.12: 오늘의 안전 뉴스 4건 (공식 방송사 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스) ----
+        HomeNewsCard(
+            news = news,
+            newsView = newsView,
+            weather = weather,
+            onOpenNews = onOpenNews,
+            onOpenWeather = onOpenWeather,
+        )
 
         if (!hasSchedule) {
             Spacer(Modifier.height(24.dp))
@@ -1127,107 +1135,29 @@ private fun CheckListTabContent(
     }
 }
 
-/* ======================= 탭 3: 안전뉴스 ======================= */
+/* ======================= 탭 3: 안전뉴스 (v1.2.12: GPS 날씨 카드 + 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스 = 4건) ======================= */
 @Composable
 private fun NewsTabContent(
     news: SafetyNews?,
     newsView: NewsView?,
+    weather: WeatherUiState,
     onPlay: (SafetyNewsItem) -> Unit,
+    onOpenWeatherDetail: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val items = news?.items ?: emptyList()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    if (items.isNotEmpty()) "공식 방송사 뉴스 영상 ${items.size}건 · ${news?.date ?: ""}"
-                    else "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            StatusPill(if (items.isNotEmpty()) "${items.size}건" else "준비 중", PillBlueBg, PillBlueFg)
-        }
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            color = PillRedBg,
-            contentColor = PillRedFg,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                "※ 출발 전·정차 중에만 시청해 주세요",
-                modifier = Modifier.padding(10.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "※ 재생 열람 횟수 기준 · 주행 중(GPS ${DRIVING_SPEED_KMH.toInt()}km/h 이상)에는 재생이 자동 차단됩니다",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (newsView != null && newsView.viewCount > 0) {
-                StatusPill("오늘 내 시청 ${newsView.summary}", PillBlueBg, PillBlueFg)
-                Text(
-                    "최근 재생 ${TimeUtils.formatClock(newsView.lastViewedAtMs)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                StatusPill("오늘 내 시청 0건 (0회)", PillGrayBg, PillGrayFg)
-            }
-        }
+        WeatherCard(state = weather, onOpenDetail = onOpenWeatherDetail)
         Spacer(Modifier.height(10.dp))
-        if (items.isEmpty()) {
-            EmptyHint("오늘의 안전 뉴스가 아직 없습니다.")
-        }
-        items.forEachIndexed { idx, item ->
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(item.source.ifBlank { "뉴스" }, PillBlueBg, PillBlueFg)
-                    if (item.region.isNotBlank()) {
-                        Spacer(Modifier.width(6.dp))
-                        StatusPill(item.region, PillGrayBg, PillGrayFg)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "${idx + 1}/${items.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                if (item.summary.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(item.summary, style = MaterialTheme.typography.bodySmall)
-                }
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = { onPlay(item) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("▶ 공식 영상 재생")
-                }
-                TextButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(item.youtubeUrl))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("유튜브 앱·브라우저에서 열기 ↗") }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-        Spacer(Modifier.height(24.dp))
+        SafetyNewsList(
+            news = news,
+            vehicleMode = true,
+            newsView = newsView,
+            weather = weather,
+            onPlay = onPlay,
+            onOpenWeatherDetail = onOpenWeatherDetail,
+        )
+        Spacer(Modifier.height(14.dp))
     }
 }
 
@@ -1800,7 +1730,7 @@ private fun CheckRoundDialog(
 
 /** 공식 유튜브 영상 임베드 재생 다이얼로그 (WebView) + 유튜브 앱/브라우저 열기 폴백 */
 @Composable
-private fun YoutubePlayerDialog(
+internal fun YoutubePlayerDialog(
     item: SafetyNewsItem,
     onDismiss: () -> Unit,
 ) {

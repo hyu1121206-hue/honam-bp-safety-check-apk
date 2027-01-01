@@ -45,8 +45,11 @@
            미제출 자동 팝업은 1·4·7·10월 1~2일만 · 안내 문구·버튼 활성 기준 통일.
    v1210-2: v1.2.10 — 알림 없는 임의 안전체크 제거: 차량 홈·안전체크 탭에서 대상 스케줄이 0건이면 "오늘 발송된 안전 알림이 없습니다." 빈 상태만 표시
            (기본 회차·작성 모달·알림 클릭 직행 차단) · 관리자/소팀장 현황에서 스케줄 0건 차량은 '발송 알림 없음'(회색) 배지.
-   v1211-1: v1.2.11 — 회차 제출 상세 등 배지 줄 세로 줄바꿈 수정(.pill white-space:nowrap + flex-shrink:0 · 배지 줄 row-wrap). */
-const CACHE = 'honam-safety-on-pwa-v1211-1';
+   v1211-1: v1.2.11 — 회차 제출 상세 등 배지 줄 세로 줄바꿈 수정(.pill white-space:nowrap + flex-shrink:0 · 배지 줄 row-wrap).
+   v1212-1: v1.2.12 — 차량 홈 상단 GPS 날씨 카드(Open-Meteo 무료 API · 현재 기온·최저/최고·안전 한줄 팁 · 20분 캐시) ·
+           안전뉴스 4건(공식 방송사 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스 · 상세 팝업 · 기상청 링크) ·
+           소팀장·본부·마스터 [안전뉴스] 탭 추가(대원 화면 공용 컴포넌트) · 로그인 직후 첫 화면은 항상 홈 탭. */
+const CACHE = 'honam-safety-on-pwa-v1212-1';
 const SHELL = [
   './',
   './index.html',
@@ -58,6 +61,8 @@ const SHELL = [
   './js/messages.js',
   './js/webpush.js',
   './js/vehicle.js',
+  './js/weather.js',
+  './js/news.js',
   './js/inspection.js',
   './js/loginlog.js',
   './js/manager.js',

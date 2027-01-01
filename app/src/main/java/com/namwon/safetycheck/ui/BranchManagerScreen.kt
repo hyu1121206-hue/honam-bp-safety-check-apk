@@ -181,7 +181,8 @@ fun BranchManagerScreen(
 
     // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
     // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
-    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 4건)을 미리보기
+    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -209,6 +210,7 @@ fun BranchManagerScreen(
                 4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
                 5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
                 6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
+                7 -> NewsPreviewTab(repo)
                 else -> SecurityBlocksTab(repo, session)
             }
         }

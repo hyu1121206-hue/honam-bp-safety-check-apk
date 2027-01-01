@@ -89,7 +89,8 @@ fun HqDashboardScreen(
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
     // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
+    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 4건)을 미리보기
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
 
     Scaffold(
         topBar = {
@@ -113,9 +114,10 @@ fun HqDashboardScreen(
                 1 -> HqBranchesTab(repo)
                 2 -> HqAdminsTab(repo, session, canManage = false)
                 3 -> ChecklistTemplateEditor(repo)
-                4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                4 -> NewsPreviewTab(repo)
+                5 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                6 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                7 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
                 else -> SecurityBlocksTab(repo, session)
             }
         }

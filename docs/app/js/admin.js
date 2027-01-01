@@ -17,6 +17,7 @@ import { openSendLinkModal, buildManagerMessage, buildHqMessage } from "./messag
 import {
   renderInspectionAdminTab, buildVehicleInspectionBadges, vehicleInspectionStatuses, buildBranchFilterChips,
 } from "./inspection.js";
+import { renderAdminNewsTab } from "./news.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
@@ -33,11 +34,12 @@ export async function renderAdmin(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
-  const INSPECT_TYPES = [null, null, null, null, "blackbox", "ladder", "extinguisher"];
+  const INSPECT_TYPES = [null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
   // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경 (소팀장 화면의 안전 점검스케줄과 같은 이름)
+  // v1.2.12: 관리자·본부·마스터 메뉴에 [안전뉴스] 탭 추가 — 대원이 보는 안전뉴스 4건 + GPS 날씨 카드 미리보기
   const TABS = isMaster
-    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
-    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
+    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
+    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
 
   function renderTabs() {
     clear(tabsEl);
@@ -57,10 +59,11 @@ export async function renderAdmin(root, { session, onLogout }) {
       title: "안전 점검스케줄 · 점검 항목 관리",
       note: "소팀장이 자기 지사 [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정해 알림을 발송합니다. 여기서는 모든 지사·차량에 공통 적용되는 체크리스트 문항을 관리합니다.",
     });
-    else if (tab >= 4 && tab <= 6) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
+    else if (tab === 4) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
+    else if (tab >= 5 && tab <= 7) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
     else if (isMaster) {
-      if (tab === 7) cleanup = await renderPushLogsTab(contentEl);
-      else if (tab === 8) await renderAppReleaseTab(contentEl);
+      if (tab === 8) cleanup = await renderPushLogsTab(contentEl);
+      else if (tab === 9) await renderAppReleaseTab(contentEl);
       else await renderSecurityAdminTab(contentEl, { session });
     } else {
       await renderSecurityBlocksTab(contentEl, { session });

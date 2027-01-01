@@ -15,6 +15,8 @@ import {
 import * as core from "./core.js";
 import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush } from "./webpush.js";
 import { openInspectionPhotoModal } from "./inspection.js";
+import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } from "./weather.js";
+import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
 
 const TAB_LIST = [
   ["home", "🏠 홈"],
@@ -232,6 +234,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const msgs = (cur && cur.messages) || [...DEFAULT_SAFETY_MESSAGES];
     const rl = roleLabel(), ri = roleIga();
 
+    // ---- v1.2.12: GPS 위치 기반 오늘의 날씨 카드 (현재 기온 · 최저/최고 · 안전 한줄 팁) ----
+    bodyEl.appendChild(weatherCardEl({ onDetail: openWeatherDetailModal }));
+
     if (!hasSchedule) {
       // ---- v1.2.10: 발송된 안전 알림이 없는 날 — 깔끔한 빈 상태만 안내 ----
       bodyEl.appendChild(card(
@@ -266,25 +271,14 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
     bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
 
-    // ---- v1.2.0: 오늘의 안전 뉴스 바로가기 (카드 클릭 → 안전뉴스 탭) + 오늘 시청 현황 배지 ----
-    const nvHome = state.newsView;
-    const nvDone = newsViewDistinct(nvHome);
-    const nvCount = nvHome && nvHome.viewCount ? nvHome.viewCount : 0;
-    bodyEl.appendChild(el("div", {
-      class: "card card-clickable", role: "button", tabindex: "0",
-      "aria-label": "오늘의 안전 뉴스 바로가기 — 눌러서 안전뉴스 탭으로 이동",
-      on: {
-        click: () => { state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); },
-        keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); } },
-      },
-    }, [
-      el("div", { class: "row row-between" }, [
-        el("div", { class: "title", style: { margin: 0 }, text: "📺 오늘의 안전 뉴스 바로가기" }),
-        nvCount > 0 ? Pill.blue(`오늘 시청 ${nvDone}/${NEWS_VIEW_TARGET}건`) : Pill.gray(`오늘 시청 0/${NEWS_VIEW_TARGET}건`),
-      ]),
-      el("div", { class: "small muted mt6", text: "공식 방송사 교통·안전사고 뉴스 영상을 확인하세요. 눌러서 안전뉴스 탭으로 이동." }),
-      el("div", { class: "small mt6 tap-hint", style: { color: "var(--royal)", fontWeight: "700" }, text: "눌러서 안전뉴스 보기 ▸" }),
-    ]));
+    // ---- v1.2.12: 오늘의 안전 뉴스 4건 (공식 방송사 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스) ----
+    //   1~3번째(영상)를 누르면 안전뉴스 탭으로 이동, 4번째(날씨)를 누르면 오늘의 날씨 안전뉴스 상세 팝업
+    bodyEl.appendChild(buildHomeNewsCard({
+      items: (state.news && state.news.items) || [],
+      newsView: state.newsView,
+      onGoNews: () => { state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); },
+      onOpenDetail: openWeatherDetailModal,
+    }));
 
     if (!hasSchedule) return; // v1.2.10: 스케줄이 없으면 오늘의 안전 메시지 카드·회차 요약을 표시하지 않습니다
 
@@ -775,41 +769,18 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     draw();
   }
 
-  /* ---------------- 탭: 안전뉴스 ---------------- */
+  /* ---------------- 탭: 안전뉴스 (v1.2.12: 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스 = 4건) ---------------- */
   function renderNews() {
     const news = state.news;
     const items = (news && news.items) || [];
-    const nv = state.newsView;
-    const watched = nv && nv.viewCount > 0;
-    bodyEl.appendChild(card(
-      el("div", { class: "row row-between" }, [
-        el("div", { class: "title", style: { margin: 0 }, text: "오늘의 안전 뉴스" }),
-        items.length ? Pill.blue(`${items.length}건`) : Pill.gray("준비 중"),
-      ]),
-      el("div", { class: "small muted mt6", text: items.length ? `공식 방송사 뉴스 영상 ${items.length}건 · ${(news && news.date) || ""}` : "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다." }),
-      el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }),
-      el("div", { class: "small muted mt6", text: `※ 재생 열람 횟수 기준 · 주행 중(GPS ${DRIVING_SPEED_LIMIT_KMH}km/h 이상)에는 재생이 자동 차단됩니다.` }),
-      el("div", { class: "row row-wrap mt6" }, [
-        watched ? Pill.blue(`오늘 내 시청 ${newsViewSummary(nv).split(" ")[0]} (${nv.viewCount}회)`) : Pill.gray("오늘 내 시청 0건 (0회)"),
-        watched ? el("span", { class: "small muted", text: `최근 재생 ${formatClock(nv.lastViewedAtMs)}` }) : null,
-      ]),
-    ));
-    if (!items.length) { bodyEl.appendChild(el("div", { class: "empty", text: "오늘의 안전 뉴스가 아직 없습니다." })); return; }
-    const box = card();
-    items.forEach((item, idx) => {
-      box.appendChild(el("div", { class: "item" }, [
-        el("div", { class: "row row-wrap" }, [
-          Pill.blue(item.source || "뉴스"),
-          item.region ? Pill.gray(item.region) : null,
-          el("span", { class: "small muted", style: { marginLeft: "auto" }, text: `${idx + 1}/${items.length}` }),
-        ]),
-        el("div", { class: "title mt6", style: { fontSize: "15px" }, text: item.title }),
-        item.summary ? el("div", { class: "small", text: item.summary }) : null,
-        el("div", { class: "mt6" }, [button("▶ 공식 영상 재생", () => requestNewsPlay(item), "primary", { class: "btn btn-primary btn-block" })]),
-        el("div", { class: "mt6" }, [el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "small", text: "유튜브 앱·브라우저에서 열기 ↗" })]),
-      ]));
+    renderNewsBody(bodyEl, {
+      items,
+      date: (news && news.date) || "",
+      newsView: state.newsView,
+      vehicleMode: true,
+      onPlayVideo: requestNewsPlay,
+      onOpenDetail: openWeatherDetailModal,
     });
-    bodyEl.appendChild(box);
   }
 
   /* ---------------- 탭: 제출기록 (v1.2.0: 일일 안전체크 + 정기점검 3종 카드 → 상세 팝업 · 내용 수정) ---------------- */
@@ -1285,25 +1256,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   }
 
   function openNewsVideo(item, onClose) {
-    const videoId = resolveNewsVideoId(item);
-    const body = el("div", {});
-    body.appendChild(el("div", { class: "banner banner-error", style: { fontWeight: "700", margin: "0 0 8px" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }));
-    if (videoId) {
-      const frame = el("iframe", {
-        src: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&rel=0`,
-        allow: "autoplay; encrypted-media; fullscreen", allowfullscreen: true,
-        style: { width: "100%", aspectRatio: "16 / 9", border: "0", borderRadius: "10px", background: "#000", display: "block" },
-      });
-      body.appendChild(frame);
-    }
-    body.appendChild(el("div", { class: "row row-wrap mt6" }, [Pill.blue(item.source || "뉴스"), item.region ? Pill.gray(item.region) : null]));
-    body.appendChild(el("div", { class: "title mt6", style: { fontSize: "15px" }, text: item.title }));
-    if (item.summary) body.appendChild(el("div", { class: "small", text: item.summary }));
-    body.appendChild(el("div", { class: "mt10" }, [
-      el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "btn btn-outline btn-block", text: "유튜브 앱·브라우저에서 열기 ↗" }),
-    ]));
-    showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }], onClose });
+    openNewsVideoModal(item, { onClose, vehicleMode: true });
   }
+
+  function resolveNewsVideoId(item) { return resolveNewsVideoIdShared(item); }
 
   // 서비스워커(알림 클릭) 메시지 수신용 핸들러 — 다른 화면으로 이동하면 app.js 가 정리
   window.__honamOpenCheck = () => runOpenCheck();
@@ -1345,6 +1301,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   await load();
 
+  // v1.2.12: GPS 위치 기반 날씨 — 홈·안전뉴스 탭에서 20분 캐시로 불러오고, 갱신되면 화면 다시 그림 (로그인·새로고침 시 첫 화면은 항상 '홈')
+  const weatherOff = onWeatherChange(() => {
+    if (!state.loading && !forceLoggedOut && (state.tab === "home" || state.tab === "news")) render();
+  });
+  loadWeather().catch(() => {});
+
   /* ---------------- v1.2.5: 알림 일정 실시간 구독 ----------------
      관리자가 발송 완료·예정·놓침 알림을 [삭제]하는 순간,
      열려 있는 차량 홈·안전체크 탭에서도 새로고침 없이 즉시 사라집니다.
@@ -1380,6 +1342,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   return () => {
     try { unsubVehicleDoc(); } catch {}
     try { unsubSchedules(); } catch {}
+    try { weatherOff(); } catch {}
     try { if (!forceLoggedOut) window.__honamOpenCheck = null; } catch {}
   };
 }

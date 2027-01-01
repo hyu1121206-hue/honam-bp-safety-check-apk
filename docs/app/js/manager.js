@@ -17,6 +17,7 @@ import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspec
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { roundsOfVehicle, roundStatusSummary } from "./rounds.js";
 import { buildVehicleCardSections } from "./vehiclecard.js";
+import { renderAdminNewsTab } from "./news.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
@@ -37,8 +38,8 @@ export async function renderManager(root, { session, onLogout }) {
 
   // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
   // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
-  const TABS = ["오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
-  const INSPECT_TYPES = [null, null, null, null, "blackbox", "ladder", "extinguisher", null];
+  const TABS = ["오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금"];
+  const INSPECT_TYPES = [null, null, null, null, "blackbox", "ladder", "extinguisher", null, null];
 
   if (!branchId) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
@@ -60,6 +61,7 @@ export async function renderManager(root, { session, onLogout }) {
     else if (tab === 2) cleanup = await renderRequestsTab(contentEl, token);
     else if (tab === 3) cleanup = await renderVehiclesTab(contentEl, token);
     else if (tab >= 4 && tab <= 6) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
+    else if (tab === 7) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else await renderSecurityBlocksTab(contentEl, { session });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }

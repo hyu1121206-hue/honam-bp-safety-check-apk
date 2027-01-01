@@ -287,3 +287,31 @@ select.input { padding-right: 30px; }
 .v-last-line { font-size: 12.5px; color: var(--green); font-weight: 800; margin-top: 4px; word-break: break-word; }
 .v-last-empty { font-size: 12.5px; color: var(--red); font-weight: 800; margin-top: 4px; }
 .v-last-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+
+/* v1.2.12: GPS 날씨 카드 + 안전뉴스 4건(3번째 영상 + 4번째 🌤️ 날씨·기상 안전뉴스) */
+.weather-card { background: linear-gradient(160deg, #EAF4FF 0%, #FFFFFF 70%); border: 1px solid #CFE2FF; }
+.weather-head { align-items: flex-start; }
+.weather-refresh { flex: none; min-width: 38px; padding: 4px 8px; font-size: 18px; line-height: 1.1; }
+.weather-main { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
+.weather-emoji { font-size: 36px; line-height: 1; flex: none; }
+.weather-temp { font-size: 34px; font-weight: 800; color: var(--navy); line-height: 1.05; letter-spacing: -0.5px; }
+.weather-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.weather-state { font-size: 15px; font-weight: 800; color: var(--text); }
+.weather-range { margin-top: 4px; font-weight: 700; color: var(--text); }
+.weather-tip { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #FFF4CE; color: #3D2E00; font-size: 13px; font-weight: 800; line-height: 1.4; }
+.weather-tip-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.weather-tip-row { background: var(--surface2); border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px; font-size: 13px; font-weight: 700; line-height: 1.4; }
+.weather-detail .kv .v { font-weight: 700; }
+.news-weather-card { border: 1px solid #F1DCA8; background: linear-gradient(160deg, #FFF9E8 0%, #FFFFFF 75%); }
+.weather-news-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: 14px; }
+.weather-news-summary strong { font-size: 16px; color: var(--navy); }
+.weather-news-emoji { font-size: 20px; line-height: 1; }
+.news-home-rows { display: flex; flex-direction: column; gap: 6px; }
+.news-home-row { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 10px; background: var(--surface2); border: 1px solid var(--line); cursor: pointer; min-height: 42px; }
+.news-home-row:active { opacity: 0.75; }
+.news-home-row:focus-visible { outline: 3px solid var(--royal); outline-offset: 2px; }
+.news-home-weather { background: #FFF9E8; border-color: #F1DCA8; }
+.news-home-idx { flex: none; width: 22px; height: 22px; border-radius: 999px; background: var(--royal); color: #fff; font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+.news-home-idx-weather { background: #B7791F; }
+.news-home-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+.news-home-arrow { flex: none; color: var(--royal); font-weight: 800; }

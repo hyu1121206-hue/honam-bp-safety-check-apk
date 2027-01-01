@@ -183,11 +183,12 @@ fun MasterDashboardScreen(
     }
 
     // 보안 관리 탭 인덱스 (알림 배지에서 바로 이동)
-    val securityTabIndex = 9
+    val securityTabIndex = 10
     val unreadSecurityCount = securityLogs.count { it.createdAt > (securityPolicy?.lastReadAt ?: 0L) }
     val maintenanceOn = securityPolicy?.maintenanceMode == true
     // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 4건)을 미리보기
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {
@@ -339,12 +340,13 @@ fun MasterDashboardScreen(
                     1 -> HqBranchesTab(repo)
                     2 -> HqAdminsTab(repo, session, canManage = true)
                     3 -> ChecklistTemplateEditor(repo)
-                    4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                    5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                    6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
-                    7 -> PushLogsTab(repo)
-                    8 -> AppReleaseTab(repo)
-                    9 -> SecurityAdminTab(repo, session)
+                    4 -> NewsPreviewTab(repo)
+                    5 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                    6 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                    7 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                    8 -> PushLogsTab(repo)
+                    9 -> AppReleaseTab(repo)
+                    10 -> SecurityAdminTab(repo, session)
                     else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
                 }
             }
