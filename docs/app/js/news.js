@@ -243,6 +243,8 @@ export function openNewsVideoModal(item, { onClose = null, vehicleMode = false }
 
     // YouTube IFrame API 가 보내는 postMessage 로 오류(onError) 감지 — 재생 불가 영상은 썸네일+유튜브 바로 열기 폴백으로 전환
     onMessage = (e) => {
+      // 다른 창/다른 모달의 YouTube iframe 이 보낸 메시지는 무시 (e.source 로 이 플레이어의 iframe 인지 확인)
+      try { if (e.source && e.source !== iframe.contentWindow) return; } catch {}
       try {
         const host = new URL(e.origin).hostname;
         if (!/(^|\.)youtube(-nocookie)?\.com$/.test(host)) return;
