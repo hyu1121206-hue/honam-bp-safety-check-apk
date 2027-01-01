@@ -10,6 +10,7 @@ import {
   managerRoleLabel, josaIga, newsViewSummary, newsViewDistinct,
   inspectionType, inspectionLabel, inspectionIssues, inspectionItemLines, inspectionBadge, inspectionPhotoFileName,
   kstDateStr, kstParts, isExtinguisherOpen, isExtinguisherPopupDay, isMonthlyInspectionPopupDay, pendingMonthlyInspectionTypes,
+  BLACKBOX_POPUP_NOTICE,
   nextExtinguisherPeriodLabel, currentQuarter, quarterLabel, quarterOfDateStr,
   monthLabel, formatCallSign,
 } from "./util.js";
@@ -61,7 +62,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   let newsCheckBusy = false;
   // v1.2.3: 알림 클릭 → '안전체크' 탭 직행 (?go=check · ?push=1 · SW postMessage)
   let pendingOpenCheck = !!openCheckOnStart;
-  // v1.2.13: 정기점검 통합 팝업(매월 1~2일 · 블랙박스·사다리 + 1·4·7·10월 소화기) · '오늘 그만 보기'는 KST 날짜 키로 로컬 저장
+  // v1.2.13: 정기점검 통합 팝업(매월 1~2일 사다리·1·4·7·10월 소화기 + 매월 15일 이후 블랙박스) · '오늘 그만 보기'는 KST 날짜 키로 로컬 저장
   let inspPopupOpen = false;
   const INSP_POPUP_DISMISS_KEY = "honam_insp_popup_dismissed_v1213";
   function isInspPopupDismissedToday(now = new Date()) {
@@ -460,8 +461,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return inspectionsOfType(type).filter((i) => (type === "extinguisher" ? i.quarter === period : i.month === period));
   }
 
-  // v1.2.13: 매월 1~2일(KST) 통합 정기점검 팝업 · 차량 로그인/홈 진입 시 미제출 항목이 1개 이상일 때만 표시
-  //  - 매월: 블랙박스 점검 · 사다리 점검 (해당 월 미제출 시) / 1·4·7·10월만: 차량용 소화기 점검 (해당 분기 미제출 시)
+  // v1.2.13 / v1.2.19: 정기점검 통합 팝업 · 차량 로그인/홈 진입 시 미제출 항목이 1개 이상일 때만 표시
+  //  - 매월 1~2일: 사다리 점검(매월) + 차량용 소화기 점검(1·4·7·10월 · 해당 분기 미제출 시)
+  //  - 매월 15일~말일: 블랙박스 점검(해당 월 미제출 시 · 펌웨어 업데이트 확인 후 등록 안내)
+  //  - 작성·업로드는 기존대로 기간 내 언제든 가능(블랙박스·사다리 매월 1~말일 · 소화기 1·4·7·10월 1~말일)
   //  - 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · [오늘 그만 보기]는 KST 날짜 키로 로컬 저장
   function maybeShowMonthlyInspectionPopup() {
     if (inspPopupOpen || state.loading || dialogOpen) return;
@@ -477,7 +480,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       title: "📋 이번 달 미제출 정기점검 안내",
       body: el("div", {}, [
         el("div", { style: { fontWeight: "700" }, text: "이번 달 아직 제출되지 않은 정기점검이 있습니다." }),
-        el("div", { class: "small muted mt6", text: `${p.y}년 ${p.m}월 · 블랙박스·사다리는 매월, 차량용 소화기는 1·4·7·10월에 점검합니다.` }),
+        el("div", { class: "small muted mt6", text: `${p.y}년 ${p.m}월 · 사다리·차량용 소화기(1·4·7·10월)는 매월 1~2일, 블랙박스는 매월 15일 이후 미제출 시 안내합니다.` }),
         ...due.map((type) => {
           const schema = inspectionType(type);
           const periodText = type === "extinguisher" ? `${quarterLabel(currentQuarter(now))} 점검` : `${monthLabel(`${monthKey}-01`)} 점검`;
@@ -487,6 +490,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
               Pill.red("미제출"),
             ]),
             el("div", { class: "small muted mt6", text: `${periodText} · ${schema.items.length}개 항목 · 사진 필수(최대 ${MAX_INSPECTION_PHOTOS}장)` }),
+            type === "blackbox" ? el("div", { class: "small", style: { marginTop: "6px", fontWeight: "700", color: "var(--royal)" }, text: BLACKBOX_POPUP_NOTICE }) : null,
             el("div", { class: "mt6" }, [button(`${schema.label} 점검하기`, () => {
               modal.close();
               state.tab = `inspect_${type}`; state.message = null; state.info = null;
@@ -583,7 +587,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     bodyEl.appendChild(el("div", { class: "title", text: `${schema.icon} ${schema.menuLabel}` }));
     bodyEl.appendChild(el("div", { class: "small muted mb6", text: isExt
       ? "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) · 차량용 소화기 점검표"
-      : `월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)` }));
+      : type === "blackbox"
+        ? `월 1회 정기점검 (매월 1~말일 작성 · 15일 이후 미제출 알림 팝업) · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)`
+        : `월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)` }));
 
     if (isExt) {
       const p = kstParts(now);

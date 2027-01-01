@@ -95,6 +95,7 @@ import com.namwon.safetycheck.data.LocalAlarmScheduler
 import com.namwon.safetycheck.data.InspectionPeriod
 import com.namwon.safetycheck.data.MonthlyInspection
 import com.namwon.safetycheck.data.inCurrentPeriod
+import com.namwon.safetycheck.data.BLACKBOX_POPUP_NOTICE
 import com.namwon.safetycheck.data.pendingMonthlyInspectionTypes
 import com.namwon.safetycheck.data.inspectionStatusOf
 import com.namwon.safetycheck.data.inspectionStatusLabel
@@ -319,7 +320,8 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // v1.2.13: 매월 1~2일(KST) · 차량 홈 진입 시 미제출 정기점검(블랙박스·사다리 매월 + 소화기 1·4·7·10월)이 1개 이상이면 통합 팝업 1개만 표시
+    // v1.2.13 / v1.2.19: 차량 홈 진입 시 미제출 정기점검이 1개 이상이면 통합 팝업 1개만 표시
+    //  - 매월 1~2일(KST): 사다리(매월) + 1·4·7·10월 차량용 소화기 · 매월 15일~말일(KST): 블랙박스(펌웨어 업데이트 확인 후 등록 안내)
     //  - 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · [오늘 그만 보기]는 KST 날짜 키로 SharedPreferences 에 저장
     val inspPopupPrefs = remember { context.getSharedPreferences("honam_insp_popup_v1213", Context.MODE_PRIVATE) }
     LaunchedEffect(tab, loading, inspections) {
@@ -682,7 +684,8 @@ fun VehicleChecklistScreen(
         )
     }
 
-    // v1.2.13: 매월 1~2일(KST) · 통합 정기점검 미제출 안내 팝업 (팝업 3개 대신 딱 1개)
+    // v1.2.13 / v1.2.19: 정기점검 통합 미제출 안내 팝업 (팝업 3개 대신 딱 1개)
+    //  - 1~2일: 사다리·소화기 / 15일~말일: 블랙박스(펌웨어 업데이트 확인 후 등록 안내)
     if (showInspectionPopup) {
         AlertDialog(
             onDismissRequest = { showInspectionPopup = false },
@@ -691,7 +694,7 @@ fun VehicleChecklistScreen(
                 Column {
                     Text("이번 달 아직 제출되지 않은 정기점검이 있습니다.", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "블랙박스·사다리는 매월, 차량용 소화기는 1·4·7·10월에 점검합니다.",
+                        "사다리·차량용 소화기(1·4·7·10월)는 매월 1~2일, 블랙박스는 매월 15일 이후 미제출 시 안내합니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -714,6 +717,15 @@ fun VehicleChecklistScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (type == "blackbox") {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        BLACKBOX_POPUP_NOTICE,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                                 Spacer(Modifier.height(6.dp))
                                 Button(
                                     onClick = {

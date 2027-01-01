@@ -325,7 +325,9 @@ fun InspectionFormDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = "${schema.icon} ${schema.menuLabel} ${if (isEdit) "수정" else "작성"}",
         subtitle = (if (isEdit) "제출한 기록을 다시 고칠 수 있습니다." else
-            if (schema.period == "quarter") "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업)" else "월 1회 정기점검"),
+            if (schema.period == "quarter") "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업)"
+            else if (schema.key == "blackbox") "월 1회 정기점검 (매월 1~말일 작성 · 15일 이후 미제출 알림 팝업)"
+            else "월 1회 정기점검"),
         dismissable = !submitting,
         buttons = {
             if (!submitting) {
@@ -511,6 +513,7 @@ fun InspectionVehicleTab(
         Text("${schema.icon} ${schema.menuLabel}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(
             if (isExt) "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) · 차량용 소화기 점검표"
+            else if (type == "blackbox") "월 1회 정기점검 (매월 1~말일 작성 · 15일 이후 미제출 알림 팝업) · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)"
             else "월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

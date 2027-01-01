@@ -1180,8 +1180,10 @@ object InspectionPeriod {
     fun isExtinguisherOpen(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS
     /** v1.2.10: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월 1~2일(KST) */
     fun isExtinguisherPopupDay(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && (date.dayOfMonth == 1 || date.dayOfMonth == 2)
-    /** v1.2.13: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(KST) */
-    fun isMonthlyInspectionPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth == 1 || date.dayOfMonth == 2
+    /** v1.2.19: 블랙박스 정기점검 미제출 자동 팝업 기간 — 매월 15일~말일(KST) · 작성·업로드는 매월 1일~말일 언제든 가능 */
+    fun isBlackboxPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth >= 15
+    /** v1.2.13 / v1.2.19: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(사다리·소화기) + 매월 15일~말일(블랙박스) (KST) */
+    fun isMonthlyInspectionPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth == 1 || date.dayOfMonth == 2 || date.dayOfMonth >= 15
     /** 다음 분기 점검 기간 안내 (예: "4월(1~30일)" / "2027년 4월(1~30일)") — 해당 월 내내 작성 가능 */
     fun nextExtinguisherPeriodLabel(date: LocalDate = kstNow()): String {
         if (isExtinguisherOpen(date)) return "${date.monthValue}월 (진행 중)"
@@ -1276,16 +1278,26 @@ fun List<MonthlyInspection>.inCurrentPeriod(type: String): List<MonthlyInspectio
         .sortedByDescending { it.createdAtMs }
 }
 
+/** v1.2.19: 팝업 내 블랙박스 항목 안내 문구(웹·Android 공통) */
+const val BLACKBOX_POPUP_NOTICE: String = "펌웨어 업데이트 확인 후 등록해 주세요 (이상 시 언제든 미리 등록 가능)"
+
 /**
- * v1.2.13: 이번 달 통합 정기점검 팝업 대상(미제출 항목) — 웹 `pendingMonthlyInspectionTypes` 와 동일 규칙
- *  - 매월: 블랙박스 점검 · 사다리 점검 (해당 월 미제출 시)
- *  - 1·4·7·10월만: 차량용 소화기 점검 (해당 분기 미제출 시)
+ * v1.2.13 / v1.2.19: 이번 달 통합 정기점검 팝업 대상(미제출 항목) — 웹 `pendingMonthlyInspectionTypes` 와 동일 규칙
+ *  - 매월 1~2일: 사다리 점검(해당 월 미제출 시) + 1·4·7·10월만 차량용 소화기 점검(해당 분기 미제출 시)
+ *  - 매월 15일~말일: 블랙박스 점검(해당 월 미제출 시 · 펌웨어 업데이트 확인 후 등록 안내)
+ *  - 그 외 날짜(3~14일): 팝업 없음 · 이미 제출한 항목은 자동 제외
  */
 fun List<MonthlyInspection>.pendingMonthlyInspectionTypes(date: LocalDate = InspectionPeriod.kstNow()): List<String> {
     val out = ArrayList<String>()
-    if (inCurrentPeriod("blackbox").isEmpty()) out.add("blackbox")
-    if (inCurrentPeriod("ladder").isEmpty()) out.add("ladder")
-    if (date.monthValue in EXTINGUISHER_MONTHS && inCurrentPeriod("extinguisher").isEmpty()) out.add("extinguisher")
+    val month = InspectionPeriod.monthKey(date)
+    val quarter = InspectionPeriod.quarterKey(date)
+    fun has(type: String): Boolean = any {
+        it.type == type && (if (type == "extinguisher") it.quarter == quarter else it.month == month)
+    }
+    val earlyPopupDay = date.dayOfMonth == 1 || date.dayOfMonth == 2
+    if (date.dayOfMonth >= 15 && !has("blackbox")) out.add("blackbox")
+    if (earlyPopupDay && !has("ladder")) out.add("ladder")
+    if (earlyPopupDay && date.monthValue in EXTINGUISHER_MONTHS && !has("extinguisher")) out.add("extinguisher")
     return out
 }
 
