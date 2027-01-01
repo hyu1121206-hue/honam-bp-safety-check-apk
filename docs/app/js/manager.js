@@ -939,7 +939,10 @@ export async function renderManager(root, { session, onLogout }) {
             // v1.2.14: 웹앱 전용 링크 하나만 안내(링크 종류 칩 없음 · kinds: []) · PIN은 방금 지정한 직후에만
             build: () => buildVehicleMessage(branch.displayTeamName, v.callsign, v.area, v.phone, pinMemo.get(v.id) || null),
             kinds: [], initialKind: "vehicle_web",
-          }), "primary", { class: "btn btn-primary btn-sm grow" }),
+          }), "primary", { class: "btn btn-primary btn-sm btn-block" }),
+        ]));
+        // v1.2.20: [기기 초기화] 버튼을 더해도 [가입 링크 보내기]가 좁아지지 않도록 동작 버튼을 아랫줄로 분리
+        c.appendChild(el("div", { class: "row row-wrap mt6" }, [
           loginLogButton(v, branchId, { class: "btn btn-outline btn-sm" }),
           // v1.2.20: 1차량 = 1기기 잠금 — 기기를 바꿄을 때 소팀장이 고정을 해제(다음 로그인 기기 1대로 재고정)
           button("기기 초기화", async () => {
