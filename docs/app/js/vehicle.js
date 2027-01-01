@@ -164,6 +164,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     render();
     reportPermissions(false);
     if (pendingOpenCheck) runOpenCheck();
+    // v1.2.25: 첫 화면/db 로드가 끝나면 ?go=disaster 딥링크를 소비(주소창 정리 + [중대재해] 탭)
+    if (pendingOpenDisaster) runOpenDisaster();
     if (!pushPromptChecked) {
       pushPromptChecked = true;
       // v1.2.22: 권한 게이트가 떠 있으면 별도 알림 유도 팝업을 겹쳐 띄우지 않습니다(게이트에서 바로 알림 허용).
@@ -191,11 +193,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       const sig = `${np}|${lp}`;
       const changed = np !== state.permNoti || lp !== state.permGps;
       state.permNoti = np; state.permGps = lp;
-      if (!force && sig === lastPermSig) { if (changed && !state.loading && state.tab === "home") render(); return; }
+      if (!force && sig === lastPermSig) { if (changed && !state.loading) render(); return; }
       lastPermSig = sig;
       await core.updateVehiclePermissions(vehicleId, { notificationPermission: np, locationPermission: lp });
       // v1.2.22: 권한이 바뀌면 홈 상단 유도 배너를 바로 갱신
-      if (changed && !state.loading && state.tab === "home") render();
+      // v1.2.25: 홈 외 탭(중대재해 딥링크 ?go=disaster 등)에서도 권한이 확인되면 게이트가 바로 열리도록 다시 그립니다
+      if (changed && !state.loading) render();
     } catch {}
   }
   try {
