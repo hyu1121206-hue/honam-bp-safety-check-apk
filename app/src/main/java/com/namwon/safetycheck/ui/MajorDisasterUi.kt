@@ -51,12 +51,12 @@ import com.namwon.safetycheck.data.TimeUtils
 private data class DisasterTypeStyle(val emoji: String, val bg: Color, val fg: Color, val bar: Color)
 
 private fun disasterStyle(type: String): DisasterTypeStyle = when (type) {
-    "추락" -> DisasterTypeStyle("⬇️", PillRedBg, PillRedFg, Color(0xFFB42318))
-    "끼임" -> DisasterTypeStyle("⚙️", PillAmberBg, PillAmberFg, Color(0xFFD97706))
-    "감전" -> DisasterTypeStyle("⚡", PillAmberBg, PillAmberFg, Color(0xFFD97706))
-    "질식" -> DisasterTypeStyle("🌫️", PillBlueBg, PillBlueFg, Color(0xFF003594))
-    "화재·폭발" -> DisasterTypeStyle("🔥", PillRedBg, PillRedFg, Color(0xFFB42318))
-    else -> DisasterTypeStyle("⚠️", PillGrayBg, PillGrayFg, Color(0xFF667085))
+    "추락" -> DisasterTypeStyle("⬇️", Color(0xFFFDE7E7), Color(0xFFB42318), Color(0xFFB42318))
+    "끼임" -> DisasterTypeStyle("⚙️", Color(0xFFFFF1D6), Color(0xFF8A5A00), Color(0xFFD97706))
+    "감전" -> DisasterTypeStyle("⚡", Color(0xFFEDE9FE), Color(0xFF5B21B6), Color(0xFF5B21B6))
+    "질식" -> DisasterTypeStyle("🌫️", Color(0xFFE1ECFF), Color(0xFF003594), Color(0xFF003594))
+    "화재·폭발" -> DisasterTypeStyle("🔥", Color(0xFFFFE4D6), Color(0xFFC2410C), Color(0xFFC2410C))
+    else -> DisasterTypeStyle("⚠️", Color(0xFFE9EDF3), Color(0xFF475467), Color(0xFF667085))
 }
 
 @Composable

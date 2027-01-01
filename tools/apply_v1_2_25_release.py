@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "ccb821425394c272928efa6eb6802276c16441fa9e3c4a98fb25c5295ff9b0af"
+APK_SHA256 = "ed8c39f1c1479b86473762b486c9cdad46f9b86bf50e50d60fa1bf453a238225"
 RELEASE_NOTES = (
     "⚠️ 중대재해 알림 메뉴 추가(차량·소팀장·본부·마스터 공통 — [안전뉴스] 바로 옆) · "
     "카드: 발생일 + 사고 유형 배지(추락/끼임/감전/질식/화재·폭발/기타) + 지역/업종 + 제목 + 1~2줄 요약 + 재발 방지 수칙 강조 박스 + [공식 원문 보기 ↗] · 맨 위 최근 자동 갱신 시각 · "
