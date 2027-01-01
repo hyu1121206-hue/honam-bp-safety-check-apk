@@ -54,7 +54,7 @@
            이미 제출한 항목 자동 제외 · [오늘 그만 보기] 로컬 저장 · 전부 제출 시 팝업 없음).
    v1214-1: v1.2.14 — 상단 헤더 중복 표시 제거(소팀장 이름·명칭이 같으면 '전휴성 · 전휴성' 대신 한 번만 · joinDistinct 공통 헬퍼) ·
            Android 안전뉴스 영상 전용 플레이어(YoutubePlayerActivity · 순수 View) 준비. */
-const CACHE = 'honam-safety-on-pwa-v1214-1';
+const CACHE = 'honam-safety-on-pwa-v1215-1';
 const SHELL = [
   './',
   './index.html',

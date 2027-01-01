@@ -62,6 +62,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -1261,10 +1262,12 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 
 // =====================================================================
 // 탭 2-2: 요청 리스트 (v1.2.6 — 안전 점검스케줄에서 별도 탭으로 분리 · 실시간 구독)
+//   - v1.2.15: 상단 날짜 선택기(◀ 이전날 · 날짜(달력) · 다음날 ▶ · 오늘) — 기본 오늘 · 선택한 날짜만 실시간 구독
 //   - 예정 / 발송 완료 / 놓침 전체 요청 목록 (날짜순 · 상태 배지 · 주/야 배지 · 문구 요약)
 //   - 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제] (확인 팝업)
 //   - daily_schedules 실시간 구독(addSnapshotListener)으로 등록·취소·삭제 즉시 반영
 // =====================================================================
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     val scope = rememberCoroutineScope()
@@ -1275,6 +1278,10 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var cancelTarget by remember { mutableStateOf<DailySchedule?>(null) }
+    // v1.2.15: 날짜 선택기 — 기본값 오늘(KST) · 과거/다음 날짜의 요청도 조회
+    val todayStr = TimeUtils.today()
+    var selectedDate by remember { mutableStateOf(todayStr) }
+    var showDatePicker by remember { mutableStateOf(false) }
     // v1.2.11: 요청 리스트 카드 아코디언 — 카드별 펼침 상태(기본: 예정=펼침, 발송 완료·놓침=접힘)
     var expandedById by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val isExpanded: (DailySchedule) -> Boolean = { s -> expandedById[s.id] ?: (s.status == "scheduled") }
@@ -1283,13 +1290,18 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
         runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
     }
 
-    // v1.2.6: 실시간 구독 — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
-    LaunchedEffect(branchId) {
+    // v1.2.6 · v1.2.15: 선택한 날짜의 daily_schedules만 실시간 구독 — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
+    LaunchedEffect(branchId, selectedDate) {
+        loading = true
+        schedules = emptyList()
         runCatching {
-            repo.observeSchedules(branchId).collect { list ->
+            repo.observeSchedulesOfBranchOnDate(branchId, selectedDate).collect { list ->
                 schedules = list.filter { it.id.isNotBlank() }
                 loading = false
             }
+        }.onFailure {
+            loading = false
+            message = it.message ?: "불러오기 실패"
         }
     }
 
@@ -1309,10 +1321,56 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
         Text("요청 리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(2.dp))
         Text(
-            "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다.",
+            "선택한 날짜의 안전 알림 요청을 보여줍니다. ◀ 이전날 · 다음날 ▶ 또는 날짜를 눌러 다른 날짜의 요청도 확인하세요. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(8.dp))
+        // ---- v1.2.15: 날짜 선택기 (◀ 이전날 · 날짜(달력) · 다음날 ▶ · 오늘) ----
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { selectedDate = TimeUtils.minusDay(selectedDate) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) { Text("◀ 이전날") }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showDatePicker = true }
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    selectedDate,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    TimeUtils.dayLabel(selectedDate) + " · 📅 달력",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            OutlinedButton(
+                onClick = { selectedDate = TimeUtils.plusDays(selectedDate, 1) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) { Text("다음날 ▶") }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { selectedDate = TimeUtils.today() },
+                enabled = selectedDate != todayStr,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) { Text("오늘") }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (selectedDate == todayStr) "오늘 요청을 보고 있습니다." else "[오늘]을 누르면 오늘($todayStr)로 돌아옵니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         MessageBanner(message)
         MessageBanner(info, isError = false)
@@ -1335,7 +1393,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
         }
         if (!loading && schedules.isEmpty()) {
             Spacer(Modifier.height(6.dp))
-            EmptyHint("등록된 예약이 없습니다. [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요.")
+            EmptyHint("이 날짜에 등록된 안전 알림 요청이 없습니다.")
         }
         if (upcoming.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
@@ -1405,6 +1463,23 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
             },
             dismissButton = { TextButton(onClick = { cancelTarget = null }) { Text("닫기") } },
         )
+    }
+
+    // ---- v1.2.15: 날짜 선택 다이얼로그 (달력 · 과거 날짜 포함 자유롭게 선택) ----
+    if (showDatePicker) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = dateToUtcMillis(selectedDate))
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { ms -> selectedDate = utcMillisToDate(ms) }
+                    showDatePicker = false
+                }) { Text("선택", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("취소") } },
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 }
 

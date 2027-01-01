@@ -610,7 +610,8 @@ export async function renderManager(root, { session, onLogout }) {
 
   /* ================= 탭 2-2: 요청 리스트 (v1.2.6 — 안전 점검스케줄에서 별도 탭으로 분리 · 실시간 구독) ================= */
   async function renderRequestsTab(host, token) {
-    const state = { schedules: [], loading: true, message: null, info: null, vehicles: [] };
+    // v1.2.15: 날짜 선택기 — 기본 오늘(KST) · 선택한 날짜의 daily_schedules만 실시간 구독해 표시
+    const state = { date: today(), schedules: [], loading: true, message: null, info: null, vehicles: [] };
     const rootEl = el("div", {});
     host.appendChild(rootEl);
 
@@ -689,13 +690,34 @@ export async function renderManager(root, { session, onLogout }) {
     const render = () => {
       if (token !== tabToken) return;
       clear(rootEl);
+      const tNow = today();
       rootEl.appendChild(el("div", { class: "title", text: "요청 리스트" }));
-      rootEl.appendChild(el("div", { class: "small muted mb6", text: "등록한 예약을 일자순으로 보여줍니다. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다." }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜의 안전 알림 요청을 보여줍니다. ◀ 이전날 · 다음날 ▶ 또는 날짜를 눌러 다른 날짜의 요청도 확인하세요. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다." }));
+      // ---- v1.2.15: 날짜 선택기 (◀ 이전날 · 날짜(달력) · 다음날 ▶ · 오늘) ----
+      const dateIn = el("input", {
+        type: "date", class: "input", value: state.date,
+        "aria-label": "요청 리스트 날짜 선택",
+        style: { textAlign: "center", fontWeight: "700", color: "var(--royal)", paddingLeft: "4px", paddingRight: "4px", minWidth: "0" },
+      });
+      dateIn.addEventListener("change", () => {
+        const v = dateIn.value;
+        if (!v) { render(); return; }
+        setDate(v);
+      });
+      rootEl.appendChild(el("div", { class: "row mt6", style: { gap: "6px" } }, [
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "◀ 이전날", on: { click: () => setDate(minusDay(state.date)) } }),
+        el("div", { class: "grow" }, [dateIn]),
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "다음날 ▶", on: { click: () => setDate(plusDays(state.date, 1)) } }),
+      ]));
+      rootEl.appendChild(el("div", { class: "row row-between mt6" }, [
+        el("div", { class: "small muted", text: dayLabel(state.date) }),
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "오늘", disabled: state.date === tNow, on: { click: () => setDate(tNow) } }),
+      ]));
       if (state.message) rootEl.appendChild(banner(state.message, "error"));
       if (state.info) rootEl.appendChild(banner(state.info, "ok"));
       if (state.loading) return rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"]));
       const list = state.schedules.filter((s) => s.id);
-      if (!list.length) { rootEl.appendChild(el("div", { class: "empty", text: "등록된 예약이 없습니다. [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정하고 [스케줄 시작]을 눌러 주세요." })); return; }
+      if (!list.length) { rootEl.appendChild(el("div", { class: "empty", text: "이 날짜에 등록된 안전 알림 요청이 없습니다." })); return; }
       // v1.2.11: 아코디언 전체 펼치기 / 전체 접기
       rootEl.appendChild(el("div", { class: "row row-wrap mb6" }, [
         button("전체 펼치기", () => { list.forEach((s) => expandedMap.set(s.id, true)); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
@@ -720,24 +742,45 @@ export async function renderManager(root, { session, onLogout }) {
       }
     };
 
+    // v1.2.15: 선택한 날짜의 daily_schedules만 실시간 구독(onSnapshot) — 날짜를 바꾸면 이전 구독을 해지하고 새 날짜로 다시 구독
+    let unsub = null;
+    const subscribe = () => {
+      if (unsub) { try { unsub(); } catch {} unsub = null; }
+      const date = state.date;
+      unsub = core.observeSchedulesOfBranchOnDate(branchId, date, (list) => {
+        if (token !== tabToken) { try { unsub && unsub(); } catch {} return; }
+        if (date !== state.date) return; // 날짜 변경 직후 늦게 도착한 이전 날짜 응답은 무시
+        state.schedules = (list || []).filter((s) => s.id);
+        state.loading = false;
+        render();
+      }, (err) => {
+        if (date !== state.date) return;
+        state.loading = false;
+        state.message = routeError(err);
+        render();
+      });
+    };
+    const setDate = (d) => {
+      const v = String(d || "").slice(0, 10);
+      if (!v || v === state.date) return;
+      state.date = v;
+      state.schedules = [];
+      state.loading = true;
+      state.message = null;
+      state.info = null;
+      expandedMap.clear();
+      render();
+      subscribe();
+    };
+
     render();
     // v1.2.7: 대상 차량 호출부호 표시용 — 활성 차량 목록 실시간 구독
     const unsubVehicles = core.observeVehicles(branchId, (list) => {
       state.vehicles = (list || []).filter((v) => v.active);
       if (token === tabToken) render();
     });
-    // v1.2.6: daily_schedules 실시간 구독(onSnapshot) — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
-    const unsub = core.observeSchedules(branchId, (list) => {
-      if (token !== tabToken) { try { unsub(); } catch {} return; }
-      state.schedules = (list || []).filter((s) => s.id);
-      state.loading = false;
-      render();
-    }, (err) => {
-      state.loading = false;
-      state.message = routeError(err);
-      render();
-    });
-    return () => { try { unsub(); } catch {} try { unsubVehicles(); } catch {} };
+    subscribe();
+    return () => { try { unsub && unsub(); } catch {} try { unsubVehicles(); } catch {} };
   }
 
   /* ================= 탭 3: 차량 관리 ================= */

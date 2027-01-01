@@ -34,6 +34,10 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.namwon.safetycheck.data.SafetyNewsItem
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,11 +55,23 @@ import java.net.URL
  *  - `onShowCustomView` / `onHideCustomView` 로 WebView 전체화면 콜백도 지원.
  *  - onPause → webView.onPause() + pauseTimers() (닫힐 때·백그라운드에서 소리 누수 방지),
  *    onResume → onResume() + resumeTimers(), onDestroy → about:blank · removeAllViews · destroy.
+ *
+ *  v1.2.15: 상단 제목이 상태바 영역으로 올라가 잘리던 문제(호잇님 제보: "맨위상단이 가려졋") 수정
+ *    - Android 15+ edge-to-edge 강제에 대응해 루트 컨테이너에 systemBars + displayCutout 인셋을 패딩으로 적용
+ *      (ViewCompat.setOnApplyWindowInsetsListener 단일 적용 — fitsSystemWindows 이중 패딩 없음)
+ *    - 세로로 긴 화면에서는 콘텐츠가 상단에 붙지 않고 세로 중앙에 오도록 배치(상·하 최소 20dp 여유, 작은 화면/가로 모드는 ScrollView)
+ *    - WebView 전체화면(onShowCustomView) 동안에는 인셋 패딩 없이 화면 가득(시스템 바 숨김), 복귀(onHideCustomView) 시 원래 인셋 패딩 복원
  */
 class YoutubePlayerActivity : Activity() {
 
     private var webView: WebView? = null
     private var contentRoot: View? = null
+    private var rootContainer: FrameLayout? = null
+    private var insetLeft: Int = 0
+    private var insetTop: Int = 0
+    private var insetRight: Int = 0
+    private var insetBottom: Int = 0
+    private var fullscreenActive: Boolean = false
     private var videoBox: FrameLayout? = null
     private var loadingOverlay: View? = null
     private var fallbackOverlay: View? = null
@@ -130,15 +146,19 @@ class YoutubePlayerActivity : Activity() {
 
     private fun buildContentView(title: String) {
         val root = FrameLayout(this).apply { setBackgroundColor(BG_COLOR) }
+        rootContainer = root
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(BG_COLOR)
             overScrollMode = View.OVER_SCROLL_NEVER
         }
+        // v1.2.15: 세로로 긴 화면에서는 세로 중앙 배치(gravity=CENTER_VERTICAL + ScrollView fillViewport),
+        //  작은 화면·가로 모드에서는 내용이 뷰포트보다 길어져 그대로 스크롤됩니다. 상·하 최소 20dp 여유.
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(20), dp(12), dp(20))
             setBackgroundColor(BG_COLOR)
         }
 
@@ -297,6 +317,41 @@ class YoutubePlayerActivity : Activity() {
         root.addView(fullscreenContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         setContentView(root)
+
+        // v1.2.15: Android 15(API 35) edge-to-edge 강제 대응 — 시스템 바·디스플레이 컷아웃 인셋을 루트 컨테이너 패딩으로 적용
+        //  (fitsSystemWindows 는 사용하지 않고 이 리스너 하나로만 처리해 이중 패딩을 막습니다)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            if (!fullscreenActive) {
+                insetLeft = bars.left
+                insetTop = bars.top
+                insetRight = bars.right
+                insetBottom = bars.bottom
+                v.setPadding(insetLeft, insetTop, insetRight, insetBottom)
+            } else {
+                // 전체화면 중에는 인셋 패딩 없이 화면 가득 (숨긴 시스템 바 인셋 변화로 저장값이 0이 되지 않게 무시)
+                v.setPadding(0, 0, 0, 0)
+            }
+            windowInsets
+        }
+    }
+
+    /** v1.2.15: 전체화면 진입/복귀 시 시스템 바 숨김/표시 + 루트 인셋 패딩 전환 */
+    private fun setFullscreenLayout(active: Boolean) {
+        fullscreenActive = active
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (active) {
+            rootContainer?.setPadding(0, 0, 0, 0)
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            rootContainer?.setPadding(insetLeft, insetTop, insetRight, insetBottom)
+            rootContainer?.let { ViewCompat.requestApplyInsets(it) }
+        }
     }
 
     // ------------------------------------------------------------------ WebView
@@ -345,6 +400,8 @@ class YoutubePlayerActivity : Activity() {
                 fc.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 fc.visibility = View.VISIBLE
                 contentRoot?.visibility = View.GONE
+                // v1.2.15: 전체화면 중에는 인셋 패딩 없이 화면 가득
+                setFullscreenLayout(true)
             }
 
             override fun onHideCustomView() {
@@ -352,6 +409,8 @@ class YoutubePlayerActivity : Activity() {
                 fc.removeAllViews()
                 fc.visibility = View.GONE
                 contentRoot?.visibility = View.VISIBLE
+                // v1.2.15: 전체화면 복귀 시 원래 인셋 패딩 복원
+                setFullscreenLayout(false)
                 fullscreenCallback?.onCustomViewHidden()
                 fullscreenCallback = null
             }
