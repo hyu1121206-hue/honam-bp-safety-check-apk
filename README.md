@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.2.15 (versionCode 28)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.2.16 (versionCode 29)**
 >
 > 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
@@ -31,6 +31,8 @@ Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud
 - **매일 다른 알림 시간대**: 날짜별 직접 설정 또는 시작~종료 범위 내 랜덤 생성(7일치). 전날과 같은 시각은 경고 후 저장 불가
 - **미확인 차량 5분 단위 자동 재알림**: 1차 알림 후 미제출 차량에게만 `[재알림 N차]` (기본 5분 간격·최대 6회, 제출 완료 차량 자동 제외)
 - **안전 문구 최대 7개**: 날짜별 설정, 대원은 **문구 1~7개 각각 체크박스 + `확인완료` 직접 입력(공백 무시)** 해야 제출 버튼 활성화, 서버 규칙에서도 이중 확인 강제
+- **v1.2.16 · 소팀장 초대 문자 템플릿 개편**: 소팀장 초대 문자를 **① 기기별 설치·접속 방법(안드로이드 앱 설치 + `honambpsafety://join-admin?tab=admin` 딥링크 / 아이폰은 앱 설치 불가 · 웹앱 전용 `https://honam-safety-on.web.app/app/?mode=admin`) → ② 가입 정보(소팀명·소팀장 이름·핸드폰번호·PIN)** 순서의 새 템플릿으로 바꿨습니다. 마스터/본부가 소팀장 PIN 4자리를 **방금 지정·저장한 직후**에는 메모리의 평문 PIN 으로 `· PIN 번호: {PIN}` 줄이 자동 포함되고(Firestore `branches` 에는 `managerPinHash` 해시만 저장), 나중에 다시 보낼 때는 생략합니다. 소팀장 초대 문자 다이얼로그의 링크 종류 칩 제거 · Android `AndroidManifest.xml` 에 `honambpsafety://join-admin` 인텐트 필터 추가 · 웹앱 `?mode=admin` 접속 시 [관리자·소팀장 로그인] 탭 바로 열기 · 웹 `messages.js buildManagerMessage` / Android `JoinMessages.forManager`
+- **v1.2.16 · 안전뉴스 영상 3개 → 4개 확대 (`안전뉴스 5건`)**: 공식 방송사 뉴스 영상을 **4건**까지 받아 + `🌤️ 날씨·기상 안전뉴스` 1건 = **총 5건**(`1/5`~`5/5`, 배지 `안전뉴스 5건`)으로 늘렸습니다. 웹앱 `parseSafetyNews` `slice(0,4)` · Android `SafetyNews` `.take(4)` · 하루 시청 목표 `NEWS_VIEW_TARGET=4` / `NewsView.TARGET_COUNT=4`(관리자 배지 `안전뉴스 X/4건 (Y회)` · 홈 `오늘 시청 n/4건`) · 자동 갱신 스크립트 `update_safety_news.py` `max_items=4` · Firestore 규칙 `validSafetyNews` `items.size() <= 4` · 가입 안내 문자 `오늘의 안전 영상 4개` · 웹앱 `APP_VERSION="1.2.16"` / `sw.js` 캐시 `honam-safety-on-pwa-v1216-1`
 - **v1.2.15 · 안전뉴스 영상 상단 제목 잘림 수정**: Android 15+ edge-to-edge 강제 환경에서 `YoutubePlayerActivity` 상단 제목이 상태바 아래로 올라가 잘리던 문제를 `WindowCompat.setDecorFitsSystemWindows(window, false)` + 루트 컨테이너 `ViewCompat.setOnApplyWindowInsetsListener`(`systemBars() or displayCutout()` 인셋을 패딩으로 적용, `fitsSystemWindows` 미사용으로 이중 패딩 없음)로 수정했습니다. 세로로 긴 화면에서는 콘텐츠가 상단에 붙지 않고 **세로 중앙**에 오도록 배치(상·하 최소 20dp 여유, 작은 화면·가로 모드는 `ScrollView`)하고, WebView 전체화면(`onShowCustomView`) 중에는 인셋 패딩 없이 화면 가득(시스템 바 숨김) → 복귀(`onHideCustomView`) 시 원래 인셋 패딩을 복원합니다
 - **v1.2.15 · 요청 리스트 날짜 선택(과거 요청 조회)**: 소팀장 [요청 리스트] 탭 상단에 날짜 선택기(`◀ 이전날` · 현재 날짜 `YYYY-MM-DD`(누르면 달력/date picker) · `다음날 ▶` · `오늘`)를 추가했습니다(기본값 오늘 KST). 선택한 날짜의 `daily_schedules`만 실시간 구독해 표시하고, 아코디언 접기/펼치기·전체 펼치기/접기·상태 배지·대상 차량·취소/삭제는 그대로입니다. 그 날짜에 요청이 없으면 "이 날짜에 등록된 안전 알림 요청이 없습니다."를 표시합니다 — 웹 `manager.js`(`observeSchedulesOfBranchOnDate`) · Android `BranchRequestListTab`(`observeSchedulesOfBranchOnDate`) · 웹앱 `APP_VERSION="1.2.15"`, `sw.js` 캐시 `honam-safety-on-pwa-v1215-1`
 - **v1.2.14 · 차량 가입 안내 문자 템플릿 개편**: 안드로이드 APK·선택 페이지 줄을 없애고 **웹앱 전용 링크(`https://honam-safety-on.web.app/app/?mode=vehicle`) 하나만** 안내합니다(링크 종류 칩 제거). ③ 가입 정보에 소팀장이 차량 등록/수정에서 **방금 지정한 PIN 4자리**가 있으면 `· PIN 번호: {PIN}` 줄을 자동 포함하고, 없으면 생략합니다(`Firestore vehicles`에는 `pinHash`(SHA-256)만 저장되어 나중에는 복원할 수 없으므로 **방금 지정한 직후 메모리의 평문 PIN**만 사용 — 화면을 벗어나거나 앱을 다시 열면 그 줄 생략, 임의 값 넣지 않음). **`[주요 메뉴 안내]`** 절(홈·안전체크·안전뉴스·정기점검·제출기록)과 마지막 문구(`가입 후 알림 허용까지 눌러 주시면 정해진 시간에 {호출부호} [{담당지역}] 안전 문구 알림이 울립니다.`)를 추가했습니다 — 웹 `messages.js`·`manager.js`·`core.js`, Android `JoinMessages.kt`·`BranchManagerScreen.kt`
@@ -327,6 +329,7 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.2.16 (versionCode 29)** — 2027-01-01: 안전뉴스 공식 방송사 영상 3건 → **4건** 확대(+ 🌤️ 날씨·기상 안전뉴스 = **안전뉴스 5건** · `1/5`~`5/5`) · 하루 시청 목표 4건(`안전뉴스 X/4건 (Y회)` · `오늘 시청 n/4건`) · `update_safety_news.py` 최대 4건 · Firestore 규칙 `items.size() <= 4` · 신규 4번째 영상 YTN 「새해 첫날 한파 속 온수관 파열...눈길 교통사고도」 · 웹앱 `APP_VERSION="1.2.16"` / `sw.js` 캐시 `honam-safety-on-pwa-v1216-1`
 - **v1.2.15 (versionCode 28)** — 2027-01-01: 안전뉴스 영상 상단 제목 잘림 수정(`YoutubePlayerActivity` 인셋 패딩 · 세로 중앙 배치 · 전체화면 시 인셋 해제) · 요청 리스트 날짜 선택기(◀ 이전날 · 날짜 달력 · 다음날 ▶ · 오늘 · 선택 날짜만 실시간 구독, 웹+Android) · 웹앱 `APP_VERSION="1.2.15"` / `sw.js` 캐시 `honam-safety-on-pwa-v1215-1`
 - **v1.2.14 (versionCode 27)** — 2027-01-01: 안전뉴스 영상 검은 화면 수정(Compose Dialog 제거 → 순수 View `YoutubePlayerActivity`) · 상단 헤더 중복 표시 제거(`전휴성 · 전휴성` → `전휴성` · `joinDistinct` 공통 헬퍼 — Android·웹) · 차량 가입 안내 문자 템플릿 개편(웹앱 전용 링크 · 방금 지정한 PIN만 포함 · [주요 메뉴 안내])
 - **v1.2.13 (versionCode 26)** — 2027-01-01: 안전뉴스 영상 재생 수정(`player.html`+IFrame API+오류 폴백+로딩 안내, 웹 모달 보강) · 정기점검 통합 미제출 팝업(매월 1~2일 · 블랙박스·사다리 매월 + 소화기 1·4·7·10월 · 오늘 그만 보기)

@@ -9,7 +9,7 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.15";
+export const APP_VERSION = "1.2.16";
 
 // v1.2.0: 차량·관리자 '정기점검' 메뉴 (월 1회 · 블랙박스/사다리 공통 구조)
 //  - 사진 필수(최소 1장 · 최대 2장) · 장당 Base64 300,000자(≈225KB) 이하로 압축 → Firestore 1MB 문서 한도 안전
@@ -81,11 +81,11 @@ export function inspectionTypeOf(key) {
   return INSPECTION_TYPES.find((t) => t.key === key) || INSPECTION_TYPES[0];
 }
 
-// v1.1.1: 주행 중 안전 뉴스 영상 시청 자동 차단 기준(GPS 속도 km/h) · 하루 안전 뉴스 목표 건수
+// v1.1.1: 주행 중 안전 뉴스 영상 시청 자동 차단 기준(GPS 속도 km/h) · 하루 안전 뉴스 목표 건수 (v1.2.16: 영상 4건)
 //  - GPS 속도가 확인되어 이 값 이상이면 재생 차단, 미만이면 바로 재생
 //  - 속도를 확인할 수 없으면(실내·터널·권한 거부) '정차 중입니다' 확인 체크로 폴백
 export const DRIVING_SPEED_LIMIT_KMH = 15;
-export const NEWS_VIEW_TARGET = 3;
+export const NEWS_VIEW_TARGET = 4;
 
 // 웹 푸시(Web Push · VAPID) 공개키 — 공개키는 공개되어도 안전하며, 개인키는 GitHub Actions Secret(VAPID_PRIVATE_KEY)에만 둡니다.
 export const WEB_PUSH_VAPID_PUBLIC_KEY =

@@ -16,6 +16,7 @@ export const LINK_KINDS = [
   { key: "iphone", label: "아이폰 웹앱" },
 ];
 // 차량(호출부) 가입 안내 문자는 v1.2.14부터 웹앱 전용 링크 하나만 안내하므로 링크 종류 칩이 없습니다.
+// v1.2.16: 소팀장 초대 문자도 안드로이드·아이폰 방법을 한 번에 안내하므로 링크 종류 칩이 없습니다.
 
 export function vehicleWebUrl() {
   // v1.2.1: 차량 전용 로그인 화면 (?mode=vehicle) — 관리자·마스터 탭 숨김
@@ -79,7 +80,7 @@ export function buildVehicleMessage(teamNameInput, callsign, area, phone, pin = 
     "[주요 메뉴 안내]",
     "· 홈: 오늘 날씨(GPS·최저/최고)와 안전 소식 한눈에 보기",
     "· 안전체크: 알림 온 안전 문구 확인·체크 후 제출 (최근 24시간·날짜별 조회)",
-    "· 안전뉴스: 오늘의 안전 영상 3개 + 날씨·기상 안전뉴스 (정차 중에만 시청)",
+    "· 안전뉴스: 오늘의 안전 영상 4개 + 날씨·기상 안전뉴스 (정차 중에만 시청)",
     "· 정기점검: 블랙박스·사다리(매월), 차량용 소화기(1·4·7·10월) 점검 등록",
     "  ※ 장비 이상 시 추가 등록할 수 있으며, 이상 유무를 바로 확인·조치하기 위함입니다.",
     "· 제출기록: 내가 올린 안전체크·점검 내역 확인 및 수정",
@@ -89,22 +90,43 @@ export function buildVehicleMessage(teamNameInput, callsign, area, phone, pin = 
   return lines.join("\n").trim();
 }
 
-export function buildManagerMessage(teamNameInput, managerTitle, managerPhone, apkUrl, kind = "all") {
+/**
+ * v1.2.16: 소팀장 앱 초대 문자 — Android JoinMessages.forManager 와 같은 문구.
+ *  - 안드로이드(앱 설치 + honambpsafety://join-admin?tab=admin 딥링크)와
+ *    아이폰(앱 설치 불가 · 웹앱 전용 ?mode=admin) 방법을 한 번에 안내 (링크 종류 칩 없음).
+ *  - pin: 마스터/본부가 소팀장 PIN 4자리를 **방금 지정·저장한 직후** 넘기는 평문 PIN(메모리)일 때만
+ *    `· PIN 번호: ...` 줄을 포함합니다. Firestore 에는 managerPinHash 만 저장되어 나중에 다시 보낼 때는 생략합니다.
+ */
+export function buildManagerMessage(teamNameInput, managerTitle, managerPhone, pin = null) {
   const teamDisplay = toTeamName(teamNameInput);
+  const pinText = String(pin == null ? "" : pin).trim();
+  const apkUrl = SELECT_PAGE_URL + "honam-safety-on.apk";
+  const adminWebUrl = PWA_URL + "?mode=admin";
   const lines = [
     `[${APP_NAME}] ${teamDisplay} 소팀장 앱 초대 안내`,
     "",
-    installSection(kind, apkUrl),
+    "① 기기별 설치·접속 방법",
+    "· 안드로이드 (앱 설치):",
+    `  ${apkUrl}`,
+    "  (설치 후 아래 링크를 누르면 [관리자 로그인] 탭이 바로 열립니다)",
+    `  ${DEEP_LINK_ADMIN}`,
     "",
-    joinStepSection(kind, DEEP_LINK_ADMIN, "관리자 로그인"),
+    "· 아이폰 (앱 설치 불가 · 웹앱 전용):",
+    `  ${adminWebUrl}`,
+    "  (Safari에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 쓸 수 있습니다.",
+    "   위 링크는 차량용과 달리 [관리자·소팀장 로그인] 화면이 바로 열립니다.)",
     "",
-    "③ 가입 화면에서 아래 정보를 직접 입력해 주세요.",
+    "② 가입 화면에서 아래 정보를 직접 입력해 주세요.",
     `· 소팀명: ${teamDisplay}`,
     `· 소팀장 이름: ${managerTitle}`,
     `· 핸드폰번호: ${prettyPhone(managerPhone)}`,
-    "",
-    "로그인하면 마스터 승인 대기로 접수됩니다. 마스터가 승인하면 차량 등록과 매일 다른 알림 시각·안전 문구 설정을 할 수 있습니다.",
   ];
+  if (pinText) lines.push(`· PIN 번호: ${pinText}`);
+  lines.push(
+    "",
+    "로그인 후 [재승인 요청하기]를 눌러 주시면 마스터 승인 대기로 접수됩니다.",
+    "승인되면 차량 등록과 매일 다른 알림 시각·안전 문구 설정을 바로 사용하실 수 있습니다.",
+  );
   return lines.join("\n").trim();
 }
 

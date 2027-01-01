@@ -53,8 +53,10 @@
            로딩 안내 · 웹 모달 referrerpolicy/allow/폴백 보강) · 정기점검 통합 미제출 팝업(매월 1~2일 · 블랙박스·사다리 매월 + 소화기 1·4·7·10월 ·
            이미 제출한 항목 자동 제외 · [오늘 그만 보기] 로컬 저장 · 전부 제출 시 팝업 없음).
    v1214-1: v1.2.14 — 상단 헤더 중복 표시 제거(소팀장 이름·명칭이 같으면 '전휴성 · 전휴성' 대신 한 번만 · joinDistinct 공통 헬퍼) ·
-           Android 안전뉴스 영상 전용 플레이어(YoutubePlayerActivity · 순수 View) 준비. */
-const CACHE = 'honam-safety-on-pwa-v1215-1';
+           Android 안전뉴스 영상 전용 플레이어(YoutubePlayerActivity · 순수 View) 준비.
+   v1215-1: v1.2.15 — 영상 상단 제목 잘림 수정 · 요청 리스트 날짜 선택기(◀ 이전날·달력·다음날 ▶·오늘).
+   v1216-1: v1.2.16 — 안전뉴스 확대: 공식 방송사 영상 4건 + 🌤️ 날씨·기상 안전뉴스 1건 = 안전뉴스 5건 · 시청 목표 4건. */
+const CACHE = 'honam-safety-on-pwa-v1216-1';
 const SHELL = [
   './',
   './index.html',

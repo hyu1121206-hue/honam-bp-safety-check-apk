@@ -264,9 +264,10 @@ service cloud.firestore {
 
     // v1.0.7: 오늘의 안전 뉴스 (system_config/safety_news) — updatedAt 은 반드시 정수(epoch millis, integerValue)
     function validSafetyNews(data) {
+      // v1.2.16: 공식 방송사 뉴스 영상 최대 4건(날씨·기상 안전뉴스는 앱에서 5번째 카드로 표시)
       return data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.updatedAt is int
-        && data.items is list && data.items.size() <= 3;
+        && data.items is list && data.items.size() <= 4;
     }
 
     match /system_config/{docId} {

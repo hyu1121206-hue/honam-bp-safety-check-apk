@@ -1,6 +1,7 @@
-// v1.2.12: 안전뉴스 4건 = 공식 방송사 영상 뉴스 3건 + 4번째 '🌤️ 날씨·기상 안전뉴스' (GPS 현재 날씨·최저/최고·안전 수칙)
+// v1.2.16: 안전뉴스 5건 = 공식 방송사 영상 뉴스 4건 + 5번째 '🌤️ 날씨·기상 안전뉴스' (GPS 현재 날씨·최저/최고·안전 수칙)
 //  · 차량(홈 · 안전뉴스 탭) · 소팀장(지사팀장) · 본부 · 마스터 [안전뉴스] 탭이 같은 컴포넌트를 공유합니다.
 import { el, card, button, Pill, showModal, formatClock, newsViewDistinct, newsViewSummary } from "./util.js";
+import { NEWS_VIEW_TARGET } from "./config.js";
 import * as core from "./core.js";
 import {
   loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal, getWeatherState,
@@ -9,13 +10,13 @@ import {
 
 export const WEATHER_NEWS_TITLE = "🌤️ 날씨·기상 안전뉴스";
 export const WEATHER_NEWS_SOURCE = "날씨·기상";
-export const NEWS_TOTAL = 4; // 영상 뉴스 3 + 날씨·기상 안전뉴스 1
+export const NEWS_TOTAL = 5; // v1.2.16: 영상 뉴스 4 + 날씨·기상 안전뉴스 1
 
 export function newsTotal(items) { return (Array.isArray(items) ? items.length : 0) + 1; }
 export function videoCount(items) { return Array.isArray(items) ? items.length : 0; }
 export function newsCountBadge(items) { return Pill.blue(`안전뉴스 ${newsTotal(items)}건`); }
 
-/* ---------------- 영상 뉴스 카드 (1~3번째) ---------------- */
+/* ---------------- 영상 뉴스 카드 (1~4번째) ---------------- */
 export function videoNewsCard({ item, idx, total, onPlay }) {
   const n = total || NEWS_TOTAL;
   const c = card(el("div", { class: "row row-wrap" }, [
@@ -37,8 +38,8 @@ export function videoNewsCard({ item, idx, total, onPlay }) {
   return c;
 }
 
-/* ---------------- 4번째 카드: 🌤️ 날씨·기상 안전뉴스 ---------------- */
-export function weatherNewsCard({ idx = 3, total = NEWS_TOTAL, onOpenDetail } = {}) {
+/* ---------------- 마지막 카드: 🌤️ 날씨·기상 안전뉴스 (v1.2.16: 5번째) ---------------- */
+export function weatherNewsCard({ idx = NEWS_TOTAL - 1, total = NEWS_TOTAL, onOpenDetail } = {}) {
   const s = getWeatherState();
   const d = s.data;
   const c = card(el("div", { class: "row row-wrap" }, [
@@ -120,7 +121,7 @@ export function renderNewsBody(host, { items, date, newsView = null, vehicleMode
   return total;
 }
 
-/* ---------------- 차량 홈: 오늘의 안전 뉴스 4건 카드 (영상 3 + 날씨 1) ---------------- */
+/* ---------------- 차량 홈: 오늘의 안전 뉴스 5건 카드 (영상 4 + 날씨 1) ---------------- */
 export function buildHomeNewsCard({ items, newsView, onGoNews, onOpenDetail }) {
   const list = Array.isArray(items) ? items : [];
   const total = newsTotal(list);
@@ -130,7 +131,7 @@ export function buildHomeNewsCard({ items, newsView, onGoNews, onOpenDetail }) {
   c.classList.add("home-news-card");
   c.appendChild(el("div", { class: "row row-between" }, [
     el("div", { class: "title", style: { margin: 0 }, text: `📺 오늘의 안전 뉴스 (${total}건)` }),
-    nvCount > 0 ? Pill.blue(`오늘 시청 ${nvDone}/3건`) : Pill.gray(`오늘 시청 0/3건`),
+    nvCount > 0 ? Pill.blue(`오늘 시청 ${nvDone}/${NEWS_VIEW_TARGET}건`) : Pill.gray(`오늘 시청 0/${NEWS_VIEW_TARGET}건`),
   ]));
   c.appendChild(el("div", { class: "small muted mt6", text: `공식 방송사 뉴스 영상 ${list.length}건 + 🌤️ 날씨·기상 안전뉴스 1건 = ${total}건` }));
   const rows = el("div", { class: "news-home-rows mt6" });
@@ -151,7 +152,7 @@ export function buildHomeNewsCard({ items, newsView, onGoNews, onOpenDetail }) {
   const s = getWeatherState();
   const d = s.data;
   const wRow = el("div", {
-    class: "news-home-row news-home-weather", role: "button", tabindex: "0", "aria-label": "4번째 뉴스 — 날씨·기상 안전뉴스 자세히 보기",
+    class: "news-home-row news-home-weather", role: "button", tabindex: "0", "aria-label": `${list.length + 1}번째 뉴스 — 날씨·기상 안전뉴스 자세히 보기`,
     on: {
       click: () => (onOpenDetail ? onOpenDetail() : openWeatherDetailModal()),
       keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpenDetail ? onOpenDetail() : openWeatherDetailModal(); } },
@@ -163,7 +164,7 @@ export function buildHomeNewsCard({ items, newsView, onGoNews, onOpenDetail }) {
   ]);
   rows.appendChild(wRow);
   c.appendChild(rows);
-  c.appendChild(el("div", { class: "small muted mt6", text: "영상 뉴스를 누르면 안전뉴스 탭으로, 4번째 날씨 뉴스를 누르면 오늘의 날씨 안전뉴스가 열립니다." }));
+  c.appendChild(el("div", { class: "small muted mt6", text: `영상 뉴스를 누르면 안전뉴스 탭으로, ${list.length + 1}번째 날씨 뉴스를 누르면 오늘의 날씨 안전뉴스가 열립니다.` }));
   return c;
 }
 
@@ -295,7 +296,7 @@ export async function renderAdminNewsTab(host, { isAlive = () => true } = {}) {
     host.appendChild(el("div", { class: "row row-between" }, [
       el("div", {}, [
         el("div", { class: "title", style: { margin: 0 }, text: "📰 안전뉴스 (대원 화면 미리보기)" }),
-        el("div", { class: "small muted", text: "대원(차량) 앱의 [안전뉴스] 탭에 보이는 것과 같은 화면입니다. 오늘의 안전뉴스 4건 + GPS 날씨 카드." }),
+        el("div", { class: "small muted", text: "대원(차량) 앱의 [안전뉴스] 탭에 보이는 것과 같은 화면입니다. 오늘의 안전뉴스(영상 4건 + 날씨·기상 1건 = 5건) + GPS 날씨 카드." }),
       ]),
     ]));
     host.appendChild(el("div", { class: "mt6" }, [weatherCardEl({ onDetail: openWeatherDetailModal })]));

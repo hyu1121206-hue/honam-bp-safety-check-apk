@@ -241,7 +241,7 @@ private fun InfoLine(k: String, v: String) {
     }
 }
 
-/* ---------------- 4번째 카드: 🌤️ 날씨·기상 안전뉴스 ---------------- */
+/* ---------------- 마지막 카드: 🌤️ 날씨·기상 안전뉴스 (v1.2.16: 5번째) ---------------- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WeatherNewsCard(state: WeatherUiState, index: Int, total: Int, onOpenDetail: () -> Unit, modifier: Modifier = Modifier) {
@@ -379,12 +379,12 @@ fun SafetyNewsList(
         }
         Spacer(Modifier.height(10.dp))
     }
-    // 4번째 카드: 🌤️ 날씨·기상 안전뉴스
+    // 마지막 카드: 🌤️ 날씨·기상 안전뉴스 (v1.2.16: 영상 4건 다음 5번째)
     WeatherNewsCard(state = weather, index = items.size, total = total, onOpenDetail = onOpenWeatherDetail)
     Spacer(Modifier.height(10.dp))
 }
 
-/* ---------------- 차량 홈: 오늘의 안전 뉴스 4건 카드 (영상 3 + 날씨 1) ---------------- */
+/* ---------------- 차량 홈: 오늘의 안전 뉴스 5건 카드 (영상 4 + 날씨 1) ---------------- */
 @Composable
 fun HomeNewsCard(
     news: SafetyNews?,
@@ -399,7 +399,7 @@ fun HomeNewsCard(
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("📺 오늘의 안전 뉴스 (${total}건)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (done > 0) StatusPill("오늘 시청 ${done}/3건", PillBlueBg, PillBlueFg) else StatusPill("오늘 시청 0/3건", PillGrayBg, PillGrayFg)
+            if (done > 0) StatusPill("오늘 시청 ${done}/${NewsView.TARGET_COUNT}건", PillBlueBg, PillBlueFg) else StatusPill("오늘 시청 0/${NewsView.TARGET_COUNT}건", PillGrayBg, PillGrayFg)
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -466,7 +466,7 @@ fun NewsPreviewTab(repo: SafetyRepository) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("📰 안전뉴스 (대원 화면 미리보기)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "대원(차량) 앱의 [안전뉴스] 탭에 보이는 것과 같은 화면입니다. GPS 날씨 카드 + 오늘의 안전뉴스 4건(영상 3 + 🌤️ 날씨·기상 안전뉴스 1).",
+            "대원(차량) 앱의 [안전뉴스] 탭에 보이는 것과 같은 화면입니다. GPS 날씨 카드 + 오늘의 안전뉴스 5건(영상 4 + 🌤️ 날씨·기상 안전뉴스 1).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))

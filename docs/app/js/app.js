@@ -243,6 +243,8 @@ function renderLogin() {
     const p = new URLSearchParams(location.search);
     const qTab = p.get("tab");
     if (vehicleOnly) tab = "vehicle";
+    // v1.2.16: 소팀장 아이폰 초대 링크(?mode=admin)는 [관리자·소팀장 로그인] 화면이 바로 열립니다.
+    else if (String(p.get("mode") || "").toLowerCase() === "admin") tab = "admin";
     else if (qTab === "vehicle" || qTab === "admin" || qTab === "master") tab = qTab;
     else if (remembered.lastTab === "vehicle" || remembered.lastTab === "master") tab = remembered.lastTab;
   } catch { tab = vehicleOnly ? "vehicle" : "admin"; }

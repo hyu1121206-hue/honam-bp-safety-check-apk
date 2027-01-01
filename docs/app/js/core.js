@@ -325,7 +325,7 @@ export function parseSafetyNews(d) {
       title: safeStr(m.title) || "", source: safeStr(m.source) || "", youtubeUrl, videoId,
       summary: safeStr(m.summary) || "", region: safeStr(m.region) || "",
     };
-  }).filter(Boolean).slice(0, 3);
+  }).filter(Boolean).slice(0, 4); // v1.2.16: 공식 방송사 뉴스 영상 최대 4건
   return { date: safeStr(d.date) || "", updatedAt: safeLong(d.updatedAt), items };
 }
 

@@ -257,8 +257,8 @@ fun NewsViewBadge(newsView: NewsView?) {
         StatusPill("안전뉴스 미시청", PillGrayBg, PillGrayFg)
     } else {
         val distinct = newsView?.distinctCount ?: 0
-        if (distinct >= 3) StatusPill("안전뉴스 ${distinct}/3건 (${count}회)", PillGreenBg, PillGreenFg)
-        else StatusPill("안전뉴스 ${distinct}/3건 (${count}회)", PillBlueBg, PillBlueFg)
+        if (distinct >= NewsView.TARGET_COUNT) StatusPill("안전뉴스 ${distinct}/${NewsView.TARGET_COUNT}건 (${count}회)", PillGreenBg, PillGreenFg)
+        else StatusPill("안전뉴스 ${distinct}/${NewsView.TARGET_COUNT}건 (${count}회)", PillBlueBg, PillBlueFg)
     }
 }
 

@@ -963,7 +963,7 @@ data class CsvDayData(
 /**
  * 안전 뉴스 시청 횟수 (Firestore news_views/{date}_{branchId}_{vehicleId}) — v1.1.1.
  * - 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 viewCount +1 · videoIds 추가(중복 제거).
- * - 관리자(소팀장·본부·마스터) 현황 카드에 '안전뉴스 X/3건 (Y회)' 배지로 표시합니다.
+ * - 관리자(소팀장·본부·마스터) 현황 카드에 '안전뉴스 X/4건 (Y회)' 배지로 표시합니다. (v1.2.16: 영상 4건)
  */
 data class NewsView(
     val id: String,
@@ -976,12 +976,12 @@ data class NewsView(
     val lastViewedAtMs: Long = 0L,
     val lastVideoTitle: String = "",
 ) {
-    /** 시청한 영상 건수(중복 제거 · 최대 3건) */
+    /** 시청한 영상 건수(중복 제거 · 최대 TARGET_COUNT건 — v1.2.16: 4건) */
     val distinctCount: Int
         get() {
             val n = videoIds.filter { it.isNotBlank() }.toSet().size
             val padded = if (n == 0 && viewCount > 0) 1 else n
-            return padded.coerceAtMost(3)
+            return padded.coerceAtMost(TARGET_COUNT)
         }
 
     /** 예: "2건 (3회)" */
@@ -989,6 +989,9 @@ data class NewsView(
         get() = "${if (viewCount > 0) distinctCount else 0}건 (${viewCount}회)"
 
     companion object {
+        /** v1.2.16: 하루 안전뉴스 영상 목표 건수(공식 방송사 영상 4건) */
+        const val TARGET_COUNT = 4
+
         fun fromDoc(doc: DocumentSnapshot): NewsView? = runCatching {
             if (!doc.exists()) return null
             val date = doc.safeString("date") ?: return null
@@ -1049,7 +1052,7 @@ data class SafetyNews(
                     summary = (m["summary"] as? String)?.trim().orEmpty(),
                     region = (m["region"] as? String)?.trim().orEmpty(),
                 )
-            }?.take(3) ?: emptyList()
+            }?.take(4) ?: emptyList() // v1.2.16: 공식 방송사 뉴스 영상 최대 4건
             SafetyNews(
                 date = doc.safeString("date") ?: "",
                 updatedAt = doc.safeLong("updatedAt"),

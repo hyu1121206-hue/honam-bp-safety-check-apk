@@ -456,7 +456,7 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
 }
 
 /* ---------------- v1.1.1: 안전 뉴스 시청 표시 (관리자 배지 · CSV) ---------------- */
-/** 시청한 건수(중복 제거 · 최대 3건) */
+/** 시청한 건수(중복 제거 · 최대 NEWS_VIEW_TARGET건 — v1.2.16: 4건) */
 export function newsViewDistinct(nv) {
   if (!nv) return 0;
   const ids = Array.isArray(nv.videoIds) ? nv.videoIds.filter(Boolean) : [];

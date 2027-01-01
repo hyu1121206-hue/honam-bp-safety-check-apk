@@ -280,8 +280,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
     bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
 
-    // ---- v1.2.12: 오늘의 안전 뉴스 4건 (공식 방송사 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스) ----
-    //   1~3번째(영상)를 누르면 안전뉴스 탭으로 이동, 4번째(날씨)를 누르면 오늘의 날씨 안전뉴스 상세 팝업
+    // ---- v1.2.16: 오늘의 안전 뉴스 5건 (공식 방송사 영상 4건 + 5번째 🌤️ 날씨·기상 안전뉴스) ----
+    //   1~4번째(영상)를 누르면 안전뉴스 탭으로 이동, 5번째(날씨)를 누르면 오늘의 날씨 안전뉴스 상세 팝업
     bodyEl.appendChild(buildHomeNewsCard({
       items: (state.news && state.news.items) || [],
       newsView: state.newsView,
@@ -793,7 +793,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     draw();
   }
 
-  /* ---------------- 탭: 안전뉴스 (v1.2.12: 영상 3건 + 4번째 🌤️ 날씨·기상 안전뉴스 = 4건) ---------------- */
+  /* ---------------- 탭: 안전뉴스 (v1.2.16: 영상 4건 + 5번째 🌤️ 날씨·기상 안전뉴스 = 5건) ---------------- */
   function renderNews() {
     const news = state.news;
     const items = (news && news.items) || [];

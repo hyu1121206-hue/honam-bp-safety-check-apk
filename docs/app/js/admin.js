@@ -36,7 +36,7 @@ export async function renderAdmin(root, { session, onLogout }) {
 
   const INSPECT_TYPES = [null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
   // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경 (소팀장 화면의 안전 점검스케줄과 같은 이름)
-  // v1.2.12: 관리자·본부·마스터 메뉴에 [안전뉴스] 탭 추가 — 대원이 보는 안전뉴스 4건 + GPS 날씨 카드 미리보기
+  // v1.2.12: 관리자·본부·마스터 메뉴에 [안전뉴스] 탭 추가 — 대원이 보는 안전뉴스(영상 4건 + 날씨 1건 = 5건) + GPS 날씨 카드 미리보기
   const TABS = isMaster
     ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
     : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
@@ -394,6 +394,9 @@ async function renderBranchesTab(host, { token, session, isMaster }) {
   const rootEl = el("div", {});
   host.appendChild(rootEl);
   let alive = true;
+  // v1.2.16: 마스터/본부가 소팀장 PIN 4자리를 **방금 지정·저장한 직후** 초대 문자에 넣기 위한 메모리 평문 PIN (branchId → PIN).
+  //  Firestore branches 에는 managerPinHash(SHA-256)만 저장되어 복원할 수 없으므로 이 탭이 살아 있는 동안(직후)에만 포함합니다.
+  const pinMemo = new Map();
 
   const loadApk = async () => { state.apkUrl = await core.getApkDownloadUrl().catch(() => ""); };
   await loadApk();
@@ -463,7 +466,9 @@ async function renderBranchesTab(host, { token, session, isMaster }) {
       row.appendChild(button("수정", () => openBranchDialog(branch), "outline", { class: "btn btn-outline btn-sm" }));
       if (branch.hasManager) row.appendChild(button("배포 링크", () => openSendLinkModal({
         title: `${branch.displayTeamName} 소팀장 초대 링크`, phone: branch.managerPhone,
-        build: (kind, apkUrl) => buildManagerMessage(branch.displayTeamName, branch.managerDisplayTitle, branch.managerPhone, apkUrl, kind),
+        // v1.2.16: 안드로이드·아이폰 방법을 한 번에 안내(링크 종류 칩 없음) · PIN은 방금 지정한 직후에만
+        build: () => buildManagerMessage(branch.displayTeamName, branch.managerDisplayTitle, branch.managerPhone, pinMemo.get(branch.id) || null),
+        kinds: [], initialKind: "manager",
       }), "tonal", { class: "btn btn-tonal btn-sm" }));
       row.appendChild(button("삭제", async () => {
         const ok = await confirmDialog("지사 삭제", `'${branch.displayTeamName}' 지사를 삭제할까요?\n등록된 소팀장 권한도 함께 해제됩니다.`, { okLabel: "삭제", danger: true });
@@ -502,8 +507,14 @@ async function renderBranchesTab(host, { token, session, isMaster }) {
         { label: "저장", kind: "primary", onClick: async () => {
           const r = await core.saveBranch(branch ? branch.id : null, name, title, phone, pin, active);
           if (!r.ok) { errEl.textContent = r.message || "저장 실패"; errEl.hidden = false; return true; }
+          // v1.2.16: 방금 지정한 PIN 평문(4자리)을 메모리에 보관 → 바로 이어서 [배포 링크]를 누르면 초대 문자에 포함
+          const savedId = (r.branch && r.branch.id) || (branch && branch.id) || null;
+          if (savedId) {
+            if (!phone.trim()) pinMemo.delete(savedId);
+            else if (pin) pinMemo.set(savedId, pin);
+          }
           toast("저장했습니다.", "ok");
-          state.info = "지사 정보를 저장했습니다."; state.message = null;
+          state.info = "지사 정보를 저장했습니다. [배포 링크]로 소팀장에게 초대 문자를 보내세요."; state.message = null;
           render();
         } },
       ],

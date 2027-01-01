@@ -89,7 +89,7 @@ fun HqDashboardScreen(
     var tab by remember { mutableIntStateOf(0) }
     var showGuide by remember { mutableStateOf(false) }
     // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
-    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 4건)을 미리보기
+    // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
     val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금")
 
     Scaffold(
@@ -240,7 +240,7 @@ fun HqOverviewTab(repo: SafetyRepository) {
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
     val submittedIds = submissions.map { it.vehicleId }.filter { it in activeVehicleIds }.toSet()
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
-    // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/3건 (Y회) 배지)
+    // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/4건 (Y회) 배지 · v1.2.16)
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
     val submissionsByVehicle = submissions.groupBy { it.vehicleId }
     val total = activeVehicles.size
@@ -563,6 +563,9 @@ fun HqBranchesTab(repo: SafetyRepository) {
     var revokeTarget by remember { mutableStateOf<Branch?>(null) }
     var deleteTarget by remember { mutableStateOf<Branch?>(null) }
     var linkTarget by remember { mutableStateOf<Branch?>(null) }
+    // v1.2.16: 마스터/본부가 소팀장 PIN 4자리를 **방금 지정·저장한 직후** 초대 문자에 넣기 위한 메모리 평문 PIN (branchId → PIN).
+    //  Firestore branches 에는 managerPinHash(SHA-256)만 저장되어 복원할 수 없으므로 이 화면이 살아 있는 동안(직후)에만 포함합니다.
+    var recentPins by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var apkUrl by remember { mutableStateOf(SafetyRepository.DEFAULT_APK_DOWNLOAD_URL) }
     var apkSaving by remember { mutableStateOf(false) }
 
@@ -709,9 +712,10 @@ fun HqBranchesTab(repo: SafetyRepository) {
             repo = repo,
             branch = null,
             onDismiss = { showNew = false },
-            onSaved = { saved ->
+            onSaved = { saved, pinEntered ->
                 showNew = false
                 message = null
+                if (pinEntered.isNotBlank() && saved.hasManager) recentPins = recentPins + (saved.id to pinEntered)
                 info = "저장했습니다. 소팀장이 앱에서 신청하면 마스터 승인 대기로 올라옵니다."
                 // 소팀장이 있으면 바로 배포 링크(문자/카톡)를 보낼 수 있게 연결
                 if (saved.hasManager) linkTarget = saved
@@ -723,9 +727,14 @@ fun HqBranchesTab(repo: SafetyRepository) {
             repo = repo,
             branch = b,
             onDismiss = { editing = null },
-            onSaved = { saved ->
+            onSaved = { saved, pinEntered ->
                 editing = null
                 message = null
+                recentPins = when {
+                    !saved.hasManager -> recentPins - saved.id
+                    pinEntered.isNotBlank() -> recentPins + (saved.id to pinEntered)
+                    else -> recentPins
+                }
                 info = "수정했습니다."
                 if (saved.hasManager && saved.managerPhone != b.managerPhone) linkTarget = saved
             },
@@ -742,7 +751,7 @@ fun HqBranchesTab(repo: SafetyRepository) {
                     revokeTarget = null
                     scope.launch {
                         repo.saveBranch(target.id, target.name, "", "", "", target.active)
-                            .onSuccess { info = "권한을 회수했습니다."; message = null }
+                            .onSuccess { recentPins = recentPins - target.id; info = "권한을 회수했습니다."; message = null }
                             .onFailure { message = it.message ?: "회수 실패" }
                     }
                 }) { Text("회수") }
@@ -751,17 +760,18 @@ fun HqBranchesTab(repo: SafetyRepository) {
         )
     }
     linkTarget?.let { b ->
-        val url = apkUrl.ifBlank { SafetyRepository.DEFAULT_APK_DOWNLOAD_URL }
+        // v1.2.16: 소팀장 초대 문자는 안드로이드·아이폰 방법을 한 번에 안내 — 링크 종류 칩 없음.
+        //  PIN 은 방금 지정한 직후(메모리 recentPins)에만 포함되고, 나중에 다시 보낼 때는 생략합니다.
         SendLinkDialog(
             title = "${b.displayTeamName} 소팀장 배포 링크 보내기",
             phone = b.managerPhone ?: "",
-            message = JoinMessages.forManager(b.displayTeamName, b.managerDisplayTitle, b.managerPhone ?: "", url),
+            message = JoinMessages.forManager(
+                b.displayTeamName,
+                b.managerDisplayTitle,
+                b.managerPhone ?: "",
+                pin = recentPins[b.id],
+            ),
             onDismiss = { linkTarget = null },
-            kindOptions = JoinMessages.ADMIN_LINK_KINDS,
-            initialKind = JoinMessages.LinkKind.ALL,
-            messageFor = { kind ->
-                JoinMessages.forManager(b.displayTeamName, b.managerDisplayTitle, b.managerPhone ?: "", url, kind)
-            },
         )
     }
     deleteTarget?.let { b ->
@@ -795,7 +805,7 @@ private fun BranchEditDialog(
     repo: SafetyRepository,
     branch: Branch?,
     onDismiss: () -> Unit,
-    onSaved: (Branch) -> Unit,
+    onSaved: (Branch, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(branch?.name ?: "") }
@@ -874,7 +884,7 @@ private fun BranchEditDialog(
                     error = null
                     scope.launch {
                         repo.saveBranch(branch?.id, name, managerTitle, managerPhone, managerPin, active)
-                            .onSuccess { onSaved(it) }
+                            .onSuccess { onSaved(it, managerPin) } // v1.2.16: 방금 지정한 PIN 평문도 함께 전달
                             .onFailure { error = it.message ?: "저장 실패" }
                         saving = false
                     }

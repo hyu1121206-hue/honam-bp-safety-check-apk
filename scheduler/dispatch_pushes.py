@@ -43,7 +43,7 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
   VAPID_PRIVATE_KEY        : 웹 푸시(Web Push) VAPID 개인키 (base64url, GitHub Secrets — 저장소에 절대 커밋 금지)
   VAPID_SUBJECT            : VAPID 연락처 (기본 https://honam-safety-on.web.app/)
 
-매일 자동: 맨 처음에 system_config/safety_news 가 오늘 날짜가 아니면 공식 방송사 유튜브 뉴스 2~3건으로
+매일 자동: 맨 처음에 system_config/safety_news 가 오늘 날짜가 아니면 공식 방송사 유튜브 뉴스 2~4건으로
             갱신합니다(update_safety_news.py).
 
 사용 예:

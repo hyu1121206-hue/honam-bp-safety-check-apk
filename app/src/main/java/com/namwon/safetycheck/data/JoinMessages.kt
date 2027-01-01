@@ -126,7 +126,7 @@ object JoinMessages {
             appendLine("[주요 메뉴 안내]")
             appendLine("· 홈: 오늘 날씨(GPS·최저/최고)와 안전 소식 한눈에 보기")
             appendLine("· 안전체크: 알림 온 안전 문구 확인·체크 후 제출 (최근 24시간·날짜별 조회)")
-            appendLine("· 안전뉴스: 오늘의 안전 영상 3개 + 날씨·기상 안전뉴스 (정차 중에만 시청)")
+            appendLine("· 안전뉴스: 오늘의 안전 영상 4개 + 날씨·기상 안전뉴스 (정차 중에만 시청)")
             appendLine("· 정기점검: 블랙박스·사다리(매월), 차량용 소화기(1·4·7·10월) 점검 등록")
             appendLine("  ※ 장비 이상 시 추가 등록할 수 있으며, 이상 유무를 바로 확인·조치하기 위함입니다.")
             appendLine("· 제출기록: 내가 올린 안전체크·점검 내역 확인 및 수정")
@@ -135,29 +135,44 @@ object JoinMessages {
         }.trim()
     }
 
-    /** 지사팀장(소팀장)에게 보내는 앱 배포 + 가입 초대 문자 */
+    /**
+     * v1.2.16: 지사팀장(소팀장) 앱 초대 문자 — 웹 messages.js buildManagerMessage 와 같은 문구.
+     *  - 안드로이드(앱 설치 + honambpsafety://join-admin?tab=admin 딥링크)와
+     *    아이폰(앱 설치 불가 · 웹앱 전용 ?mode=admin) 방법을 한 번에 안내합니다. (링크 종류 칩 없음)
+     *  - pin: 마스터/본부가 소팀장 PIN 4자리를 **방금 지정한** 직후 넘기는 평문 PIN.
+     *    Firestore branches 에는 managerPinHash(SHA-256)만 저장되어 복원할 수 없으므로,
+     *    지정된 직후에만 `· PIN 번호: ...` 줄을 포함하고 나중에 다시 보낼 때(pin = null)는 생략합니다.
+     */
     fun forManager(
         teamNameInput: String,
         managerTitle: String,
         managerPhone: String,
-        apkDownloadUrl: String,
-        kind: LinkKind = LinkKind.ALL,
+        pin: String? = null,
     ): String {
         val teamDisplay = toTeamName(teamNameInput)
-        val link = adminInviteLink()
+        val pinText = pin?.trim().orEmpty()
         return buildString {
             appendLine("[$APP_NAME] $teamDisplay 소팀장 앱 초대 안내")
             appendLine()
-            appendLine(installSection(kind, apkDownloadUrl))
+            appendLine("① 기기별 설치·접속 방법")
+            appendLine("· 안드로이드 (앱 설치):")
+            appendLine("  ${SELECT_PAGE_URL}honam-safety-on.apk")
+            appendLine("  (설치 후 아래 링크를 누르면 [관리자 로그인] 탭이 바로 열립니다)")
+            appendLine("  ${adminInviteLink()}")
             appendLine()
-            appendLine(joinStepSection(kind, link, "관리자 로그인"))
+            appendLine("· 아이폰 (앱 설치 불가 · 웹앱 전용):")
+            appendLine("  $WEB_APP_URL?mode=admin")
+            appendLine("  (Safari에서 열고 공유 → [홈 화면에 추가]하면 앱처럼 쓸 수 있습니다.")
+            appendLine("   위 링크는 차량용과 달리 [관리자·소팀장 로그인] 화면이 바로 열립니다.)")
             appendLine()
-            appendLine("③ 가입 화면에서 아래 정보를 직접 입력해 주세요.")
+            appendLine("② 가입 화면에서 아래 정보를 직접 입력해 주세요.")
             appendLine("· 소팀명: $teamDisplay")
             appendLine("· 소팀장 이름: $managerTitle")
             appendLine("· 핸드폰번호: ${PhoneUtils.pretty(managerPhone)}")
+            if (pinText.isNotEmpty()) appendLine("· PIN 번호: $pinText")
             appendLine()
-            appendLine("로그인하면 마스터 승인 대기로 접수됩니다. 마스터가 승인하면 차량 등록과 매일 다른 알림 시각·안전 문구 설정을 할 수 있습니다.")
+            appendLine("로그인 후 [재승인 요청하기]를 눌러 주시면 마스터 승인 대기로 접수됩니다.")
+            appendLine("승인되면 차량 등록과 매일 다른 알림 시각·안전 문구 설정을 바로 사용하실 수 있습니다.")
         }.trim()
     }
 

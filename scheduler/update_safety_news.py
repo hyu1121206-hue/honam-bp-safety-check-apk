@@ -10,7 +10,7 @@ GitHub Actions 무료 Cron(push-scheduler.yml, 5분마다) 안에서 실행되�
   · 영상을 퍼오지 않고 임베드(oEmbed 200 확인) 가능한 videoId 만 저장합니다.
   · 교통·안전사고 관련 키워드(교통사고·화재·추락·빙판·한파·대피·음주운전·역주행·충돌·신호위반 등)만 고르고
     정치·경제·연예·국제(미국/중국 등) 기사는 제외합니다.
-  · 최대 3건. 저장 필드: date("YYYY-MM-DD"), updatedAt(epoch millis int), items[{title, source, youtubeUrl, videoId, summary, region}]
+  · 최대 4건(v1.2.16). 저장 필드: date("YYYY-MM-DD"), updatedAt(epoch millis int), items[{title, source, youtubeUrl, videoId, summary, region}]
   · oEmbed 로 임베드 가능 여부를 확인하지 못한 영상은 넣지 않습니다.
 
 사용 예
@@ -218,8 +218,8 @@ def _embeddable(video_id: str) -> bool:
         return False
 
 
-def fetch_daily_news(max_items: int = 3) -> list[dict]:
-    """오늘 업로드된 공식 방송사 교통·안전사고 뉴스 영상 2~3건을 고른다."""
+def fetch_daily_news(max_items: int = 4) -> list[dict]:
+    """오늘 업로드된 공식 방송사 교통·안전사고 뉴스 영상 2~4건을 고른다."""
     seen: dict[str, dict] = {}
     for sp in ("EgIIAg%3D%3D", "EgIIAw%3D%3D"):  # 오늘 → 이번 주 순으로 부족하면 보충
         for q in SEARCH_QUERIES:
@@ -296,7 +296,7 @@ def refresh_safety_news(db, firestore, now_kst: datetime | None = None, force: b
             print(f"- 오늘의 안전 뉴스 확인 실패: {exc}")
 
     print(f"- 오늘의 안전 뉴스 갱신 시작 ({date_str})")
-    items = fetch_daily_news(max_items=3)
+    items = fetch_daily_news(max_items=4)
     if not items:
         print("  · 오늘 자 공식 방송사 교통·안전 뉴스 영상을 찾지 못했습니다. (내일 다시 시도)")
         return False
@@ -325,7 +325,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.no_db:
-        items = fetch_daily_news(3)
+        items = fetch_daily_news(4)
         print(json.dumps(items, ensure_ascii=False, indent=1))
         return 0 if items else 1
 
