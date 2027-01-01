@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -120,6 +121,12 @@ fun vehicleStatusBadge(
 ): StatusBadge {
     if (rounds.isEmpty()) return StatusBadge("발송 알림 없음", PillGrayBg, PillGrayFg)
     val st = roundStatusSummary(rounds)
+    // v1.2.23(추가): 하루 2~4건 이상 다중 체크리스트 — 완료 N/M · 미제출 K (N/M) · 예정 M건 으로 집계 표시
+    if (rounds.size >= 2) {
+        if (st.unsubmitted > 0) return StatusBadge("미제출 ${st.unsubmitted} (${st.done}/${st.total})", if (st.done > 0) PillAmberBg else PillRedBg, if (st.done > 0) PillAmberFg else PillRedFg)
+        if (st.total > 0 && st.done == st.total) return StatusBadge("완료 ${st.done}/${st.total}", PillGreenBg, PillGreenFg)
+        if (st.total == 0 && st.missed == 0 && st.pending > 0) return StatusBadge("예정 ${st.pending}건", PillGrayBg, PillGrayFg)
+    }
     return when {
         st.unsubmitted > 0 -> StatusBadge("미제출 ${st.unsubmitted}회", PillRedBg, PillRedFg)
         st.total > 0 && st.done == st.total -> StatusBadge("제출 완료", PillGreenBg, PillGreenFg)
@@ -220,39 +227,55 @@ fun VehicleRoundBadges(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // 회차 칩 — 날짜+시각(MM-DD HH:mm) · 제출 시각은 초까지 · 한 줄에 하나씩 시간순
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // v1.2.23(추가): 회차별 항목을 시각순 1줄 컴팩트 행으로 정리 — 06:00 · ✅ 완료 / 14:00 · ❌ 미제출 / 18:00 · ⏰ 예정
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 rounds.forEach { r ->
                     val sub = r.submission
                     val timeTxt = r.time.ifBlank { sub?.scheduledTime?.takeIf { it.isNotBlank() } ?: "-" }
                     val whenTxt = "${roundDateLabel(r, date)} $timeTxt".trim()
-                    val text: String
+                    val statusTxt: String
                     val bg: Color
                     val fg: Color
+                    val subTxt: String
                     if (sub != null) {
-                        text = "✅ $whenTxt 완료 (${TimeUtils.formatStampSec(sub.submittedAt)})"
-                        bg = PillGreenBg; fg = PillGreenFg
+                        statusTxt = "✅ 완료"; bg = PillGreenBg; fg = PillGreenFg
+                        subTxt = "제출 ${TimeUtils.formatStampSec(sub.submittedAt)}"
                     } else if (r.schedule?.status == "sent") {
-                        text = "❌ $whenTxt 미제출"
-                        bg = PillRedBg; fg = PillRedFg
+                        statusTxt = "❌ 미제출"; bg = PillRedBg; fg = PillRedFg; subTxt = whenTxt
                     } else if (r.schedule?.isMissed == true) {
-                        text = "⚠ $whenTxt 놓침"
-                        bg = PillRedBg; fg = PillRedFg
+                        statusTxt = "⚠ 놓침"; bg = PillRedBg; fg = PillRedFg; subTxt = whenTxt
                     } else {
-                        text = "⏳ $whenTxt 예정"
-                        bg = PillGrayBg; fg = PillGrayFg
+                        statusTxt = "⏰ 예정"; bg = PillGrayBg; fg = PillGrayFg; subTxt = whenTxt
                     }
-                    Surface(
-                        color = bg, contentColor = fg, shape = RoundedCornerShape(50),
-                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { detailRound = r },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { detailRound = r }.padding(vertical = 5.dp),
                     ) {
                         Text(
-                            text,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            timeTxt,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.width(46.dp),
                         )
+                        Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(50)) {
+                            Text(
+                                statusTxt,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1, softWrap = false,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            subTxt,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }

@@ -146,6 +146,12 @@ function queryRequestsCheck() {
 function onServiceWorkerMessage(event) {
   const d = event.data || {};
   if (!d || d.type !== "OPEN_SAFETY_CHECK") return;
+  // v1.2.23: 긴급 안전 메시지 알림 클릭은 안전체크 탭이 아니라 긴급 팝업이 자동으로 뜨므로 탭 이동을 하지 않는다
+  if (d.go === "urgent" || String(d.url || "").includes("go=urgent")) {
+    const port = event.ports && event.ports[0];
+    if (port) { try { port.postMessage({ type: "OPEN_SAFETY_CHECK_ACK", opened: true }); } catch {} }
+    return;
+  }
   let opened = false;
   if (typeof window.__honamOpenCheck === "function") {
     try { opened = window.__honamOpenCheck(d) !== false; } catch { opened = false; }

@@ -29,8 +29,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.BuildConfig
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.INSPECTION_TYPES
@@ -211,6 +216,15 @@ fun VehicleCardSections(
     val summary = remember(rounds, submissions, receipt, newsView, inspections, vehicle) {
         vehicleCompactSummary(rounds, submissions, receipt != null, newsView, inspections, vehicle)
     }
+    // v1.2.23: 차량 앱 버전 — 최신 버전(app_release.latestVersionName)과 비교해 구버전이면 주황 배지
+    var latestVersionName by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        latestVersionName = runCatching { repo.getAppRelease()?.latestVersionName }.getOrNull().orEmpty()
+    }
+    val latestVer = latestVersionName.ifBlank { BuildConfig.VERSION_NAME }
+    val versionOutdated = vehicle.isAppVersionOutdated(latestVer)
+    val versionLabel = vehicle.appVersionLabel(latestVer)
+    val versionNoticeCount = vehicle.updateNoticeCountFor(latestVer)
 
     fun notifyRelogin(ok: Boolean, text: String) {
         if (onReloginNotice != null) onReloginNotice(ok, text)
@@ -325,8 +339,16 @@ fun VehicleCardSections(
                 val (newsBg, newsFg) = if (summary.newsDistinct >= summary.newsTarget) PillGreenBg to PillGreenFg else PillBlueBg to PillBlueFg
                 CompactChip("뉴스 ${summary.newsDistinct}/${summary.newsTarget}", newsBg, newsFg)
             }
+            // 접힘 카드에도 ⚠ 알림 꺼짐 / ⚠ GPS 꺼짐 경고 칩을 그대로 표시 (둘 다 granted 일 때만 숨김)
             summary.permWarnings.forEach { w ->
                 CompactChip("⚠ $w", PillRedBg, PillRedFg)
+            }
+            // v1.2.23: 구버전일 때만 접힘에 작은 버전 배지(최신이면 숨김 — 2줄 높이 유지)
+            if (versionOutdated) {
+                CompactChip(
+                    if (vehicle.isAppVersionUnknown) "버전 미확인" else "구버전 v${vehicle.appVersion.trim()}",
+                    PillAmberBg, PillAmberFg,
+                )
             }
         }
 
@@ -363,6 +385,22 @@ fun VehicleCardSections(
                         modifier = Modifier.padding(top = 3.dp),
                     )
                 }
+                // v1.2.23: 차량 앱 버전 — 최신이면 초록 칩, 구버전이면 주황 배지 + (업데이트 알람 N/5회)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                    CompactChip(
+                        versionLabel,
+                        if (versionOutdated) PillAmberBg else PillGreenBg,
+                        if (versionOutdated) PillAmberFg else PillGreenFg,
+                    )
+                    if (versionNoticeCount > 0) {
+                        Text(
+                            " (업데이트 알림 ${versionNoticeCount}/5회)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onLoginLog) { Text("로그인 기록") }
                     if (onResetDevice != null) {
@@ -391,7 +429,7 @@ fun VehicleCardSections(
                         val updated = vehicle.permissionsUpdatedAt
                         Text(
                             if (updated != null && updated > 0L) "차량 기기 확인 " + TimeUtils.formatStampSec(updated)
-                            else "구버전(미갱신) 차량입니다. 차량이 최신 앱(v1.2.21 이상)을 열면 권한 상태가 자동으로 갱신됩니다.",
+                            else "구버전(미갱신) 차량입니다. 차량이 최신 앱(v1.2.23 이상)을 열면 권한 상태가 자동으로 갱신됩니다.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp),

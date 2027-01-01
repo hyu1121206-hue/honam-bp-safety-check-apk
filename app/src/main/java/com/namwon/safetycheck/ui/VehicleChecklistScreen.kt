@@ -116,6 +116,7 @@ import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.SafetyRound
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
+import com.namwon.safetycheck.data.UrgentMessage
 import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.data.VEHICLE_DEVICE_LOCKED_MESSAGE
 import com.namwon.safetycheck.data.WEATHER_OPTIONS
@@ -226,6 +227,10 @@ fun VehicleChecklistScreen(
     // v1.2.13: 내 정기점검 기록(블랙박스·사다리·소화기) · 통합 미제출 팝업(매월 1~2일) · 탭별 작성 신호 · 상세/수정 다이얼로그 상태
     var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
     var showInspectionPopup by remember { mutableStateOf(false) }
+    // v1.2.23: 긴급 안전 메시지 — 미확인 시 닫을 수 없는 자동 팝업 + 타이핑 확인
+    var urgentMessages by remember { mutableStateOf<List<UrgentMessage>>(emptyList()) }
+    var urgentAckInput by remember { mutableStateOf("") }
+    var urgentAckBusy by remember { mutableStateOf(false) }
     var pendingInspectionTypes by remember { mutableStateOf<List<String>>(emptyList()) }
     var blackboxCreateSignal by remember { mutableIntStateOf(0) }
     var ladderCreateSignal by remember { mutableIntStateOf(0) }
@@ -315,6 +320,20 @@ fun VehicleChecklistScreen(
     }
     LaunchedEffect(vehicleId, reloadKey) {
         if (vehicleId != null) reportCurrentPermissions()
+    }
+    // v1.2.23: 앱 버전 기록(로그인·홈 진입 시) — 구버전이면 워커가 업데이트 안내 푸시
+    LaunchedEffect(vehicleId, reloadKey) {
+        val vid = vehicleId ?: return@LaunchedEffect
+        runCatching { repo.reportAppVersion(vid) }
+    }
+    // v1.2.23: 내 차량이 대상인 미확인 긴급 메시지 실시간 구독 → 닫을 수 없는 자동 팝업
+    LaunchedEffect(vehicleId) {
+        val vid = vehicleId ?: return@LaunchedEffect
+        runCatching { repo.observeUrgentMessagesForVehicle(vid).collect { list -> urgentMessages = list } }
+    }
+    LaunchedEffect(urgentMessages.firstOrNull()?.id) {
+        urgentAckInput = ""
+        urgentAckBusy = false
     }
     // v1.2.22: 설정 화면에서 권한을 켜고 앱으로 돌아오면 자동으로 다시 검사 → 둘 다 허용이면 게이트가 즉시 닫힘
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -568,6 +587,24 @@ fun VehicleChecklistScreen(
         }
     }
 
+    // ==================== v1.2.23: 긴급 메시지 확인 완료 처리 ====================
+    val confirmUrgent: (UrgentMessage) -> Unit = { msg ->
+        val vid = vehicleId
+        if (!urgentAckBusy && vid != null && UrgentMessage.isAckValid(urgentAckInput)) {
+            urgentAckBusy = true
+            scope.launch {
+                val r = runCatching { repo.ackUrgentMessage(msg.id, vid, urgentAckInput) }.getOrNull()
+                urgentAckBusy = false
+                if (r?.isSuccess == true) {
+                    urgentAckInput = ""
+                    info = "긴급 안전 메시지 확인 완료! 반복 알림이 중지됩니다."
+                } else {
+                    message = r?.exceptionOrNull()?.message ?: "확인 처리에 실패했습니다."
+                }
+            }
+        }
+    }
+
     // ==================== v1.2.22: 필수 권한 게이트 — 알림·GPS 둘 다 허용해야 홈 진입 (차량 전용) ====================
     if (notiPermState != "granted" || locPermState != "granted") {
         VehiclePermissionGateScreen(
@@ -587,6 +624,11 @@ fun VehicleChecklistScreen(
         permGuideKind?.let { kind ->
             AndroidPermissionGuideDialog(kind = kind, onDismiss = { permGuideKind = null }, onOpenSettings = { openAppSettings(context) })
         }
+        // v1.2.23: 권한 게이트 중에도 긴급 안전 메시지 팝업은 반드시 표시
+        UrgentMessagePopupHost(
+            messages = urgentMessages, input = urgentAckInput, onInputChange = { urgentAckInput = it },
+            busy = urgentAckBusy, onConfirm = confirmUrgent,
+        )
         return
     }
 
@@ -679,6 +721,12 @@ fun VehicleChecklistScreen(
             }
         }
     }
+
+    // v1.2.23: 긴급 안전 메시지 자동 팝업(닫기 불가 · 타이핑 확인 후 acked 저장 → 팝업 닫힘)
+    UrgentMessagePopupHost(
+        messages = urgentMessages, input = urgentAckInput, onInputChange = { urgentAckInput = it },
+        busy = urgentAckBusy, onConfirm = confirmUrgent,
+    )
 
     // ---- 회차 작성/보기 다이얼로그 (v1.2.4: 날짜별 회차도 원래 날짜로 작성/수정) ----
     val dialogRound = dialogRoundKey?.let { key ->
@@ -836,6 +884,94 @@ fun VehicleChecklistScreen(
             dismissButton = { TextButton(onClick = { showInspectionPopup = false }) { Text("닫기") } },
         )
     }
+}
+
+/* ======================= v1.2.23: 긴급 안전 메시지 자동 팝업(닫기 불가 · 타이핑 확인) ======================= */
+@Composable
+private fun UrgentMessagePopupHost(
+    messages: List<UrgentMessage>,
+    input: String,
+    onInputChange: (String) -> Unit,
+    busy: Boolean,
+    onConfirm: (UrgentMessage) -> Unit,
+) {
+    val msg = messages.firstOrNull() ?: return
+    val valid = UrgentMessage.isAckValid(input)
+    AlertDialog(
+        // 확인 완료 전까지 닫을 수 없습니다 (뒤로가기·바깥 터치 무시)
+        onDismissRequest = { },
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        title = { Text("🚨 긴급 안전 메시지 도착", fontWeight = FontWeight.Bold, color = Color(0xFFB42318)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Surface(shape = RoundedCornerShape(50), color = Color(0xFFB42318)) {
+                    Text(
+                        "🚨 긴급 안전 메시지", color = Color.White, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    msg.title.ifBlank { "🚨 긴급 안전 메시지" },
+                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                val sender = listOf(msg.createdByName, if (msg.createdAt > 0) TimeUtils.formatStampSec(msg.createdAt) else "")
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+                if (sender.isNotBlank()) {
+                    Text(
+                        "보낸 사람: $sender",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFFF7F5), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        msg.body, fontWeight = FontWeight.Bold, color = Color(0xFF7A1A12),
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "아래 문구를 직접 입력해야 확인 버튼이 켜집니다",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        UrgentMessage.ACK_TEXT, color = MaterialTheme.colorScheme.onPrimary,
+                        fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("확인 문구 입력") },
+                    placeholder = { Text("여기에 직접 입력해 주세요") },
+                )
+                if (input.isNotBlank() && !valid) {
+                    Text(
+                        "입력한 문구가 안내 문구와 다릅니다. 띄어쓰기는 상관없습니다.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(msg) }, enabled = valid && !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(if (busy) "확인 중…" else "확인 완료")
+            }
+        },
+    )
 }
 
 /* ======================= 상단 7개 탭 바 (가로 스크롤 LazyRow 칩 바) ======================= */

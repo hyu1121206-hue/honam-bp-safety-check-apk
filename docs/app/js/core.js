@@ -12,13 +12,14 @@ import {
   PHOTO_REQUIRED_WEATHERS, MAX_PHOTO_BASE64_CHARS, DEFAULT_APK_DOWNLOAD_URL,
   BUILT_IN_SAFETY_TEMPLATES, DEFAULT_CHECKLIST,
   INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS, MAX_INSPECTION_PHOTO_BASE64_CHARS,
+  APP_VERSION, URGENT_ACK_TEXT, DEFAULT_URGENT_TITLE, URGENT_MAX_SENDS, URGENT_INTERVAL_MS,
 } from "./config.js";
 import {
   safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
   formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidContactPhone, isValidDate,
   isValidTime, parseMinutes, formatMinutes, nowMinutes, today, plusDays, minusDay, monthKey,
   plusMonths, daysOfMonth, pinHash, phoneHash, passwordHash, routeError, monthDateFilter,
-  VEHICLE_DEVICE_LOCKED_MESSAGE, isVehicleDeviceLocked, needsVehicleDeviceBind,
+  VEHICLE_DEVICE_LOCKED_MESSAGE, isVehicleDeviceLocked, needsVehicleDeviceBind, kstDateStr,
 } from "./util.js";
 // v1.2.20: 다른 기기 잠금 안내 문구는 화면(vehicle.js 등)에서도 그대로 씁니다.
 export { VEHICLE_DEVICE_LOCKED_MESSAGE };
@@ -166,6 +167,12 @@ export function parseVehicle(id, d) {
     // v1.2.22: 위치(GPS) 켜기 알림 요청 큐 — 소팀장 [📍 GPS 켜기 알림] 시 기록, 푸시 워커가 1회 발송 후 해제 · GPS 허용되면 자동 해제
     gpsNoticePending: safeBool(d.gpsNoticePending) === true,
     gpsNoticeAt: safeLong(d.gpsNoticeAt),
+    // v1.2.23: 차량 웹앱·앱 버전(로그인/홈 진입 시 기록) · 업데이트 안내 발송 상태(워커가 기록)
+    appVersion: safeStr(d.appVersion) || "",
+    appVersionUpdatedAt: safeLong(d.appVersionUpdatedAt),
+    updateNoticeVersion: safeStr(d.updateNoticeVersion) || "",
+    updateNoticeCount: Math.max(0, safeLong(d.updateNoticeCount) ?? 0),
+    updateNoticeLastSentAt: safeLong(d.updateNoticeLastSentAt),
   };
   v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
   // v1.2.2: 호출부호와 대상자 이름이 같은 경우(예: 590호 [남원] · 590호) 중복 표기 제거 → 한 번만 표시
@@ -847,8 +854,10 @@ export async function markVehicleLoggedIn(session) {
     const last = safeLong(d.lastLoginAtMs) || 0;
     // v1.2.21: 다시 로그인했으면 재로그인 안내 요청을 즉시 해제(대기 중이면 1분 이내라도 해제해야 푸시가 안 나감)
     const hadPending = safeBool(d.reloginNoticePending) === true;
-    if (safeBool(d.isLoggedIn) === true && now - last < 60000 && !hadPending) return;
-    const patch = { isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp(), reloginNoticePending: false };
+    // v1.2.23: 접속한 앱 버전(appVersion)도 함께 기록 — 구버전이면 새 버전으로 바뀐 뒤 저장
+    const appVersionOutdated = safeStr(d.appVersion) !== APP_VERSION;
+    if (safeBool(d.isLoggedIn) === true && now - last < 60000 && !hadPending && !appVersionOutdated) return;
+    const patch = { isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp(), reloginNoticePending: false, appVersion: APP_VERSION, appVersionUpdatedAt: now };
     if (!(safeLong(d.joinedAtMs) > 0)) patch.joinedAtMs = now;
     if (!safeStr(d.linkedUid)) patch.linkedUid = session.uid || (auth.currentUser && auth.currentUser.uid) || "";
     if (safeBool(d.registered) !== true) {
@@ -1437,6 +1446,176 @@ export async function updateVehiclePermissions(vehicleId, { notificationPermissi
     if (locationPermission) patch.locationPermission = String(locationPermission);
     if (locationPermission === "granted") patch.gpsNoticePending = false;
     await updateDoc(doc(db, "vehicles", vehicleId), patch);
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/**
+ * v1.2.23: 차량 앱 버전 기록 — 로그인·홈 진입 시 호출. vehicles/{id}.appVersion · appVersionUpdatedAt.
+ *  · 워커(dispatch_pushes.py)가 appVersion 이 최신 버전과 다른 차량에 업데이트 안내 푸시를 보냅니다.
+ */
+export async function reportVehicleAppVersion(vehicleId) {
+  try {
+    if (!vehicleId) return { ok: false };
+    await updateDoc(doc(db, "vehicles", vehicleId), {
+      appVersion: APP_VERSION, appVersionUpdatedAt: Date.now(), updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- v1.2.23: 긴급 안전 메시지 (urgent_messages) ---------------- */
+/** 타이핑 확인 문구 비교 — 모든 공백(띄어쓰기·줄바꿈·탭)을 제거하고 비교 */
+export function normalizeUrgentAck(input) {
+  return String(input == null ? "" : input).replace(/\s+/g, "");
+}
+/** ['확인했습니다 안전하게 근무하겠습니다'] 와 일치하는지 (공백 무관) */
+export function isUrgentAckValid(input) {
+  return normalizeUrgentAck(input) === normalizeUrgentAck(URGENT_ACK_TEXT);
+}
+
+export function parseUrgentMessage(id, d) {
+  if (!d) return null;
+  const rawTargets = (d.targets && typeof d.targets === "object") ? d.targets : {};
+  const rawIds = safeStrList(d.targetVehicleIds).map((x) => x.trim()).filter(Boolean);
+  const ids = rawIds.length ? rawIds : Object.keys(rawTargets);
+  const targets = {};
+  for (const vid of ids) {
+    const t = (rawTargets[vid] && typeof rawTargets[vid] === "object") ? rawTargets[vid] : {};
+    const status = safeStr(t.status) === "acked" ? "acked" : "pending";
+    targets[vid] = {
+      status, ackedAt: safeLong(t.ackedAt), ackText: safeStr(t.ackText) || "",
+      sendCount: Math.max(0, safeLong(t.sendCount) ?? 0), lastSentAt: safeLong(t.lastSentAt) ?? 0,
+    };
+  }
+  const m = {
+    id, title: safeStr(d.title) || DEFAULT_URGENT_TITLE, body: safeStr(d.body) || "",
+    branchIds: safeStrList(d.branchIds).map((x) => x.trim()).filter(Boolean),
+    targetVehicleIds: ids, targets,
+    createdByName: safeStr(d.createdByName) || "", createdByRole: safeStr(d.createdByRole) || "",
+    createdByBranchId: safeStr(d.createdByBranchId) || "",
+    createdAt: safeLong(d.createdAt) ?? 0,
+    dateKey: safeStr(d.dateKey) || "",
+    deleted: safeBool(d.deleted) === true,
+    maxSends: Math.max(1, safeLong(d.maxSends) ?? 10),
+    intervalMs: Math.max(1000, safeLong(d.intervalMs) ?? 180000),
+  };
+  m.totalCount = ids.length;
+  m.ackedCount = ids.filter((vid) => targets[vid] && targets[vid].status === "acked").length;
+  return m;
+}
+
+/**
+ * v1.2.23: 긴급 메시지 즉시 발송 — urgent_messages/{msgId} 문서 생성.
+ *  · 소팀장: 자기 지사 차량만(규칙이 강제) · 본부/마스터: 전체 차량 선택 가능
+ *  · 워커(dispatch_pushes.py · cron-job.org 1분 주기)가 곧바로 1회차 푸시 발송 → 확인 전까지 3분 간격 최대 10회
+ */
+export async function createUrgentMessage(session, { title, body, targetVehicleIds, branchIds } = {}) {
+  try {
+    if (!session || !session.role) throw new Error("로그인 정보가 없습니다.");
+    const text = String(body || "").trim();
+    if (!text) throw new Error("안전 문구 본문을 입력하세요.");
+    if (text.length > 500) throw new Error("안전 문구는 500자 이하로 입력하세요.");
+    const ids = [...new Set((Array.isArray(targetVehicleIds) ? targetVehicleIds : []).map((x) => String(x).trim()).filter(Boolean))];
+    if (!ids.length) throw new Error("보낼 차량을 1대 이상 선택하세요.");
+    const titleText = String(title || "").trim() || DEFAULT_URGENT_TITLE;
+    if (titleText.length > 80) throw new Error("제목은 80자 이하로 입력하세요.");
+    const bIds = [...new Set((Array.isArray(branchIds) ? branchIds : []).map((x) => String(x).trim()).filter(Boolean))];
+    if (session.role === "branch_manager" && session.branchId && !bIds.includes(session.branchId)) {
+      if (bIds.some((b) => b !== session.branchId)) throw new Error("자기 소팀 차량만 발송할 수 있습니다.");
+      bIds.push(session.branchId);
+    }
+    if (!bIds.length) throw new Error("발송 대상 차량의 소팀 정보를 찾을 수 없습니다.");
+    const now = Date.now();
+    const targets = {};
+    for (const vid of ids) {
+      targets[vid] = { status: "pending", ackedAt: null, ackText: null, sendCount: 0, lastSentAt: 0 };
+    }
+    const data = {
+      branchIds: bIds, targetVehicleIds: ids, targets, title: titleText, body: text,
+      createdByName: session.name || "", createdByRole: session.role,
+      createdByBranchId: session.branchId || "",
+      createdAt: now, dateKey: kstDateStr(new Date()), deleted: false,
+      maxSends: URGENT_MAX_SENDS, intervalMs: URGENT_INTERVAL_MS,
+    };
+    const ref = await addDoc(collection(db, "urgent_messages"), data);
+    return { ok: true, id: ref.id };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/** 차량 화면 — 내 차량이 대상인 긴급 메시지 실시간 구독(미확인 pending 만 cb 로 전달) */
+export function observeUrgentMessagesForVehicle(vehicleId, cb, onError) {
+  if (!vehicleId) return () => {};
+  return onSnapshot(
+    query(collection(db, "urgent_messages"), where("targetVehicleIds", "array-contains", vehicleId)),
+    (snap) => {
+      let list = [];
+      try {
+        list = snap.docs.map((d) => parseUrgentMessage(d.id, d.data())).filter(Boolean)
+          .filter((m) => !m.deleted && m.targets[vehicleId] && m.targets[vehicleId].status === "pending")
+          .sort((a, b) => a.createdAt - b.createdAt);
+      } catch {}
+      cb(list);
+    },
+    (err) => { if (onError) onError(err); else console.warn("observeUrgentMessagesForVehicle", err && err.code); }
+  );
+}
+
+/** 소팀장 — 자기 소팀(branchIds array-contains branchId) 긴급 메시지 실시간 구독 → dateKey 로 필터 */
+export function observeUrgentMessagesForManager(dateKey, branchId, cb, onError) {
+  if (!branchId) return () => {};
+  return onSnapshot(
+    query(collection(db, "urgent_messages"), where("branchIds", "array-contains", branchId)),
+    (snap) => {
+      let list = [];
+      try {
+        list = snap.docs.map((d) => parseUrgentMessage(d.id, d.data())).filter(Boolean)
+          .filter((m) => !m.deleted && m.dateKey === dateKey)
+          .sort((a, b) => b.createdAt - a.createdAt);
+      } catch {}
+      cb(list);
+    },
+    (err) => { if (onError) onError(err); else console.warn("observeUrgentMessagesForManager", err && err.code); }
+  );
+}
+
+/** 본부·마스터 — 선택한 날짜(dateKey)의 전체 긴급 메시지 실시간 구독 */
+export function observeUrgentMessagesOnDate(dateKey, cb, onError) {
+  return onSnapshot(
+    query(collection(db, "urgent_messages"), where("dateKey", "==", dateKey)),
+    (snap) => {
+      let list = [];
+      try {
+        list = snap.docs.map((d) => parseUrgentMessage(d.id, d.data())).filter(Boolean)
+          .filter((m) => !m.deleted)
+          .sort((a, b) => b.createdAt - a.createdAt);
+      } catch {}
+      cb(list);
+    },
+    (err) => { if (onError) onError(err); else console.warn("observeUrgentMessagesOnDate", err && err.code); }
+  );
+}
+
+/** 차량 — 타이핑 확인 완료: 내 차량 대상 상태를 acked · ackedAt · ackText(입력 원문) 로 저장(규칙: 본인 것만 허용) */
+export async function ackUrgentMessage(msgId, vehicleId, ackRawInput) {
+  try {
+    if (!msgId || !vehicleId) throw new Error("긴급 메시지 정보가 없습니다.");
+    const raw = String(ackRawInput || "").trim();
+    if (!isUrgentAckValid(raw)) throw new Error("안내 문구를 정확히 입력해야 [확인 완료]를 누를 수 있습니다.");
+    await updateDoc(doc(db, "urgent_messages", msgId), {
+      [`targets.${vehicleId}.status`]: "acked",
+      [`targets.${vehicleId}.ackedAt`]: Date.now(),
+      [`targets.${vehicleId}.ackText`]: raw,
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/** 관리자·소팀장 — 긴급 메시지 삭제(진행 중인 반복 푸시 즉시 중단) */
+export async function deleteUrgentMessage(msgId) {
+  try {
+    if (!msgId) throw new Error("긴급 메시지 정보가 없습니다.");
+    await deleteDoc(doc(db, "urgent_messages", msgId));
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }

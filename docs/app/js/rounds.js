@@ -64,6 +64,12 @@ export function vehicleStatusBadge(vehicle, { branchId, date, schedules, submiss
   const st = roundStatusSummary(rounds);
   // v1.2.10: 그날 이 차량을 대상으로 한 스케줄이 0건이면 '미제출' 대신 '발송 알림 없음'(회색)
   if (!rounds.length) return { text: "발송 알림 없음", cls: "pill-gray" };
+  // v1.2.23(추가): 하루 2~4건 이상 다중 체크리스트 — 완료 N/M · 미제출 K (N/M) · 예정 M건 으로 집계 표시
+  if (rounds.length >= 2) {
+    if (st.unsubmitted > 0) return { text: `미제출 ${st.unsubmitted} (${st.done}/${st.total})`, cls: st.done > 0 ? "pill-amber" : "pill-red" };
+    if (st.total > 0 && st.done === st.total) return { text: `완료 ${st.done}/${st.total}`, cls: "pill-green" };
+    if (st.total === 0 && st.missed === 0 && st.pending > 0) return { text: `예정 ${st.pending}건`, cls: "pill-gray" };
+  }
   if (st.unsubmitted > 0) return { text: `미제출 ${st.unsubmitted}회`, cls: "pill-red" };
   if (st.total > 0 && st.done === st.total) return { text: "제출 완료", cls: "pill-green" };
   // v1.2.11: 삭제된 스케줄에 남은 제출 흔적이 아니라 현재 살아 있는 회차에 짝지어진 제출만 인정
@@ -120,7 +126,8 @@ export function buildRoundBadges(vehicle, { branchId, date, schedules, submissio
     : (st.missed > 0 && st.pending === 0 ? "pill-red" : "pill-gray");
   block.appendChild(el("span", { class: `pill ${summaryCls} round-summary`, text: summaryText }));
 
-  const row = el("div", { class: "round-chips" });
+  // v1.2.23(추가): 회차별 항목을 시각순 1줄 컴팩트 행으로 정리 — 06:00 · ✅ 완료 / 14:00 · ❌ 미제출 / 18:00 · ⏰ 예정
+  const row = el("div", { class: "round-rows" });
   if (!rounds.length) {
     row.appendChild(el("span", { class: "small muted", text: "이 날짜에는 발송된 안전 알림이 없습니다." }));
   }
@@ -128,25 +135,26 @@ export function buildRoundBadges(vehicle, { branchId, date, schedules, submissio
     const sub = r.submission;
     const timeTxt = r.time || (sub && sub.scheduledTime) || "-";
     const when = `${roundDateLabel(r, date)} ${timeTxt}`.trim();
-    let text, cls;
+    let statusTxt, cls, subTxt = "";
     if (sub) {
-      text = `✅ ${when} 완료 (${formatStampSec(sub.submittedAt) || "-"})`;
-      cls = "pill-green";
+      statusTxt = "✅ 완료"; cls = "pill-green";
+      subTxt = formatStampSec(sub.submittedAt) ? `제출 ${formatStampSec(sub.submittedAt)}` : "";
     } else if (r.schedule && r.schedule.status === "sent") {
-      text = `❌ ${when} 미제출`;
-      cls = "pill-red";
+      statusTxt = "❌ 미제출"; cls = "pill-red";
     } else if (r.schedule && r.schedule.isMissed) {
-      text = `⚠ ${when} 놓침`;
-      cls = "pill-red";
+      statusTxt = "⚠ 놓침"; cls = "pill-red";
     } else {
-      text = `⏳ ${when} 예정`;
-      cls = "pill-gray";
+      statusTxt = "⏰ 예정"; cls = "pill-gray";
     }
     row.appendChild(el("button", {
-      type: "button", class: `pill ${cls} round-chip`, text,
-      "aria-label": `${when} 회차 제출 상세 보기`,
+      type: "button", class: "round-row", "aria-label": `${when} 회차 제출 상세 보기`,
       on: { click: () => openRoundDetailModal(vehicle, r, { branchName, date }) },
-    }));
+    }, [
+      el("span", { class: "round-row-time", text: timeTxt }),
+      el("span", { class: `pill ${cls} round-row-status`, text: statusTxt }),
+      el("span", { class: "round-row-sub small muted", text: subTxt || when }),
+      el("span", { class: "round-row-arrow", text: "›", "aria-hidden": "true" }),
+    ]));
   }
   block.appendChild(row);
   if (subInfo) block.appendChild(el("div", { class: "v-subline v-ellipsis", text: subInfo }));

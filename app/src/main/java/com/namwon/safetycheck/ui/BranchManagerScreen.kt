@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -185,7 +186,8 @@ fun BranchManagerScreen(
     // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
     // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
     // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
-    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금")
+    // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(소팀장 = 자기 소팀 차량만)
+    val tabs = listOf("오늘 현황", "안전 점검스케줄", "요청 리스트", "🚨 긴급 발송", "즉시발송처리 결과", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금")
     Scaffold(
         topBar = {
             AppTopBar(
@@ -209,11 +211,13 @@ fun BranchManagerScreen(
                 0 -> BranchTodayTab(repo, branchId, b)
                 1 -> BranchScheduleTab(repo, branchId, onGoRequests = { tab = 2 })
                 2 -> BranchRequestListTab(repo, branchId)
-                3 -> BranchVehiclesTab(repo, branchId)
-                4 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
-                5 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
-                6 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
-                7 -> NewsPreviewTab(repo)
+                3 -> UrgentSendTab(repo, session, onlyBranchId = branchId)
+                4 -> UrgentResultsTab(repo, session, onlyBranchId = branchId)
+                5 -> BranchVehiclesTab(repo, branchId)
+                6 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
+                7 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
+                8 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
+                9 -> NewsPreviewTab(repo)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -967,21 +971,27 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
                 )
             } else {
                 Spacer(Modifier.height(4.dp))
-                branchVehicles.forEach { v ->
-                    val checked = v.id in selectedVehicleIds
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            selectedVehicleIds = if (checked) selectedVehicleIds - v.id else selectedVehicleIds + v.id
-                        },
-                    ) {
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = { on ->
-                                selectedVehicleIds = if (on) selectedVehicleIds + v.id else selectedVehicleIds - v.id
-                            },
-                        )
-                        Text(v.displayTitle, style = MaterialTheme.typography.bodyMedium)
+                // v1.2.23(추가): 발송 차량 체크박스 2열 그리드
+                branchVehicles.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pair.forEach { v ->
+                            val checked = v.id in selectedVehicleIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f).clickable {
+                                    selectedVehicleIds = if (checked) selectedVehicleIds - v.id else selectedVehicleIds + v.id
+                                },
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { on ->
+                                        selectedVehicleIds = if (on) selectedVehicleIds + v.id else selectedVehicleIds - v.id
+                                    },
+                                )
+                                Text(v.displayTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }

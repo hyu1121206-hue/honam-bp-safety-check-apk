@@ -18,6 +18,7 @@ import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta,
 import { roundsOfVehicle, roundStatusSummary } from "./rounds.js";
 import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclecard.js";
 import { renderAdminNewsTab } from "./news.js";
+import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
@@ -38,8 +39,9 @@ export async function renderManager(root, { session, onLogout }) {
 
   // v1.2.5: [알림 시간표] → [안전 점검스케줄] 이름 변경 · [점검 항목 관리] 탭을 안전 점검스케줄 하단으로 통합(중복 탭 제거)
   // v1.2.6: [요청 리스트]를 별도 탭으로 분리 — 오늘 현황 · 안전 점검스케줄 · 요청 리스트 · 차량 관리 · 정기점검 3종 · 보안 잠금
-  const TABS = ["오늘 현황", "안전 점검스케줄", "요청 리스트", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금"];
-  const INSPECT_TYPES = [null, null, null, null, "blackbox", "ladder", "extinguisher", null, null];
+  const TABS = ["오늘 현황", "안전 점검스케줄", "요청 리스트", "🚨 긴급 발송", "즉시발송처리 결과", "차량 관리", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "안전뉴스", "보안 잠금"];
+  // v1.2.23: [긴급 발송] · [즉시발송처리 결과] 탭 추가 → 정기점검 3종 인덱스가 뒤로 밀림
+  const INSPECT_TYPES = [null, null, null, null, null, null, "blackbox", "ladder", "extinguisher", null, null];
 
   if (!branchId) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
@@ -59,9 +61,11 @@ export async function renderManager(root, { session, onLogout }) {
     if (tab === 0) cleanup = await renderTodayTab(contentEl, token);
     else if (tab === 1) await renderScheduleTab(contentEl, token, goRequestsTab);
     else if (tab === 2) cleanup = await renderRequestsTab(contentEl, token);
-    else if (tab === 3) cleanup = await renderVehiclesTab(contentEl, token);
-    else if (tab >= 4 && tab <= 6) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
-    else if (tab === 7) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
+    else if (tab === 3) cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
+    else if (tab === 4) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
+    else if (tab === 5) cleanup = await renderVehiclesTab(contentEl, token);
+    else if (tab >= 6 && tab <= 8) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: branchId, branch });
+    else if (tab === 9) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else await renderSecurityBlocksTab(contentEl, { session });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
   }
@@ -457,14 +461,15 @@ export async function renderManager(root, { session, onLogout }) {
       if (!activeVehicles.length) {
         targetBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: "사용 중인 차량이 없습니다. [차량 관리] 탭에서 차량을 먼저 등록하세요." }));
       } else {
-        const targetList = el("div", { class: "mt6" });
+        // v1.2.23(추가): 발송 차량 체크박스 2열 그리드
+        const targetList = el("div", { class: "mt6 veh-grid" });
         for (const v of activeVehicles) {
           const chk = el("input", { type: "checkbox", checked: state.selectedVehicleIds.has(v.id) });
           chk.addEventListener("change", () => {
             if (chk.checked) state.selectedVehicleIds.add(v.id); else state.selectedVehicleIds.delete(v.id);
             render();
           });
-          targetList.appendChild(el("label", { class: "check-row" }, [chk, el("span", { text: vehicleTitle(v) })]));
+          targetList.appendChild(el("label", { class: "check-row veh-grid-item" }, [chk, el("span", { class: "grow veh-grid-name", title: vehicleTitle(v), text: vehicleTitle(v) })]));
         }
         targetBox.appendChild(targetList);
       }

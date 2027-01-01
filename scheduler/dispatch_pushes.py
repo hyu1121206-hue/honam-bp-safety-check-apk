@@ -90,6 +90,26 @@ GPS_NOTICE_CLICK_URL = "https://honam-safety-on.web.app/app/?mode=vehicle"
 GPS_NOTICE_CHANNEL_ID = "safety_daily_check"  # 일반 알림 채널 (재난문자급 긴급 알람 아님)
 GPS_NOTICE_MAX_ATTEMPTS = 3  # 발송 실패 시 최대 3회까지 재시도 후 대기 해제
 
+# v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 최소 1시간 간격)
+UPDATE_NOTICE_MAX_COUNT = 5
+UPDATE_NOTICE_INTERVAL_MS = 60 * 60 * 1000  # 1시간
+UPDATE_NOTICE_BODY = "새 버전이 출시되었습니다. 앱을 열어 업데이트를 적용해 주세요."
+UPDATE_NOTICE_CLICK_URL = "https://honam-safety-on.web.app/app/?mode=vehicle"
+UPDATE_NOTICE_CHANNEL_ID = "safety_daily_check"
+
+
+def update_notice_title(latest_version):
+    return f"{APP_NAME} · 새 버전(v{latest_version}) 업데이트 안내"
+
+# v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 간격 · 최대 10회 · 확인(acked) 시 즉시 중단)
+URGENT_TITLE_PREFIX = "🚨 긴급 안전 메시지"
+URGENT_ACK_HINT = "확인했습니다 안전하게 근무하겠습니다 입력 필요"
+URGENT_CLICK_URL = "https://honam-safety-on.web.app/app/?mode=vehicle&go=urgent"
+URGENT_CHANNEL_ID = CHANNEL_ID  # 재난문자급 긴급 알림 채널
+DEFAULT_URGENT_MAX_SENDS = 10
+DEFAULT_URGENT_INTERVAL_MS = 180000  # 3분
+URGENT_BODY_SUMMARY_LIMIT = 40
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -107,6 +127,8 @@ def parse_args(argv=None):
     parser.add_argument("--no-repeat", action="store_true", help="재알림 단계를 건너뜁니다.")
     parser.add_argument("--no-relogin", action="store_true", help="재로그인 안내 푸시 단계를 건너뜁니다.")
     parser.add_argument("--no-gps-notice", action="store_true", help="위치(GPS) 켜기 알림 푸시 단계를 건너뜁니다.")
+    parser.add_argument("--no-urgent", action="store_true", help="긴급 안전 메시지 반복 푸시 단계를 건너뜁니다.")
+    parser.add_argument("--no-update-notice", action="store_true", help="구버전 차량 업데이트 안내 푸시 단계를 건너뜁니다.")
     parser.add_argument("--skip-news-refresh", action="store_true", help="오늘의 안전 뉴스 자동 갱신을 건너뜁니다.")
     parser.add_argument("--force-news-refresh", action="store_true", help="오늘 날짜여도 오늘의 안전 뉴스를 다시 갱신합니다.")
     return parser.parse_args(argv)
@@ -598,6 +620,273 @@ def process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=Fals
     return sent_total
 
 
+# ======================= v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 1시간 간격) =======================
+def fetch_latest_release_version(db):
+    """system_config/app_release.latestVersionName — 없으면 빈 문자열."""
+    try:
+        snap = db.collection("system_config").document("app_release").get()
+    except Exception as exc:  # noqa: BLE001
+        print(f"- 최신 버전 조회 실패: {exc}")
+        return ""
+    if not getattr(snap, "exists", False):
+        return ""
+    data = snap.to_dict() or {}
+    return str(data.get("latestVersionName") or "").strip()
+
+
+def fetch_all_vehicles(db):
+    """업데이트 안내 대상 차량 전체(소수) — 필터 없이 조회 후 파이썬에서 판단."""
+    try:
+        snaps = list(db.collection("vehicles").stream())
+    except Exception as exc:  # noqa: BLE001
+        print(f"- 차량 목록 조회 실패: {exc}")
+        return []
+    return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
+
+
+def update_notice_state(vehicle, latest_version):
+    """(count, lastSentAt) — 저장된 버전이 최신 버전과 다르면 새 버전이므로 0부터 다시 시작."""
+    saved_version = str(vehicle.get("updateNoticeVersion") or "").strip()
+    if saved_version != latest_version:
+        return 0, 0
+    try:
+        count = int(vehicle.get("updateNoticeCount") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    try:
+        last = int(vehicle.get("updateNoticeLastSentAt") or 0)
+    except (TypeError, ValueError):
+        last = 0
+    return max(0, count), max(0, last)
+
+
+def decide_update_notice(vehicle, latest_version, now_ms):
+    """업데이트 안내 1건 처리 결정 — 'send' | 'skip'.
+
+    - skip: appVersion == latest(최신으로 접속 완료) · fcmToken 없음 · 알림 권한 granted 아님 ·
+            이번 버전에서 이미 5회 발송 · 마지막 발송 후 1시간 미경과
+    - send: 그 밖의 구버전(appVersion 없음 포함) 차량
+    """
+    if not latest_version:
+        return "skip"
+    app_version = str(vehicle.get("appVersion") or "").strip()
+    if app_version == latest_version:
+        return "skip"
+    if not str(vehicle.get("fcmToken") or "").strip():
+        return "skip"
+    if str(vehicle.get("notificationPermission") or "").strip() != "granted":
+        return "skip"
+    count, last = update_notice_state(vehicle, latest_version)
+    if count >= UPDATE_NOTICE_MAX_COUNT:
+        return "skip"
+    if last > 0 and (now_ms - last) < UPDATE_NOTICE_INTERVAL_MS:
+        return "skip"
+    return "send"
+
+
+def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
+    """구버전 차량에 새 버전 안내 푸시(최소 1시간 간격 · 버전당 최대 5회). 발송 성공 수 반환."""
+    latest = fetch_latest_release_version(db)
+    if not latest:
+        print("- 최신 버전 정보 없음 → 업데이트 안내 건너뜀")
+        return 0
+    vehicles = fetch_all_vehicles(db)
+    targets = [v for v in vehicles if decide_update_notice(v, latest, now_ms) == "send"]
+    if not targets:
+        print(f"- 업데이트 안내 대상 없음 (최신 v{latest})")
+        return 0
+    print(f"- 업데이트 안내 대상 {len(targets)}대 (최신 v{latest} · 최대 {UPDATE_NOTICE_MAX_COUNT}회 · 1시간 간격)")
+    sent_total = 0
+    time_str = datetime.fromtimestamp(now_ms / 1000, KST).strftime("%H:%M")
+    for v in targets:
+        vid = v["_id"]
+        token = v.get("fcmToken")
+        app_version = str(v.get("appVersion") or "").strip() or "미확인"
+        count, _last = update_notice_state(v, latest)
+        next_count = count + 1
+        if dry_run:
+            print(f"    · DRY-RUN 업데이트 안내 대상 {vid} (v{app_version} → v{latest}, {next_count}/{UPDATE_NOTICE_MAX_COUNT}회)")
+            continue
+        data = {
+            "type": "update_notice",
+            "version": latest,
+            "go": "update",
+            "url": UPDATE_NOTICE_CLICK_URL,
+            "vehicleId": vid,
+        }
+        success, failed, invalid_vehicle_ids = send_to_tokens(
+            messaging, [(vid, token)], update_notice_title(latest), UPDATE_NOTICE_BODY, data,
+            channel_id=UPDATE_NOTICE_CHANNEL_ID,
+        )
+        if invalid_vehicle_ids:
+            clear_invalid_tokens(db, invalid_vehicle_ids)
+        if success > 0:
+            db.collection("vehicles").document(vid).update(
+                {
+                    "updateNoticeVersion": latest,
+                    "updateNoticeCount": next_count,
+                    "updateNoticeLastSentAt": now_ms,
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                }
+            )
+            sent_total += success
+            print(f"  → {vid} 업데이트 안내(v{app_version} → v{latest}) {next_count}/{UPDATE_NOTICE_MAX_COUNT}회: FCM 성공 {success}건/실패 {failed}건")
+            try:
+                db.collection("push_logs").document(f"{date_str}_update_{vid}").set(
+                    {
+                        "date": date_str,
+                        "time": time_str,
+                        "branchId": v.get("branchId") or "",
+                        "callsign": v.get("callsign") or "",
+                        "status": "update_notice",
+                        "sentAtMs": now_ms,
+                        "sentCount": success,
+                        "failedCount": failed,
+                        "targetCount": 1,
+                        "note": f"업데이트 안내 v{latest} ({next_count}/{UPDATE_NOTICE_MAX_COUNT}회 · 차량 v{app_version})",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            print(f"  ✗ {vid} 업데이트 안내 발송 실패 (성공 0/실패 {failed}) — 다음 실행에서 재시도")
+    return sent_total
+
+
+# ======================= v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 · 최대 10회 · 확인 시 중단) =======================
+def summarize_urgent_body(body_text, limit=URGENT_BODY_SUMMARY_LIMIT):
+    """긴급 메시지 본문을 푸시 한 줄 요약으로 — 공백 정리 + limit 자 초과 시 …"""
+    s = " ".join(str(body_text or "").split())
+    if len(s) <= limit:
+        return s
+    return s[: max(1, limit - 1)].rstrip() + "…"
+
+
+def build_urgent_push_text(message, round_no, max_sends):
+    """긴급 푸시 제목/본문 — 제목: 🚨 긴급 안전 메시지 (n/10회), 본문: 문구 요약 + 확인 문구 입력 안내."""
+    summary = summarize_urgent_body(message.get("body") or "")
+    title = f"{URGENT_TITLE_PREFIX} ({round_no}/{max_sends}회)"
+    body = f"{summary} · {URGENT_ACK_HINT}" if summary else f"{APP_NAME} 긴급 안전 메시지 · {URGENT_ACK_HINT}"
+    return title, body
+
+
+def fetch_active_urgent_messages(db):
+    """deleted != true 인 긴급 메시지 — 실패해도 전체 스케줄러를 막지 않는다."""
+    try:
+        snaps = list(db.collection("urgent_messages").where("deleted", "==", False).stream())
+    except Exception as exc:  # noqa: BLE001
+        print(f"- 긴급 메시지 조회 실패: {exc}")
+        return []
+    return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
+
+
+def urgent_target_state(target):
+    """대상 차량 상태(맵) 정규화 — 없으면 status pending·sendCount 0."""
+    t = target if isinstance(target, dict) else {}
+    status = str(t.get("status") or "pending")
+    try:
+        send_count = int(t.get("sendCount") or 0)
+    except (TypeError, ValueError):
+        send_count = 0
+    try:
+        last_sent = int(t.get("lastSentAt") or 0)
+    except (TypeError, ValueError):
+        last_sent = 0
+    return status, max(0, send_count), max(0, last_sent)
+
+
+def decide_urgent_send(target, now_ms, max_sends, interval_ms):
+    """긴급 메시지 1대 처리 결정 — 'send' | 'skip'.
+
+    - skip: 확인 완료(acked) · 최대 발송 횟수 도달 · 마지막 발송 후 interval(기본 3분) 미경과
+    """
+    status, send_count, last_sent = urgent_target_state(target)
+    if status == "acked":
+        return "skip"
+    if send_count >= max_sends:
+        return "skip"
+    if last_sent > 0 and (now_ms - last_sent) < interval_ms:
+        return "skip"
+    return "send"
+
+
+def process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=False):
+    """미확인 긴급 메시지를 대상 차량에 반복 푸시(기본 3분 간격 · 최대 10회). 발송 성공 수 반환."""
+    messages = fetch_active_urgent_messages(db)
+    if not messages:
+        print("- 긴급 메시지 없음")
+        return 0
+    sent_total = 0
+    for msg in messages:
+        msg_id = msg["_id"]
+        if msg.get("deleted") is True:
+            continue
+        targets = msg.get("targets") if isinstance(msg.get("targets"), dict) else {}
+        target_ids = msg.get("targetVehicleIds") if isinstance(msg.get("targetVehicleIds"), list) else []
+        ids = []
+        for vid in list(target_ids) + list(targets.keys()):
+            if isinstance(vid, str) and vid.strip() and vid.strip() not in ids:
+                ids.append(vid.strip())
+        try:
+            max_sends = int(msg.get("maxSends") or DEFAULT_URGENT_MAX_SENDS)
+        except (TypeError, ValueError):
+            max_sends = DEFAULT_URGENT_MAX_SENDS
+        try:
+            interval_ms = int(msg.get("intervalMs") or DEFAULT_URGENT_INTERVAL_MS)
+        except (TypeError, ValueError):
+            interval_ms = DEFAULT_URGENT_INTERVAL_MS
+        due_ids = [vid for vid in ids if decide_urgent_send(targets.get(vid), now_ms, max_sends, interval_ms) == "send"]
+        if not due_ids:
+            print(f"- 긴급 [{msg_id}] 발송 대상 없음 (확인 완료·최대 횟수·간격 대기)")
+            continue
+        print(f"- 긴급 [{msg_id}] 발송 대상 {len(due_ids)}대 / 전체 {len(ids)}대 (최대 {max_sends}회 · {interval_ms // 1000}초 간격)")
+        for vid in due_ids:
+            _status, send_count, _last = urgent_target_state(targets.get(vid))
+            round_no = send_count + 1
+            snap = db.collection("vehicles").document(vid).get()
+            vehicle = (snap.to_dict() or {}) if getattr(snap, "exists", False) else {}
+            token = vehicle.get("fcmToken")
+            if not str(token or "").strip():
+                print(f"    · {vid}: fcmToken 없음 → 건너뜀")
+                continue
+            title, body = build_urgent_push_text(msg, round_no, max_sends)
+            if dry_run:
+                print(f"    · DRY-RUN 긴급 대상 {vid}: {round_no}/{max_sends}회 · {title}")
+                continue
+            data = {
+                "type": "urgent_message",
+                "msgId": msg_id,
+                "round": str(round_no),
+                "go": "urgent",
+                "url": URGENT_CLICK_URL,
+            }
+            success, failed, invalid_vehicle_ids = send_to_tokens(
+                messaging, [(vid, token)], title, body, data, channel_id=URGENT_CHANNEL_ID
+            )
+            if invalid_vehicle_ids:
+                clear_invalid_tokens(db, invalid_vehicle_ids)
+            if success > 0:
+                db.collection("urgent_messages").document(msg_id).update(
+                    {
+                        f"targets.{vid}.sendCount": round_no,
+                        f"targets.{vid}.lastSentAt": now_ms,
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+                # 같은 실행에서 같은 차량에 중복 발송되지 않도록 메모리 상태도 갱신
+                cur = targets.get(vid) if isinstance(targets.get(vid), dict) else {}
+                cur = dict(cur or {})
+                cur["sendCount"] = round_no
+                cur["lastSentAt"] = now_ms
+                targets[vid] = cur
+                sent_total += success
+                print(f"  → {vid} 긴급 {round_no}/{max_sends}회: FCM 성공 {success}건/실패 {failed}건 · {title}")
+            else:
+                print(f"  ✗ {vid} 긴급 {round_no}/{max_sends}회 발송 실패 — 다음 실행에서 재시도")
+    return sent_total
+
+
 # ======================= 웹 푸시 (PWA · Web Push · VAPID) =======================
 
 def fetch_web_push_subscribers(db, branch_id, vehicle_ids, include_managers=True):
@@ -1068,9 +1357,24 @@ def main(argv=None):
     else:
         gps_notice_total = process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
+    # ==================== 5) v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 간격 · 최대 10회 · 확인 시 중단) ====================
+    urgent_total = 0
+    if args.no_urgent:
+        print("긴급 메시지 단계 건너뜀 (--no-urgent)")
+    else:
+        urgent_total = process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
+
+    # ==================== 6) v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 1시간 간격) ====================
+    update_notice_total = 0
+    if args.no_update_notice:
+        print("업데이트 안내 단계 건너뜀 (--no-update-notice)")
+    else:
+        update_notice_total = process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
+
     print(
         f"완료: 1차 FCM {sent_total}건 · 웹 푸시 {web_sent_total}건 / 재알림 FCM {repeat_total}건 · 웹 푸시 {web_repeat_total}건"
         f" / 재로그인 안내 {relogin_total}건 / GPS 켜기 알림 {gps_notice_total}건"
+        f" / 긴급 메시지 {urgent_total}건 / 업데이트 안내 {update_notice_total}건"
     )
     return 0
 

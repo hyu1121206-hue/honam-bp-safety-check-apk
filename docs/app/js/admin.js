@@ -18,6 +18,8 @@ import {
   renderInspectionAdminTab, buildVehicleInspectionBadges, vehicleInspectionStatuses, buildBranchFilterChips,
 } from "./inspection.js";
 import { renderAdminNewsTab } from "./news.js";
+import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
+import { renderAdminScheduleTab } from "./adminschedule.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
@@ -34,12 +36,13 @@ export async function renderAdmin(root, { session, onLogout }) {
   const contentEl = el("div", { class: "page" });
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl);
 
-  const INSPECT_TYPES = [null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
+  const INSPECT_TYPES = [null, null, null, null, null, null, null, "blackbox", "ladder", "extinguisher"];
   // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경 (소팀장 화면의 안전 점검스케줄과 같은 이름)
   // v1.2.12: 관리자·본부·마스터 메뉴에 [안전뉴스] 탭 추가 — 대원이 보는 안전뉴스(영상 4건 + 날씨 1건 = 5건) + GPS 날씨 카드 미리보기
+  // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(본부·마스터 = 전체 소팀·전체 차량)
   const TABS = isMaster
-    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
-    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
+    ? ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리"]
+    : ["현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "보안 잠금"];
 
   function renderTabs() {
     clear(tabsEl);
@@ -54,16 +57,26 @@ export async function renderAdmin(root, { session, onLogout }) {
     if (tab === 0) cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken);
     else if (tab === 1) cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
     else if (tab === 2) cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
-    else if (tab === 3) await renderChecklistEditor(contentEl, {
-      session, onlyBranchId: null,
-      title: "안전 점검스케줄 · 점검 항목 관리",
-      note: "소팀장이 자기 지사 [안전 점검스케줄] 탭에서 날짜·시각·안전 문구를 정해 알림을 발송합니다. 여기서는 모든 지사·차량에 공통 적용되는 체크리스트 문항을 관리합니다.",
-    });
-    else if (tab === 4) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
-    else if (tab >= 5 && tab <= 7) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
+    else if (tab === 3) {
+      // v1.2.23(추가): 본부·마스터도 소팀장과 동일한 안전 점검스케줄 알림 발송 폼(소팀장별 그룹 체크·2열 그리드) + 점검 항목 관리
+      contentEl.appendChild(el("div", { class: "section-title", text: "안전 점검스케줄 · 알림 발송" }));
+      const schedHost = el("div", {});
+      contentEl.appendChild(schedHost);
+      cleanup = await renderAdminScheduleTab(schedHost, { session, isAlive: () => token === tabToken });
+      contentEl.appendChild(el("hr", { class: "divider" }));
+      await renderChecklistEditor(contentEl, {
+        session, onlyBranchId: null,
+        title: "안전 점검스케줄 · 점검 항목 관리",
+        note: "위 폼에서 소팀·차량을 골라 날짜·시각·안전 문구 알림을 발송하고, 여기서는 모든 지사·차량에 공통 적용되는 체크리스트 문항을 관리합니다.",
+      });
+    }
+    else if (tab === 4) cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
+    else if (tab === 5) cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
+    else if (tab === 6) cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
+    else if (tab >= 7 && tab <= 9) await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: INSPECT_TYPES[tab], onlyBranchId: null });
     else if (isMaster) {
-      if (tab === 8) cleanup = await renderPushLogsTab(contentEl);
-      else if (tab === 9) await renderAppReleaseTab(contentEl);
+      if (tab === 10) cleanup = await renderPushLogsTab(contentEl);
+      else if (tab === 11) await renderAppReleaseTab(contentEl);
       else await renderSecurityAdminTab(contentEl, { session });
     } else {
       await renderSecurityBlocksTab(contentEl, { session });

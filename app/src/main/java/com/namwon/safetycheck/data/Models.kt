@@ -312,7 +312,37 @@ data class Vehicle(
     /** v1.2.22: 위치(GPS) 켜기 알림 요청 큐 — 소팀장 [📍 GPS 켜기 알림] 시 기록, 푸시 워커가 1회 발송 후 해제 · GPS 허용되면 자동 해제 */
     val gpsNoticePending: Boolean = false,
     val gpsNoticeAt: Long? = null,
+    /** v1.2.23: 차량 앱 버전(로그인·홈 진입 시 기록) + 업데이트 안내 발송 상태(워커가 기록) */
+    val appVersion: String = "",
+    val appVersionUpdatedAt: Long? = null,
+    val updateNoticeVersion: String = "",
+    val updateNoticeCount: Int = 0,
+    val updateNoticeLastSentAt: Long? = null,
 ) {
+    /** v1.2.23: 앱 버전 기록이 없는(구버전) 차량인지 */
+    val isAppVersionUnknown: Boolean get() = appVersion.isBlank()
+
+    /** v1.2.23: 최신 버전과 다르면 구버전 — 펼침/접힘 카드 표시용 */
+    fun isAppVersionOutdated(latestVersionName: String): Boolean {
+        val latest = latestVersionName.trim()
+        return latest.isNotEmpty() && appVersion.trim() != latest
+    }
+
+    /** v1.2.23: 펼침 카드 버전 문구 — 예: "버전: v1.2.23" / "구버전 v1.2.21" / "버전 미확인(구버전)" */
+    fun appVersionLabel(latestVersionName: String): String {
+        val av = appVersion.trim()
+        if (av.isEmpty()) return "버전 미확인(구버전)"
+        return if (isAppVersionOutdated(latestVersionName)) "구버전 v$av" else "버전: v$av"
+    }
+
+    /** v1.2.23: 이번 최신 버전에서 발송된 업데이트 알림 횟수 (없으면 0) */
+    fun updateNoticeCountFor(latestVersionName: String): Int {
+        val latest = latestVersionName.trim()
+        if (updateNoticeCount <= 0) return 0
+        if (updateNoticeVersion.isNotBlank() && latest.isNotEmpty() && updateNoticeVersion.trim() != latest) return 0
+        return updateNoticeCount
+    }
+
     /** v1.2.21: 푸시 토큰 보유 여부 — 재로그인 알림을 예약할 수 있는지 */
     val hasFcmToken: Boolean get() = !fcmToken.isNullOrBlank()
 
@@ -407,8 +437,87 @@ data class Vehicle(
                 // v1.2.22: 위치(GPS) 켜기 알림 요청 큐
                 gpsNoticePending = doc.safeBool("gpsNoticePending") ?: false,
                 gpsNoticeAt = doc.safeLong("gpsNoticeAt"),
+                // v1.2.23: 차량 앱 버전 + 업데이트 안내 발송 상태
+                appVersion = doc.safeString("appVersion") ?: "",
+                appVersionUpdatedAt = doc.safeLong("appVersionUpdatedAt"),
+                updateNoticeVersion = doc.safeString("updateNoticeVersion") ?: "",
+                updateNoticeCount = doc.safeLong("updateNoticeCount")?.toInt() ?: 0,
+                updateNoticeLastSentAt = doc.safeLong("updateNoticeLastSentAt"),
             )
         }
+    }
+}
+
+/** v1.2.23: 긴급 안전 메시지 대상 차량 상태 (urgent_messages/{id}.targets[vehicleId]) */
+data class UrgentTarget(
+    val status: String = "pending",
+    val ackedAt: Long? = null,
+    val ackText: String = "",
+    val sendCount: Int = 0,
+    val lastSentAt: Long? = null,
+) {
+    val isAcked: Boolean get() = status == "acked"
+}
+
+/** v1.2.23: 긴급 안전 메시지 (urgent_messages/{msgId}) — 즉시 발송 · 타이핑 확인 · 3분×10회 반복 푸시 */
+data class UrgentMessage(
+    val id: String,
+    val title: String = "",
+    val body: String = "",
+    val branchIds: List<String> = emptyList(),
+    val targetVehicleIds: List<String> = emptyList(),
+    val targets: Map<String, UrgentTarget> = emptyMap(),
+    val createdByName: String = "",
+    val createdByRole: String = "",
+    val createdByBranchId: String = "",
+    val createdAt: Long = 0L,
+    val dateKey: String = "",
+    val deleted: Boolean = false,
+    val maxSends: Int = 10,
+    val intervalMs: Long = 180000L,
+) {
+    val totalCount: Int get() = targetVehicleIds.size
+    val ackedCount: Int get() = targetVehicleIds.count { targets[it]?.isAcked == true }
+    fun targetFor(vehicleId: String): UrgentTarget = targets[vehicleId] ?: UrgentTarget()
+    fun isPendingFor(vehicleId: String): Boolean = !deleted && targets[vehicleId]?.isAcked == false
+
+    companion object {
+        const val ACK_TEXT = "확인했습니다 안전하게 근무하겠습니다"
+        /** 모든 공백 제거 후 비교 — 띄어쓰기 무관 */
+        fun normalizeAck(input: String): String = input.filterNot { it.isWhitespace() }
+        fun isAckValid(input: String): Boolean = normalizeAck(input) == normalizeAck(ACK_TEXT)
+
+        fun fromDoc(doc: DocumentSnapshot): UrgentMessage? = runCatching {
+            val rawTargets = doc.get("targets") as? Map<*, *> ?: emptyMap<Any, Any>()
+            val rawIds = (doc.get("targetVehicleIds") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() } ?: emptyList()
+            val ids = if (rawIds.isNotEmpty()) rawIds else rawTargets.keys.mapNotNull { it as? String }
+            val targets = ids.associateWith { vid ->
+                val t = rawTargets[vid] as? Map<*, *> ?: emptyMap<Any, Any>()
+                UrgentTarget(
+                    status = (t["status"] as? String) ?: "pending",
+                    ackedAt = (t["ackedAt"] as? Number)?.toLong(),
+                    ackText = (t["ackText"] as? String) ?: "",
+                    sendCount = (t["sendCount"] as? Number)?.toInt() ?: 0,
+                    lastSentAt = (t["lastSentAt"] as? Number)?.toLong(),
+                )
+            }
+            UrgentMessage(
+                id = doc.id,
+                title = doc.safeString("title") ?: "",
+                body = doc.safeString("body") ?: "",
+                branchIds = (doc.get("branchIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                targetVehicleIds = ids,
+                targets = targets,
+                createdByName = doc.safeString("createdByName") ?: "",
+                createdByRole = doc.safeString("createdByRole") ?: "",
+                createdByBranchId = doc.safeString("createdByBranchId") ?: "",
+                createdAt = doc.safeLong("createdAt") ?: 0L,
+                dateKey = doc.safeString("dateKey") ?: "",
+                deleted = doc.safeBool("deleted") ?: false,
+                maxSends = doc.safeLong("maxSends")?.toInt() ?: 10,
+                intervalMs = doc.safeLong("intervalMs") ?: 180000L,
+            )
+        }.getOrNull()
     }
 }
 

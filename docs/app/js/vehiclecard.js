@@ -14,7 +14,7 @@ import {
   el, Pill, showModal, formatClock, formatStampSec, photoSrc, vehicleTitle, prettyPhone, callPhoneOf,
   newsViewBadge, newsViewRecentLine, newsViewDistinct, toast, copyText,
 } from "./util.js";
-import { NEWS_VIEW_TARGET } from "./config.js";
+import { NEWS_VIEW_TARGET, APP_VERSION } from "./config.js";
 import * as core from "./core.js";
 import { buildRoundBadges, vehicleStatusBadge, roundsOfVehicle } from "./rounds.js";
 import { buildVehicleInspectionBadges, vehicleInspectionStatuses } from "./inspection.js";
@@ -103,6 +103,45 @@ export function buildScheduleSubInfo(schedules, vehicle, receipt) {
   return parts.join(" · ");
 }
 
+/* ======================= v1.2.23: 차량 앱 버전 표시 ======================= */
+//  · 최신 버전(latestVersionName)은 system_config/app_release 에서 한 번 읽어 둡니다(실패 시 웹 APP_VERSION 기준).
+let latestVersionName = APP_VERSION;
+export function setLatestAppVersion(name) {
+  const v = String(name || "").trim();
+  if (v) latestVersionName = v;
+}
+export function getLatestAppVersion() { return latestVersionName; }
+try {
+  core.getAppRelease().then((r) => { if (r && r.latestVersionName) latestVersionName = String(r.latestVersionName).trim(); }).catch(() => {});
+} catch {}
+
+/**
+ * v1.2.23: 차량 버전 상태 — 펼침/접힘 카드 표시용.
+ *  · 최신과 같음 → { outdated:false, text:"버전: v1.2.23" }
+ *  · 다름(또는 appVersion 없음) → { outdated:true, text:"구버전 v1.2.21" / "버전 미확인(구버전)" }
+ *  · updateNoticeCount/updateNoticeVersion → (업데이트 알림 N/5회)
+ */
+export function vehicleVersionInfo(vehicle, latestName = latestVersionName) {
+  const av = String((vehicle && vehicle.appVersion) || "").trim();
+  const latest = String(latestName || APP_VERSION).trim();
+  const count = Math.max(0, Number((vehicle && vehicle.updateNoticeCount) || 0) || 0);
+  const noticeVersion = String((vehicle && vehicle.updateNoticeVersion) || "").trim();
+  const noticeMatches = count > 0 && (!noticeVersion || noticeVersion === latest);
+  if (!av) {
+    return {
+      known: false, outdated: true, appVersion: "", latest,
+      text: "버전 미확인(구버전)", short: "버전 미확인",
+      noticeCount: noticeMatches ? count : 0, lastNoticeAt: (vehicle && vehicle.updateNoticeLastSentAt) || 0,
+    };
+  }
+  const outdated = !!latest && av !== latest;
+  return {
+    known: true, outdated, appVersion: av, latest,
+    text: outdated ? `구버전 v${av}` : `버전: v${av}`, short: `v${av}`,
+    noticeCount: noticeMatches ? count : 0, lastNoticeAt: (vehicle && vehicle.updateNoticeLastSentAt) || 0,
+  };
+}
+
 /**
  * v1.2.21: 접힘(요약) 상태에 쓰는 값 계산 — 상태 배지 · 정기점검 X/3 · 뉴스 X/4 · 권한 경고.
  * opts: { branchId, date, schedules, submissions, receipt, newsView, inspections }
@@ -120,6 +159,7 @@ export function vehicleCardSummary(vehicle, opts = {}) {
     status, inspDone, inspIssue, inspTotal: sts.length,
     newsCount, newsDistinct, newsTarget: NEWS_VIEW_TARGET,
     permWarnings: permissionWarnings(vehicle),
+    version: vehicleVersionInfo(vehicle),
   };
 }
 
@@ -216,8 +256,17 @@ export function buildVehicleCardSections(vehicle, {
     const newsCls = summary.newsDistinct >= summary.newsTarget ? "pill-green" : "pill-blue";
     row2.appendChild(el("span", { class: `pill v-chip ${newsCls}`, text: `뉴스 ${summary.newsDistinct}/${summary.newsTarget}` }));
   }
+  // 접힘 카드에도 ⚠ 알림 꺼짐 / ⚠ GPS 꺼짐 경고 칩을 그대로 표시 (둘 다 granted 일 때만 숨김)
   for (const w of summary.permWarnings) {
     row2.appendChild(el("span", { class: "pill v-chip pill-red v-perm-warn", text: `⚠ ${w.text}` }));
+  }
+  // v1.2.23: 구버전일 때만 접힘에 작은 버전 배지(최신이면 숨김 — 2줄 높이 유지)
+  if (summary.version && summary.version.outdated) {
+    row2.appendChild(el("span", {
+      class: `pill v-chip pill-amber v-version-chip${summary.version.known ? "" : " v-version-unknown"}`,
+      text: summary.version.known ? `구버전 ${summary.version.short}` : "버전 미확인",
+      title: summary.version.noticeCount > 0 ? `업데이트 알림 ${summary.version.noticeCount}/5회 발송됨` : "구버전 앱",
+    }));
   }
   wrap.appendChild(row2);
 
@@ -228,6 +277,15 @@ export function buildVehicleCardSections(vehicle, {
   ]));
   const loginMeta = vehicleLoginMeta(vehicle);
   if (loginMeta) detail.appendChild(el("div", { class: "v-meta v-d-meta", text: loginMeta }));
+  // v1.2.23: 차량 앱 버전 — 최신이면 초록 칩, 구버전이면 주황 배지 + (업데이트 알림 N/5회)
+  const verInfo = summary.version;
+  const verLine = el("div", { class: "v-meta v-d-meta v-version-line" }, [
+    el("span", { class: `pill ${verInfo.outdated ? "pill-amber" : "pill-green"} v-version-badge`, text: verInfo.text }),
+    verInfo.noticeCount > 0
+      ? el("span", { class: "small muted v-update-notice-count", text: ` (업데이트 알림 ${verInfo.noticeCount}/5회${verInfo.lastNoticeAt ? " · 마지막 " + formatStampSec(verInfo.lastNoticeAt) : ""})` })
+      : null,
+  ]);
+  detail.appendChild(verLine);
   // v1.2.18: 통화 가능 번호(contactPhone)가 등록돼 있으면 한눈에 구분 표시 + 📞 전화 버튼은 그 번호로 연결
   if (vehicle.contactPhone) detail.appendChild(el("div", { class: "v-meta v-call v-d-meta", text: "통화: " + prettyPhone(vehicle.contactPhone) }));
 
@@ -240,7 +298,7 @@ export function buildVehicleCardSections(vehicle, {
   if (vehicle.permissionsUpdatedAt) {
     permBox.appendChild(el("div", { class: "small muted", text: "차량 기기 확인 " + formatStampSec(vehicle.permissionsUpdatedAt) }));
   } else {
-    permBox.appendChild(el("div", { class: "small muted", text: "구버전(미갱신) 차량입니다. 차량이 최신 앱(v1.2.21 이상)을 열면 권한 상태가 자동으로 갱신됩니다." }));
+    permBox.appendChild(el("div", { class: "small muted", text: "구버전(미갱신) 차량입니다. 차량이 최신 앱(v1.2.23 이상)을 열면 권한 상태가 자동으로 갱신됩니다." }));
   }
   const notiOff = summary.permWarnings.some((w) => w.key === "noti");
   const gpsOff = summary.permWarnings.some((w) => w.key === "gps");

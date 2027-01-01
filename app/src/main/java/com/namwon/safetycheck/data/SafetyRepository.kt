@@ -1,6 +1,7 @@
 package com.namwon.safetycheck.data
 
 import android.content.Context
+import com.namwon.safetycheck.BuildConfig
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.FieldValue
@@ -747,10 +748,13 @@ class SafetyRepository(private val appContext: Context? = null) {
             val last = d.safeLong("lastLoginAtMs") ?: 0L
             // v1.2.21: 재로그인 안내 요청이 남아 있으면 1분 이내라도 즉시 해제(요청이 대기 중이면 푸시가 나가면 안 됨)
             val hadPending = d.safeBool("reloginNoticePending") == true
-            if (d.safeBool("isLoggedIn") == true && now - last < 60_000L && !hadPending) return
+            // v1.2.23: 접속한 앱 버전(appVersion)도 함께 기록 — 구버전이면 업데이트 안내 푸시 대상
+            val appVersionOutdated = (d.safeString("appVersion") ?: "") != BuildConfig.VERSION_NAME
+            if (d.safeBool("isLoggedIn") == true && now - last < 60_000L && !hadPending && !appVersionOutdated) return
             val patch = mutableMapOf<String, Any>(
                 "isLoggedIn" to true, "lastLoginAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
                 "reloginNoticePending" to false,
+                "appVersion" to BuildConfig.VERSION_NAME, "appVersionUpdatedAt" to now,
             )
             if ((d.safeLong("joinedAtMs") ?: 0L) <= 0L) patch["joinedAtMs"] = now
             if (d.safeString("linkedUid").isNullOrBlank()) patch["linkedUid"] = session.uid
@@ -1390,6 +1394,107 @@ class SafetyRepository(private val appContext: Context? = null) {
             )
         ).await()
         true
+    }
+
+    // ======================= v1.2.23: 앱 버전 기록 + 긴급 안전 메시지 =======================
+    /** 앱 버전 기록 — 로그인·홈 진입 시 vehicles/{id}.appVersion · appVersionUpdatedAt 갱신 */
+    suspend fun reportAppVersion(vehicleId: String): Result<Unit> = runCatching {
+        if (vehicleId.isBlank()) return@runCatching
+        col("vehicles").document(vehicleId).update(
+            mapOf(
+                "appVersion" to BuildConfig.VERSION_NAME,
+                "appVersionUpdatedAt" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    /** 차량 화면 — 내 차량이 대상인 미확인(pending) 긴급 메시지 실시간 구독 */
+    fun observeUrgentMessagesForVehicle(vehicleId: String): Flow<List<UrgentMessage>> = callbackFlow {
+        val reg = col("urgent_messages").whereArrayContains("targetVehicleIds", vehicleId)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { UrgentMessage.fromDoc(it) }
+                        ?.filter { it.isPendingFor(vehicleId) }
+                        ?.sortedBy { it.createdAt } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    /** 차량 — 타이핑 확인 완료(내 대상 항목만 pending → acked · ackedAt · ackText) */
+    suspend fun ackUrgentMessage(msgId: String, vehicleId: String, ackRawInput: String): Result<Unit> = runCatching {
+        if (msgId.isBlank() || vehicleId.isBlank()) error("긴급 메시지 정보가 없습니다.")
+        if (!UrgentMessage.isAckValid(ackRawInput)) error("안내 문구를 정확히 입력해야 [확인 완료]를 누를 수 있습니다.")
+        col("urgent_messages").document(msgId).update(
+            mapOf(
+                "targets.$vehicleId.status" to "acked",
+                "targets.$vehicleId.ackedAt" to System.currentTimeMillis(),
+                "targets.$vehicleId.ackText" to ackRawInput.trim(),
+            )
+        ).await()
+    }
+
+    /** 소팀장 — 자기 소팀(branchIds array-contains) 긴급 메시지 실시간 구독 → dateKey 필터 */
+    fun observeUrgentMessagesForManager(dateKey: String, branchId: String): Flow<List<UrgentMessage>> = callbackFlow {
+        val reg = col("urgent_messages").whereArrayContains("branchIds", branchId)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { UrgentMessage.fromDoc(it) }
+                        ?.filter { !it.deleted && it.dateKey == dateKey }
+                        ?.sortedByDescending { it.createdAt } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    /** 본부·마스터 — 선택한 날짜(dateKey) 전체 긴급 메시지 실시간 구독 */
+    fun observeUrgentMessagesOnDate(dateKey: String): Flow<List<UrgentMessage>> = callbackFlow {
+        val reg = col("urgent_messages").whereEqualTo("dateKey", dateKey)
+            .addSnapshotListener { snap, _ ->
+                val list = runCatching {
+                    snap?.documents?.mapNotNull { UrgentMessage.fromDoc(it) }
+                        ?.filter { !it.deleted }
+                        ?.sortedByDescending { it.createdAt } ?: emptyList()
+                }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    /** 관리자·소팀장 — 긴급 메시지 삭제(반복 푸시 즉시 중단) */
+    suspend fun deleteUrgentMessage(msgId: String): Result<Unit> = runCatching {
+        col("urgent_messages").document(msgId).delete().await()
+    }
+
+    /** 관리자·소팀장 — 긴급 메시지 즉시 발송(urgent_messages 문서 생성) */
+    suspend fun createUrgentMessage(
+        session: Session, titleInput: String, bodyInput: String,
+        targetVehicleIds: List<String>, branchIds: List<String>,
+    ): Result<String> = runCatching {
+        val body = bodyInput.trim()
+        if (body.isEmpty()) error("안전 문구 본문을 입력하세요.")
+        if (body.length > 500) error("안전 문구는 500자 이하로 입력하세요.")
+        val ids = targetVehicleIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) error("보낼 차량을 1대 이상 선택하세요.")
+        val title = titleInput.trim().ifEmpty { "🚨 긴급 안전 메시지" }
+        val bIds = branchIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (bIds.isEmpty()) error("발송 대상 차량의 소팀 정보를 찾을 수 없습니다.")
+        val now = System.currentTimeMillis()
+        val targets = ids.associateWith {
+            mapOf("status" to "pending", "ackedAt" to null, "ackText" to null, "sendCount" to 0, "lastSentAt" to 0L)
+        }
+        val data = mapOf(
+            "branchIds" to bIds, "targetVehicleIds" to ids, "targets" to targets,
+            "title" to title, "body" to body,
+            "createdByName" to session.name, "createdByRole" to session.role.wire,
+            "createdByBranchId" to (session.branchId ?: ""),
+            "createdAt" to now, "dateKey" to TimeUtils.kstDateOfMs(now), "deleted" to false,
+            "maxSends" to 10, "intervalMs" to 180000L,
+        )
+        col("urgent_messages").add(data).await().id
     }
 
     /** 지사 문서 삭제 (마스터·본부만 가능 · firestore.rules 의 branches delete 권한과 대응) */

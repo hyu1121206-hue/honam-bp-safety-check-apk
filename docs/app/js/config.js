@@ -9,7 +9,14 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.22";
+export const APP_VERSION = "1.2.23";
+
+// v1.2.23: 긴급 안전 메시지 — 즉시 발송 · 타이핑 확인 · 최대 10회 · 3분 간격 반복 푸시
+export const URGENT_ACK_TEXT = "확인했습니다 안전하게 근무하겠습니다";
+export const DEFAULT_URGENT_TITLE = "🚨 긴급 안전 메시지";
+export const URGENT_MAX_SENDS = 10;
+export const URGENT_INTERVAL_MS = 180000;
+export const URGENT_ROLES = ["master", "hq", "branch_manager"];
 
 // v1.2.0: 차량·관리자 '정기점검' 메뉴 (월 1회 · 블랙박스/사다리 공통 구조)
 //  - 사진 필수(최소 1장 · 최대 2장) · 장당 Base64 300,000자(≈225KB) 이하로 압축 → Firestore 1MB 문서 한도 안전

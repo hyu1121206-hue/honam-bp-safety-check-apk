@@ -3,6 +3,7 @@ import {
   WEATHER_OPTIONS, PHOTO_REQUIRED_WEATHERS, CONFIRM_TEXT, DEFAULT_SAFETY_MESSAGES,
   DRIVING_SPEED_LIMIT_KMH, NEWS_VIEW_TARGET,
   INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS,
+  APP_VERSION, URGENT_ACK_TEXT,
 } from "./config.js";
 import {
   el, clear, card, banner, button, Pill, toast, dayLabel, today, plusDays, minusDay, formatClock, formatStamp,
@@ -131,6 +132,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         core.listVehicleInspections(branchId, vehicleId, null).catch(() => []),
       ]);
       state.vehicle = v;
+      // v1.2.23: 차량 앱 버전 기록 — 로그인/홈 진입 시 appVersion · appVersionUpdatedAt 갱신(구버전이면 업데이트 안내 푸시 대상)
+      if (v && v.appVersion !== APP_VERSION) {
+        try { await core.reportVehicleAppVersion(vehicleId); state.vehicle = Object.assign({}, v, { appVersion: APP_VERSION, appVersionUpdatedAt: Date.now() }); } catch {}
+      }
       state.branchName = (branch && branch.name) || "";
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
       state.allSchedules = allScs || []; state.allSubmissions = allSubs || [];
@@ -1551,6 +1556,70 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
   });
 
+  /* ---------------- v1.2.23: 긴급 안전 메시지 — 미확인 시 자동 팝업(닫기 불가) + 타이핑 확인 ----------------
+     · 차량이 대상(targetVehicleIds)이고 내 상태가 pending 인 긴급 메시지를 실시간 구독
+     · 닫기(X) 없이, 안내 문구를 직접 입력(공백 무관)해야 [확인 완료] 활성화 → acked 저장 → 팝업 닫힘 + 반복 푸시 중단 */
+  let urgentList = [];
+  let urgentModal = null;
+  let urgentModalMsgId = null;
+  function closeUrgentModal() {
+    if (urgentModal) { try { urgentModal.close(); } catch {} }
+    urgentModal = null; urgentModalMsgId = null;
+  }
+  function openUrgentModal(msg) {
+    if (urgentModalMsgId === msg.id) return;
+    closeUrgentModal();
+    urgentModalMsgId = msg.id;
+    const input = el("input", {
+      type: "text", class: "input urgent-ack-input", placeholder: "여기에 직접 입력해 주세요",
+      autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      "aria-label": "확인 문구 입력",
+    });
+    const confirmBtn = el("button", { type: "button", class: "btn btn-primary btn-block btn-big", text: "확인 완료", disabled: true });
+    let busy = false;
+    const refresh = () => { confirmBtn.disabled = busy || !core.isUrgentAckValid(input.value); };
+    input.addEventListener("input", refresh);
+    confirmBtn.addEventListener("click", async () => {
+      if (busy || !core.isUrgentAckValid(input.value)) return;
+      busy = true; refresh(); confirmBtn.textContent = "확인 중…";
+      const r = await core.ackUrgentMessage(msg.id, vehicleId, input.value);
+      busy = false;
+      if (r.ok) {
+        try { toast("긴급 안전 메시지 확인 완료! 반복 알림이 중지됩니다.", "ok"); } catch {}
+        closeUrgentModal();
+        urgentList = urgentList.filter((m) => m.id !== msg.id);
+        if (urgentList.length) openUrgentModal(urgentList[0]);
+      } else {
+        confirmBtn.textContent = "확인 완료";
+        refresh();
+        try { toast(r.message || "확인 처리에 실패했습니다.", "error"); } catch {}
+      }
+    });
+    const sentAt = msg.createdAt ? formatStampSec(msg.createdAt) : "";
+    const senderLine = [msg.createdByName, sentAt].filter(Boolean).join(" · ");
+    const body = el("div", { class: "urgent-modal-body" }, [
+      el("div", { class: "urgent-badge", text: "🚨 긴급 안전 메시지" }),
+      el("div", { class: "urgent-title", text: msg.title }),
+      senderLine ? el("div", { class: "small muted mt6", text: `보낸 사람: ${senderLine}` }) : null,
+      el("div", { class: "urgent-body-text", text: msg.body }),
+      el("div", { class: "urgent-guide mt10", text: "아래 문구를 직접 입력해야 확인 버튼이 켜집니다" }),
+      el("div", { class: "urgent-ack-phrase", text: URGENT_ACK_TEXT }),
+      el("div", { class: "mt6" }, [input]),
+      el("div", { class: "mt10" }, [confirmBtn]),
+    ]);
+    urgentModal = showModal({ title: "🚨 긴급 안전 메시지 도착", body, actions: [], dismissable: false });
+    setTimeout(() => { try { input.focus(); } catch {} }, 50);
+  }
+  function syncUrgentModal(list) {
+    urgentList = (list || []).filter((m) => m && m.targets[vehicleId] && m.targets[vehicleId].status === "pending");
+    if (!urgentList.length) { closeUrgentModal(); return; }
+    if (!urgentModal || urgentModalMsgId !== urgentList[0].id) openUrgentModal(urgentList[0]);
+  }
+  const unsubUrgent = core.observeUrgentMessagesForVehicle(vehicleId, (list) => {
+    if (forceLoggedOut) return;
+    syncUrgentModal(list);
+  });
+
   await load();
 
   // v1.2.12: GPS 위치 기반 날씨 — 홈·안전뉴스 탭에서 20분 캐시로 불러오고, 갱신되면 화면 다시 그림 (로그인·새로고침 시 첫 화면은 항상 '홈')
@@ -1594,6 +1663,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   return () => {
     try { unsubVehicleDoc(); } catch {}
     try { unsubSchedules(); } catch {}
+    try { unsubUrgent(); } catch {}
+    try { closeUrgentModal(); } catch {}
     try { weatherOff(); } catch {}
     try { if (!forceLoggedOut) window.__honamOpenCheck = null; } catch {}
   };

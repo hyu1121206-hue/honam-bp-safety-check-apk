@@ -188,7 +188,8 @@ fun MasterDashboardScreen(
     val maintenanceOn = securityPolicy?.maintenanceMode == true
     // v1.2.5: [점검 항목 관리] 탭 → [안전 점검스케줄] 로 이름 변경
     // v1.2.12: [안전뉴스] 탭 추가 — 대원이 보는 것과 같은 화면(공용 컴포넌트: GPS 날씨 카드 + 안전뉴스 5건)을 미리보기
-    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
+    // v1.2.23: [🚨 긴급 발송] · [즉시발송처리 결과] 탭 추가(마스터 = 전체 소팀·전체 차량)
+    val tabs = listOf("현황", "지사·소팀장", "본부 관리자", "안전 점검스케줄", "안전 알림", "🚨 긴급 발송", "즉시발송처리 결과", "안전뉴스", "블랙박스 점검", "사다리 점검", "차량용 소화기 점검", "발송 로그", "배포 관리", "보안 관리", "미리보기")
 
     Scaffold(
         topBar = {
@@ -340,13 +341,16 @@ fun MasterDashboardScreen(
                     1 -> HqBranchesTab(repo)
                     2 -> HqAdminsTab(repo, session, canManage = true)
                     3 -> ChecklistTemplateEditor(repo)
-                    4 -> NewsPreviewTab(repo)
-                    5 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                    6 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                    7 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
-                    8 -> PushLogsTab(repo)
-                    9 -> AppReleaseTab(repo)
-                    10 -> SecurityAdminTab(repo, session)
+                    4 -> AdminScheduleFormTab(repo, session)
+                    5 -> UrgentSendTab(repo, session, onlyBranchId = null)
+                    6 -> UrgentResultsTab(repo, session, onlyBranchId = null)
+                    7 -> NewsPreviewTab(repo)
+                    8 -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                    9 -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                    10 -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                    11 -> PushLogsTab(repo)
+                    12 -> AppReleaseTab(repo)
+                    13 -> SecurityAdminTab(repo, session)
                     else -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
                 }
             }

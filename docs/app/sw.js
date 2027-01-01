@@ -68,8 +68,11 @@
            점검 관리 항목 [삭제](확인 팝업) · 차량 권한 상태(알림·GPS) 경고 칩/권한 상태 줄 · [재로그인 알림] + 로그아웃/[기기 초기화] 시
            재로그인 안내 푸시 1회 예약 · 차량 가입 안내 문자에 [알림 허용]·[위치(GPS) 허용] 필수 안내 추가.
    v1222-1: v1.2.22 — 접힘 카드 정리(뉴스 미시청 숨김 · 로그인됨/로그아웃됨 배지 표시) · GPS 꺼짐 차량 [📍 GPS 켜기 알림] 푸시 1회 ·
-           차량 필수 권한 게이트(알림·GPS 허용 전 홈 진입 차단) + 홈 상단 권한 유도 배너 · 어디서 켜는지 단계별 안내 모달. */
-const CACHE = 'honam-safety-on-pwa-v1222-1';
+           차량 필수 권한 게이트(알림·GPS 허용 전 홈 진입 차단) + 홈 상단 권한 유도 배너 · 어디서 켜는지 단계별 안내 모달.
+   v1223-1: v1.2.23 — 긴급 안전 메시지 즉시 발송(소팀장·본부·마스터 [긴급 발송] 탭 · 차량 다중 선택) ·
+           차량 자동 긴급 팝업(닫기 없음 · '확인했습니다 안전하게 근무하겠습니다' 타이핑 확인) · [즉시발송처리 결과] 일별 조회·삭제 ·
+           구버전 차량 업데이트 안내 푸시(버전당 최대 5회 · 1시간 간격) · 현황 카드 차량 버전 표시. */
+const CACHE = 'honam-safety-on-pwa-v1223-1';
 const SHELL = [
   './',
   './index.html',
@@ -89,6 +92,8 @@ const SHELL = [
   './js/admin.js',
   './js/rounds.js',
   './js/vehiclecard.js',
+  './js/urgent.js',
+  './js/adminschedule.js',
   './js/app.js',
   './player.html',
   '../assets/icon-192.png',
@@ -187,7 +192,9 @@ self.addEventListener('push', (event) => {
   if (data.time) qs.push('time=' + encodeURIComponent(data.time));
   const targetUrl = (payload && payload.url) || new URL('./?' + qs.join('&'), scopeUrl).href;
   const iconUrl = new URL('../assets/icon-192.png', scopeUrl).href;
-  const tag = (payload && payload.tag) || ('honam-safety-' + (data.date || 'today') + '-' + (data.repeatRound || '1'));
+  const tag = (payload && payload.tag) || (data.type === 'urgent_message'
+    ? ('urgent-' + (data.msgId || 'msg') + '-' + (data.round || '1'))
+    : ('honam-safety-' + (data.date || 'today') + '-' + (data.repeatRound || '1')));
 
   event.waitUntil(
     self.registration.showNotification(title, {
@@ -224,7 +231,7 @@ self.addEventListener('notificationclick', (event) => {
               channel.port1.onmessage = (ev) => {
                 if (ev && ev.data && ev.data.type === 'OPEN_SAFETY_CHECK_ACK') acked = true;
               };
-              c.postMessage({ type: 'OPEN_SAFETY_CHECK', date: data.date || '', time: data.time || '', url: targetUrl }, [channel.port2]);
+              c.postMessage({ type: 'OPEN_SAFETY_CHECK', date: data.date || '', time: data.time || '', go: data.go || '', url: targetUrl }, [channel.port2]);
               await new Promise((resolve) => setTimeout(resolve, 400));
             }
           } catch (e) {}

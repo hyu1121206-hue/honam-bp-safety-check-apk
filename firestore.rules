@@ -463,7 +463,9 @@ service cloud.firestore {
                            'reloginNoticePending', 'reloginNoticeReason', 'reloginNoticeAt', 'reloginNoticeDeviceId',
                            'notificationPermission', 'locationPermission', 'permissionsUpdatedAt',
                            // v1.2.22: 위치(GPS) 켜기 알림 요청 큐(차량 본인이 GPS 허용 시 자동 해제)
-                           'gpsNoticePending', 'gpsNoticeAt'])
+                           'gpsNoticePending', 'gpsNoticeAt',
+                           // v1.2.23: 차량 앱 버전 기록(로그인·홈 진입 시 appVersion·appVersionUpdatedAt)
+                           'appVersion', 'appVersionUpdatedAt'])
             && (
               // ① 기기 고정 필드를 건드리지 않는 일반 업데이트
               request.resource.data.diff(resource.data).affectedKeys()
@@ -473,7 +475,9 @@ service cloud.firestore {
                            'reloginNoticePending', 'reloginNoticeReason', 'reloginNoticeAt', 'reloginNoticeDeviceId',
                            'notificationPermission', 'locationPermission', 'permissionsUpdatedAt',
                            // v1.2.22
-                           'gpsNoticePending', 'gpsNoticeAt'])
+                           'gpsNoticePending', 'gpsNoticeAt',
+                           // v1.2.23
+                           'appVersion', 'appVersionUpdatedAt'])
               ||
               // ② 최초 1회 기기 고정 — 기존 boundDeviceId 가 없거나 빈 값일 때만
               ((resource.data.get('boundDeviceId', null) == null || resource.data.get('boundDeviceId', null) == '')
@@ -500,7 +504,12 @@ service cloud.firestore {
             && (request.resource.data.get('gpsNoticePending', null) == null
                 || request.resource.data.gpsNoticePending is bool)
             && (request.resource.data.get('gpsNoticeAt', null) == null
-                || (request.resource.data.gpsNoticeAt is int && request.resource.data.gpsNoticeAt > 0)));
+                || (request.resource.data.gpsNoticeAt is int && request.resource.data.gpsNoticeAt > 0))
+            // v1.2.23: 차량 앱 버전(appVersion · appVersionUpdatedAt) 값 검증
+            && (request.resource.data.get('appVersion', null) == null
+                || (request.resource.data.appVersion is string && request.resource.data.appVersion.size() <= 20))
+            && (request.resource.data.get('appVersionUpdatedAt', null) == null
+                || (request.resource.data.appVersionUpdatedAt is int && request.resource.data.appVersionUpdatedAt > 0)));
 
       allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
     }
@@ -592,6 +601,64 @@ service cloud.firestore {
       allow delete: if dataAccessAllowed() && (
         isActiveMaster() || isActiveHq()
         || (isActiveManager() && resource.data.get('branchId', '') == branchOf()));
+    }
+
+    // ---------------- v1.2.23: 긴급 안전 메시지 (즉시 발송 · 타이핑 확인 · 3분×10회 반복 푸시) ----------------
+    //  · 소팀장: 자기 소팀(branchIds = [자기 지사]) 차량만 생성·조회·삭제
+    //  · 본부 관리자·마스터: 전체 소팀·전체 차량 생성·조회·삭제
+    //  · 차량 본인: 자기 차량이 대상인 문서만 조회 가능 + targets[myVehicleId] 를 pending → acked 로 1회만 전환
+    function validUrgentCreate(data) {
+      return data.keys().hasAll(['branchIds', 'targetVehicleIds', 'targets', 'title', 'body', 'createdAt', 'dateKey', 'deleted', 'maxSends', 'intervalMs', 'createdByRole'])
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 80
+        && data.body is string && data.body.size() > 0 && data.body.size() <= 500
+        && data.branchIds is list && data.branchIds.size() >= 1 && data.branchIds.size() <= 50
+        && data.targetVehicleIds is list && data.targetVehicleIds.size() >= 1 && data.targetVehicleIds.size() <= 50
+        && data.targets is map && data.targets.size() == data.targetVehicleIds.size()
+        && data.createdAt is int && data.createdAt > 0
+        && data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.deleted == false
+        && data.maxSends is int && data.maxSends >= 1 && data.maxSends <= 10
+        && data.intervalMs is int && data.intervalMs >= 60000
+        && data.createdByRole in ['master', 'hq', 'branch_manager'];
+    }
+    function canManageUrgentBranch(msg) {
+      return isActiveMaster() || isActiveHq()
+        || (isActiveManager() && (branchOf() in msg.branchIds || msg.createdByBranchId == branchOf()));
+    }
+    match /urgent_messages/{msgId} {
+      allow get: if dataAccessAllowed() && (
+        isActiveMaster() || isActiveHq()
+        || (isActiveManager() && (branchOf() in resource.data.branchIds || resource.data.createdByBranchId == branchOf()))
+        || (isActiveVehicle() && vehicleOf() in resource.data.targetVehicleIds));
+      allow list: if dataAccessAllowed() && (
+        isActiveMaster() || isActiveHq()
+        || (isActiveManager() && branchOf() in resource.data.branchIds)
+        || (isActiveVehicle() && vehicleOf() in resource.data.targetVehicleIds));
+      allow create: if dataAccessAllowed() && validUrgentCreate(request.resource.data)
+        && ((isActiveManager() && request.resource.data.createdByRole == 'branch_manager'
+              && request.resource.data.createdByBranchId == branchOf()
+              && request.resource.data.branchIds == [branchOf()])
+            || ((isActiveMaster() || isActiveHq()) && request.resource.data.createdByRole in ['master', 'hq']
+              && request.resource.data.createdByBranchId == ''));
+      allow update: if dataAccessAllowed() && (
+        // 관리자 삭제 표시(deleted=true → 반복 푸시 즉시 중단)
+        (canManageUrgentBranch(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deletedAt', 'deletedBy'])
+          && request.resource.data.deleted == true)
+        ||
+        // 차량 본인 확인 완료 — targets[myVehicleId] 만 pending → acked (하위 상태 필드만 변경)
+        (isActiveVehicle() && vehicleOf() in resource.data.targetVehicleIds
+          && resource.data.deleted != true
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['targets'])
+          && request.resource.data.targets.diff(resource.data.targets).affectedKeys().hasOnly([vehicleOf()])
+          && resource.data.targets[vehicleOf()].status == 'pending'
+          && request.resource.data.targets[vehicleOf()].status == 'acked'
+          && request.resource.data.targets[vehicleOf()].ackedAt is int && request.resource.data.targets[vehicleOf()].ackedAt > 0
+          && request.resource.data.targets[vehicleOf()].ackText is string
+          && request.resource.data.targets[vehicleOf()].ackText.size() > 0
+          && request.resource.data.targets[vehicleOf()].ackText.size() <= 60
+          && request.resource.data.targets[vehicleOf()].diff(resource.data.targets[vehicleOf()]).affectedKeys().hasOnly(['status', 'ackedAt', 'ackText'])));
+      allow delete: if dataAccessAllowed() && canManageUrgentBranch(resource.data);
     }
 
     // ---------------- 제출 결과 ----------------

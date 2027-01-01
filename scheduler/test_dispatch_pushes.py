@@ -26,7 +26,21 @@ class _FakeRef:
         self._notifier = notifier
 
     def update(self, patch):
-        self._store.setdefault(self._coll, {}).setdefault(self._id, {}).update(patch)
+        doc = self._store.setdefault(self._coll, {}).setdefault(self._id, {})
+        for key, value in patch.items():
+            if "." in key:
+                # v1.2.23: Firestore 중첩 필드 경로('targets.v1.sendCount') 지원
+                parts = key.split(".")
+                cur = doc
+                for part in parts[:-1]:
+                    nxt = cur.get(part)
+                    if not isinstance(nxt, dict):
+                        nxt = {}
+                        cur[part] = nxt
+                    cur = nxt
+                cur[parts[-1]] = value
+            else:
+                doc[key] = value
         self._notifier()
 
     def set(self, data):
@@ -528,6 +542,228 @@ class GpsNoticeTest(_BaseTest):
         v = self.db.get("vehicles", "v9")
         self.assertEqual(v["gpsNoticeAttempts"], 3)
         self.assertIs(v["gpsNoticePending"], False)
+
+
+class UpdateNoticeTest(_BaseTest):
+    """v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 최소 1시간 간격)."""
+
+    def setUp(self):
+        super().setUp()
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.store.get("vehicles", {}).clear()
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.23", "latestVersionCode": 36})
+        self.db.put("vehicles", "v1", {
+            "branchId": "zz_branch", "callsign": "592호", "active": True, "fcmToken": "tok-old-1",
+            "notificationPermission": "granted", "appVersion": "1.2.22",
+        })
+
+    def update_sends(self):
+        return [s for s in self.sent if s["data"].get("type") == "update_notice"]
+
+    def test_old_version_gets_update_notice_with_exact_text(self):
+        self.run_at("09:00")
+        sends = self.update_sends()
+        self.assertEqual(len(sends), 1)
+        s = sends[0]
+        self.assertEqual(s["title"], "호남안전ON · 새 버전(v1.2.23) 업데이트 안내")
+        self.assertEqual(s["body"], "새 버전이 출시되었습니다. 앱을 열어 업데이트를 적용해 주세요.")
+        self.assertEqual(s["data"].get("url"), "https://honam-safety-on.web.app/app/?mode=vehicle")
+        self.assertEqual([vid for vid, _ in s["tokens"]], ["v1"])
+        v = self.db.get("vehicles", "v1")
+        self.assertEqual(v["updateNoticeVersion"], "1.2.23")
+        self.assertEqual(v["updateNoticeCount"], 1)
+        self.assertGreater(v["updateNoticeLastSentAt"], 0)
+        self.assertIn("2026-12-31_update_v1", self.db.coll("push_logs"))
+
+    def test_min_one_hour_interval_and_max_five_per_version(self):
+        sent_minutes = []
+        for hh in range(9, 20):
+            before = len(self.update_sends())
+            self.run_at(f"{hh:02d}:00")
+            if len(self.update_sends()) > before:
+                sent_minutes.append(hh)
+        self.assertEqual(sent_minutes, [9, 10, 11, 12, 13], "1시간 간격으로 5회까지만 발송")
+        self.assertEqual(self.db.get("vehicles", "v1")["updateNoticeCount"], 5)
+
+    def test_within_one_hour_is_skipped(self):
+        self.run_at("09:00")
+        self.sent.clear()
+        self.run_at("09:59")
+        self.assertEqual(len(self.update_sends()), 0)
+        self.run_at("10:00")
+        self.assertEqual(len(self.update_sends()), 1)
+        self.assertEqual(self.db.get("vehicles", "v1")["updateNoticeCount"], 2)
+
+    def test_new_version_resets_count_to_zero(self):
+        for hh in (9, 10, 11, 12):
+            self.run_at(f"{hh:02d}:00")
+        self.assertEqual(self.db.get("vehicles", "v1")["updateNoticeCount"], 4)
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.24"})
+        self.sent.clear()
+        self.run_at("13:00")
+        sends = self.update_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0]["title"], "호남안전ON · 새 버전(v1.2.24) 업데이트 안내")
+        v = self.db.get("vehicles", "v1")
+        self.assertEqual(v["updateNoticeVersion"], "1.2.24")
+        self.assertEqual(v["updateNoticeCount"], 1, "새 버전으로 바뀌면 0부터 다시 시작")
+
+    def test_updated_vehicle_gets_no_more_notices(self):
+        self.run_at("09:00")
+        self.sent.clear()
+        self.db.get("vehicles", "v1")["appVersion"] = "1.2.23"
+        self.run_at("11:00")
+        self.assertEqual(len(self.update_sends()), 0)
+
+    def test_missing_app_version_is_treated_as_old(self):
+        del self.db.get("vehicles", "v1")["appVersion"]
+        self.run_at("09:00")
+        self.assertEqual(len(self.update_sends()), 1)
+
+    def test_requires_granted_notification_and_token(self):
+        self.db.get("vehicles", "v1")["notificationPermission"] = "denied"
+        self.run_at("09:00")
+        self.assertEqual(len(self.update_sends()), 0)
+        self.db.get("vehicles", "v1")["notificationPermission"] = "granted"
+        self.db.get("vehicles", "v1")["fcmToken"] = None
+        self.run_at("10:00")
+        self.assertEqual(len(self.update_sends()), 0)
+
+    def test_dry_run_does_not_send_or_update(self):
+        self.run_at("09:00", "--dry-run")
+        self.assertEqual(len(self.update_sends()), 0)
+        self.assertNotIn("updateNoticeCount", self.db.get("vehicles", "v1"))
+
+    def test_no_update_notice_flag_skips(self):
+        self.run_at("09:00", "--no-update-notice")
+        self.assertEqual(len(self.update_sends()), 0)
+
+    def test_pure_decide_function(self):
+        latest = "1.2.23"
+        now = 10_000_000_000
+        base = {"appVersion": "1.2.22", "fcmToken": "t", "notificationPermission": "granted"}
+        self.assertEqual(dp.decide_update_notice(base, latest, now), "send")
+        self.assertEqual(dp.decide_update_notice(dict(base, appVersion="1.2.23"), latest, now), "skip")
+        self.assertEqual(dp.decide_update_notice(dict(base, notificationPermission="default"), latest, now), "skip")
+        self.assertEqual(dp.decide_update_notice(dict(base, fcmToken=""), latest, now), "skip")
+        sent_recent = dict(base, updateNoticeVersion=latest, updateNoticeCount=1, updateNoticeLastSentAt=now - 1000)
+        self.assertEqual(dp.decide_update_notice(sent_recent, latest, now), "skip")
+        self.assertEqual(dp.decide_update_notice(sent_recent, latest, now + 3600000), "send")
+        full = dict(base, updateNoticeVersion=latest, updateNoticeCount=5, updateNoticeLastSentAt=now - 7200000)
+        self.assertEqual(dp.decide_update_notice(full, latest, now), "skip")
+
+
+class UrgentMessageTest(_BaseTest):
+    """v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 간격 · 최대 10회 · 확인(acked) 시 중단)."""
+
+    def setUp(self):
+        super().setUp()
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.put("vehicles", "v2", {"branchId": "zz_branch", "callsign": "593호", "active": True, "fcmToken": "tok-2"})
+        self.db.put("urgent_messages", "u1", {
+            "title": "🚨 긴급 안전 메시지",
+            "body": "폭우로 하천이 범람하고 있습니다. 교량과 저지대 도로는 절대 통행하지 말고 우회하세요.",
+            "branchIds": ["zz_branch"],
+            "targetVehicleIds": ["v1"],
+            "targets": {"v1": {"status": "pending", "ackedAt": None, "ackText": None, "sendCount": 0, "lastSentAt": 0}},
+            "createdByName": "프로브소팀장", "createdByRole": "branch_manager", "createdByBranchId": "zz_branch",
+            "createdAt": 1000, "dateKey": "2026-12-31", "deleted": False,
+            "maxSends": 10, "intervalMs": 180000,
+        })
+
+    def urgent_sends(self):
+        return [s for s in self.sent if s["data"].get("type") == "urgent_message"]
+
+    def test_first_send_text_data_and_count(self):
+        self.run_at("09:00")
+        sends = self.urgent_sends()
+        self.assertEqual(len(sends), 1)
+        s = sends[0]
+        self.assertEqual(s["title"], "🚨 긴급 안전 메시지 (1/10회)")
+        self.assertEqual(s["body"], "폭우로 하천이 범람하고 있습니다. 교량과 저지대 도로는 절대 통행하지… · 확인했습니다 안전하게 근무하겠습니다 입력 필요")
+        self.assertTrue(s["body"].endswith("확인했습니다 안전하게 근무하겠습니다 입력 필요"))
+        self.assertEqual(s["data"].get("url"), "https://honam-safety-on.web.app/app/?mode=vehicle&go=urgent")
+        self.assertEqual(s["data"].get("go"), "urgent")
+        self.assertEqual(s["data"].get("msgId"), "u1")
+        self.assertEqual(s["data"].get("round"), "1")
+        self.assertEqual(s["channel"], dp.CHANNEL_ID)
+        self.assertEqual([vid for vid, _ in s["tokens"]], ["v1"])
+        t = self.db.get("urgent_messages", "u1")["targets"]["v1"]
+        self.assertEqual(t["sendCount"], 1)
+        self.assertGreater(t["lastSentAt"], 0)
+
+    def test_three_minute_interval(self):
+        self.run_at("09:00")
+        self.sent.clear()
+        self.run_at("09:01")
+        self.assertEqual(len(self.urgent_sends()), 0)
+        self.run_at("09:02")
+        self.assertEqual(len(self.urgent_sends()), 0)
+        self.run_at("09:03")
+        self.assertEqual(len(self.urgent_sends()), 1)
+        self.assertEqual(self.urgent_sends()[0]["title"], "🚨 긴급 안전 메시지 (2/10회)")
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v1"]["sendCount"], 2)
+
+    def test_max_ten_sends_then_stops(self):
+        for i in range(12):
+            self.run_at(f"09:{i * 3:02d}")
+        sends = self.urgent_sends()
+        self.assertEqual(len(sends), 10)
+        self.assertEqual(sends[-1]["title"], "🚨 긴급 안전 메시지 (10/10회)")
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v1"]["sendCount"], 10)
+        self.sent.clear()
+        self.run_at("09:59")
+        self.assertEqual(len(self.urgent_sends()), 0)
+
+    def test_acked_stops_immediately(self):
+        self.run_at("09:00")
+        self.sent.clear()
+        self.db.get("urgent_messages", "u1")["targets"]["v1"]["status"] = "acked"
+        self.db.get("urgent_messages", "u1")["targets"]["v1"]["ackedAt"] = 1234
+        self.run_at("09:03")
+        self.assertEqual(len(self.urgent_sends()), 0)
+
+    def test_deleted_message_is_not_sent(self):
+        self.db.get("urgent_messages", "u1")["deleted"] = True
+        self.run_at("09:00")
+        self.assertEqual(len(self.urgent_sends()), 0)
+
+    def test_missing_token_is_skipped_without_counting(self):
+        self.db.get("vehicles", "v1")["fcmToken"] = None
+        self.run_at("09:00")
+        self.assertEqual(len(self.urgent_sends()), 0)
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v1"]["sendCount"], 0)
+
+    def test_multiple_targets_only_pending_ones(self):
+        msg = self.db.get("urgent_messages", "u1")
+        msg["targetVehicleIds"] = ["v1", "v2"]
+        msg["targets"]["v2"] = {"status": "pending", "ackedAt": None, "ackText": None, "sendCount": 0, "lastSentAt": 0}
+        msg["targets"]["v1"]["status"] = "acked"
+        self.run_at("09:00")
+        sends = self.urgent_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertEqual([vid for vid, _ in sends[0]["tokens"]], ["v2"])
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v2"]["sendCount"], 1)
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v1"]["sendCount"], 0)
+
+    def test_dry_run_does_not_send_or_update(self):
+        self.run_at("09:00", "--dry-run")
+        self.assertEqual(len(self.urgent_sends()), 0)
+        self.assertEqual(self.db.get("urgent_messages", "u1")["targets"]["v1"]["sendCount"], 0)
+
+    def test_no_urgent_flag_skips(self):
+        self.run_at("09:00", "--no-urgent")
+        self.assertEqual(len(self.urgent_sends()), 0)
+
+    def test_pure_helpers(self):
+        self.assertEqual(dp.summarize_urgent_body("  짧은   문구 "), "짧은 문구")
+        self.assertTrue(dp.summarize_urgent_body("가" * 80).endswith("…"))
+        self.assertEqual(len(dp.summarize_urgent_body("가" * 80)), 40)
+        self.assertEqual(dp.decide_urgent_send({"status": "pending", "sendCount": 0, "lastSentAt": 0}, 1000, 10, 180000), "send")
+        self.assertEqual(dp.decide_urgent_send({"status": "acked", "sendCount": 0, "lastSentAt": 0}, 1000, 10, 180000), "skip")
+        self.assertEqual(dp.decide_urgent_send({"status": "pending", "sendCount": 10, "lastSentAt": 0}, 1000, 10, 180000), "skip")
+        self.assertEqual(dp.decide_urgent_send({"status": "pending", "sendCount": 1, "lastSentAt": 1000}, 180999, 10, 180000), "skip")
+        self.assertEqual(dp.decide_urgent_send({"status": "pending", "sendCount": 1, "lastSentAt": 1000}, 181000, 10, 180000), "send")
 
 
 if __name__ == "__main__":
