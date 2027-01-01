@@ -662,8 +662,7 @@ service cloud.firestore {
           && request.resource.data.targets[vehicleOf()].ackText.size() > 0
           && request.resource.data.targets[vehicleOf()].ackText.size() <= 60
           // 발송 횟수·마지막 발송 시각은 차량이 바꿀 수 없음(워커 전용)
-          && request.resource.data.targets[vehicleOf()].sendCount == resource.data.targets[vehicleOf()].sendCount
-          && request.resource.data.targets[vehicleOf()].lastSentAt == resource.data.targets[vehicleOf()].lastSentAt);
+          && request.resource.data.targets[vehicleOf()].diff(resource.data.targets[vehicleOf()]).affectedKeys().hasOnly(['status', 'ackedAt', 'ackText']));
       allow delete: if dataAccessAllowed() && canManageUrgentBranch(resource.data);
     }
 
