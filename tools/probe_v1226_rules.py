@@ -258,7 +258,7 @@ def main() -> int:
         record("D-1) 차량 V1 · 일일 제출(submissions) 삭제 시도(거부 기대 — 규칙 유지)", st, False)
         # 차량 본인 문서 update 는 기존 권한 유지 (표준 점검 데이터 그대로 PUT)
         up_fields = inspection_fields("blackbox", BRANCH, V1_ID, "996호", TS + 4)
-        st, _ = http("PUT", f"{BASE}/monthly_inspections/{urllib.parse.quote(d_v1_bb2, safe='')}", tok_v1, {"fields": up_fields})
+        st, _ = http("PATCH", f"{BASE}/monthly_inspections/{urllib.parse.quote(d_v1_bb2, safe='')}", tok_v1, {"fields": up_fields})
         record("D-2) 차량 V1 · 본인 점검 기록 update(기존 권한 유지 · 허용 기대)", st, True)
 
         # ================= E) 실제 문서 잔존 확인 =================
