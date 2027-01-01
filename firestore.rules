@@ -622,7 +622,9 @@ service cloud.firestore {
         && data.deleted == false
         && data.maxSends is int && data.maxSends >= 1 && data.maxSends <= 10
         && data.intervalMs is int && data.intervalMs >= 60000
-        && data.createdByRole in ['master', 'hq', 'branch_manager'];
+        && data.createdByRole in ['master', 'hq', 'branch_manager']
+        // v1.2.24: 확인 방식(ackMode) — "button"(간편 확인) | "text"(문구 입력 확인 · 기본값). 필드가 없는 기존 클라이언트 문서도 허용
+        && (!data.keys().hasAny(['ackMode']) || data.ackMode in ['button', 'text']);
     }
     function canManageUrgentBranch(msg) {
       return isActiveMaster() || isActiveHq()

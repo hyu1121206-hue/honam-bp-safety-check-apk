@@ -1556,9 +1556,11 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
   });
 
-  /* ---------------- v1.2.23: 긴급 안전 메시지 — 미확인 시 자동 팝업(닫기 불가) + 타이핑 확인 ----------------
+  /* ---------------- v1.2.23: 긴급 안전 메시지 — 미확인 시 자동 팝업(닫기 불가) + 확인 ----------------
+     v1.2.24: 확인 방식 2종 — ackMode === "button" 이면 입력창 없이 [확인 완료] 버튼만 누르면 확인(ackText "버튼 확인"),
+              ackMode === "text"(또는 필드 없음)이면 기존처럼 안내 문구를 직접 입력(공백 무관)해야 [확인 완료] 활성화
      · 차량이 대상(targetVehicleIds)이고 내 상태가 pending 인 긴급 메시지를 실시간 구독
-     · 닫기(X) 없이, 안내 문구를 직접 입력(공백 무관)해야 [확인 완료] 활성화 → acked 저장 → 팝업 닫힘 + 반복 푸시 중단 */
+     · 닫기(X) 없음 → acked 저장 → 팝업 닫힘 + 반복 푸시 중단 */
   let urgentList = [];
   let urgentModal = null;
   let urgentModalMsgId = null;
@@ -1570,19 +1572,21 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (urgentModalMsgId === msg.id) return;
     closeUrgentModal();
     urgentModalMsgId = msg.id;
-    const input = el("input", {
+    const buttonMode = msg.ackMode === "button";
+    const input = buttonMode ? null : el("input", {
       type: "text", class: "input urgent-ack-input", placeholder: "여기에 직접 입력해 주세요",
       autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
       "aria-label": "확인 문구 입력",
     });
-    const confirmBtn = el("button", { type: "button", class: "btn btn-primary btn-block btn-big", text: "확인 완료", disabled: true });
+    const confirmBtn = el("button", { type: "button", class: "btn btn-primary btn-block btn-big", text: "확인 완료", disabled: !buttonMode });
     let busy = false;
-    const refresh = () => { confirmBtn.disabled = busy || !core.isUrgentAckValid(input.value); };
-    input.addEventListener("input", refresh);
+    const canConfirm = () => buttonMode || core.isUrgentAckValid(input.value);
+    const refresh = () => { confirmBtn.disabled = busy || !canConfirm(); };
+    if (input) input.addEventListener("input", refresh);
     confirmBtn.addEventListener("click", async () => {
-      if (busy || !core.isUrgentAckValid(input.value)) return;
+      if (busy || !canConfirm()) return;
       busy = true; refresh(); confirmBtn.textContent = "확인 중…";
-      const r = await core.ackUrgentMessage(msg.id, vehicleId, input.value);
+      const r = await core.ackUrgentMessage(msg.id, vehicleId, buttonMode ? "" : input.value, msg.ackMode);
       busy = false;
       if (r.ok) {
         try { toast("긴급 안전 메시지 확인 완료! 반복 알림이 중지됩니다.", "ok"); } catch {}
@@ -1602,13 +1606,15 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       el("div", { class: "urgent-title", text: msg.title }),
       senderLine ? el("div", { class: "small muted mt6", text: `보낸 사람: ${senderLine}` }) : null,
       el("div", { class: "urgent-body-text", text: msg.body }),
-      el("div", { class: "urgent-guide mt10", text: "아래 문구를 직접 입력해야 확인 버튼이 켜집니다" }),
-      el("div", { class: "urgent-ack-phrase", text: URGENT_ACK_TEXT }),
-      el("div", { class: "mt6" }, [input]),
+      buttonMode
+        ? el("div", { class: "urgent-guide mt10", text: "확인 후 아래 [확인 완료] 버튼을 눌러 주세요." })
+        : el("div", { class: "urgent-guide mt10", text: "아래 문구를 직접 입력해야 확인 버튼이 켜집니다" }),
+      buttonMode ? null : el("div", { class: "urgent-ack-phrase", text: URGENT_ACK_TEXT }),
+      input ? el("div", { class: "mt6" }, [input]) : null,
       el("div", { class: "mt10" }, [confirmBtn]),
     ]);
     urgentModal = showModal({ title: "🚨 긴급 안전 메시지 도착", body, actions: [], dismissable: false });
-    setTimeout(() => { try { input.focus(); } catch {} }, 50);
+    if (input) setTimeout(() => { try { input.focus(); } catch {} }, 50);
   }
   function syncUrgentModal(list) {
     urgentList = (list || []).filter((m) => m && m.targets[vehicleId] && m.targets[vehicleId].status === "pending");

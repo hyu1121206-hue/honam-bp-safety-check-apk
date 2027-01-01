@@ -392,6 +392,14 @@ select.input { padding-right: 30px; }
 .veh-grid .veh-grid-name { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .veh-grid .veh-grid-sub { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .urgent-group-head { padding: 4px 0; align-items: center; }
+/* v1.2.24: 긴급 발송 확인 방식 선택 2종(라디오 세그먼트) */
+.ack-mode-list { display: flex; flex-direction: column; gap: 6px; }
+.ack-mode-option { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; cursor: pointer; background: #fff; }
+.ack-mode-option.selected { border-color: var(--royal); background: #EEF4FF; box-shadow: inset 0 0 0 1px var(--royal); }
+.ack-mode-option input[type="radio"] { margin: 0; width: 18px; height: 18px; accent-color: var(--royal); flex: none; }
+.ack-mode-text { display: flex; flex-direction: column; min-width: 0; }
+.ack-mode-title { font-weight: 800; font-size: 13.5px; color: var(--navy); }
+.ack-mode-sub { font-size: 11.5px; color: var(--muted, #667085); line-height: 1.35; word-break: keep-all; }
 /* v1.2.23(추가): 회차별 1줄 컴팩트 행 (시각순) */
 .round-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 .round-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-top: 1px dashed var(--line); background: transparent; padding: 7px 2px; text-align: left; cursor: pointer; color: inherit; font: inherit; }

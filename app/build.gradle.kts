@@ -13,8 +13,8 @@ android {
         applicationId = "com.namwon.safetycheck"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.2.23"
+        versionCode = 37
+        versionName = "1.2.24"
         vectorDrawables {
             useSupportLibrary = true
         }

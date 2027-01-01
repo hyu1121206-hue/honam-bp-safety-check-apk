@@ -1423,15 +1423,21 @@ class SafetyRepository(private val appContext: Context? = null) {
         awaitClose { reg.remove() }
     }
 
-    /** 차량 — 타이핑 확인 완료(내 대상 항목만 pending → acked · ackedAt · ackText) */
-    suspend fun ackUrgentMessage(msgId: String, vehicleId: String, ackRawInput: String): Result<Unit> = runCatching {
+    /** 차량 — 확인 완료(내 대상 항목만 pending → acked · ackedAt · ackText)
+     *  v1.2.24: buttonMode=true(간편 확인)이면 문구 검증 없이 ackText = "버튼 확인", 아니면 문구 일치 검증 후 입력 원문 저장 */
+    suspend fun ackUrgentMessage(msgId: String, vehicleId: String, ackRawInput: String, buttonMode: Boolean = false): Result<Unit> = runCatching {
         if (msgId.isBlank() || vehicleId.isBlank()) error("긴급 메시지 정보가 없습니다.")
-        if (!UrgentMessage.isAckValid(ackRawInput)) error("안내 문구를 정확히 입력해야 [확인 완료]를 누를 수 있습니다.")
+        val ackText = if (buttonMode) {
+            UrgentMessage.ACK_TEXT_BUTTON
+        } else {
+            if (!UrgentMessage.isAckValid(ackRawInput)) error("안내 문구를 정확히 입력해야 [확인 완료]를 누를 수 있습니다.")
+            ackRawInput.trim()
+        }
         col("urgent_messages").document(msgId).update(
             mapOf(
                 "targets.$vehicleId.status" to "acked",
                 "targets.$vehicleId.ackedAt" to System.currentTimeMillis(),
-                "targets.$vehicleId.ackText" to ackRawInput.trim(),
+                "targets.$vehicleId.ackText" to ackText,
             )
         ).await()
     }
@@ -1469,10 +1475,12 @@ class SafetyRepository(private val appContext: Context? = null) {
         col("urgent_messages").document(msgId).delete().await()
     }
 
-    /** 관리자·소팀장 — 긴급 메시지 즉시 발송: 소팀(branchId)마다 urgent_messages 문서 1개 생성 */
+    /** 관리자·소팀장 — 긴급 메시지 즉시 발송: 소팀(branchId)마다 urgent_messages 문서 1개 생성
+     *  v1.2.24: ackMode — "button"(간편 확인) | "text"(문구 입력 확인 · 기본값) */
     suspend fun createUrgentMessage(
         session: Session, titleInput: String, bodyInput: String,
         vehicles: List<Pair<String, String>>,  // (vehicleId, branchId)
+        ackModeInput: String = UrgentMessage.ACK_MODE_TEXT,
     ): Result<List<String>> = runCatching {
         val body = bodyInput.trim()
         if (body.isEmpty()) error("안전 문구 본문을 입력하세요.")
@@ -1484,6 +1492,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         if (session.role == Role.BRANCH_MANAGER && grouped.keys.any { it != (session.branchId ?: "") }) error("자기 소팀 차량만 발송할 수 있습니다.")
         val now = System.currentTimeMillis()
         val dateKey = TimeUtils.kstDateOfMs(now)
+        val ackMode = UrgentMessage.normalizeAckMode(ackModeInput)
         val out = mutableListOf<String>()
         for ((bid, ids) in grouped) {
             val targets = ids.associateWith {
@@ -1497,6 +1506,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "createdByBranchId" to (session.branchId ?: ""),
                 "createdAt" to now, "dateKey" to dateKey, "deleted" to false,
                 "maxSends" to 10, "intervalMs" to 180000L,
+                "ackMode" to ackMode,
             )
             out += col("urgent_messages").add(data).await().id
         }

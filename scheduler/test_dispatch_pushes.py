@@ -765,6 +765,55 @@ class UrgentMessageTest(_BaseTest):
         self.assertEqual(dp.decide_urgent_send({"status": "pending", "sendCount": 1, "lastSentAt": 1000}, 180999, 10, 180000), "skip")
         self.assertEqual(dp.decide_urgent_send({"status": "pending", "sendCount": 1, "lastSentAt": 1000}, 181000, 10, 180000), "send")
 
+    # ---------- v1.2.24: 확인 방식 2종(ackMode) ----------
+    def test_button_mode_push_text_uses_button_hint(self):
+        self.db.get("urgent_messages", "u1")["ackMode"] = "button"
+        self.run_at("09:00")
+        sends = self.urgent_sends()
+        self.assertEqual(len(sends), 1)
+        s = sends[0]
+        self.assertEqual(s["title"], "🚨 긴급 안전 메시지 (1/10회)")
+        self.assertTrue(s["body"].endswith(" · 확인 완료 버튼을 눌러 주세요"))
+        self.assertNotIn("입력 필요", s["body"])
+        # 2회차도 같은 버튼 안내
+        self.sent.clear()
+        self.run_at("09:03")
+        sends2 = self.urgent_sends()
+        self.assertEqual(len(sends2), 1)
+        self.assertTrue(sends2[0]["body"].endswith(" · 확인 완료 버튼을 눌러 주세요"))
+        # 버튼 확인(acked)되면 반복 푸시 중단
+        self.sent.clear()
+        self.db.get("urgent_messages", "u1")["targets"]["v1"]["status"] = "acked"
+        self.run_at("09:06")
+        self.assertEqual(len(self.urgent_sends()), 0)
+
+    def test_text_mode_and_missing_ack_mode_use_typing_hint(self):
+        self.db.get("urgent_messages", "u1")["ackMode"] = "text"
+        self.run_at("09:00")
+        sends = self.urgent_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertTrue(sends[0]["body"].endswith("확인했습니다 안전하게 근무하겠습니다 입력 필요"))
+        self.assertNotIn("버튼을 눌러 주세요", sends[0]["body"])
+        # ackMode 필드가 없는 기존 문서 → text 와 동일
+        self.sent.clear()
+        del self.db.get("urgent_messages", "u1")["ackMode"]
+        self.run_at("09:03")
+        sends2 = self.urgent_sends()
+        self.assertEqual(len(sends2), 1)
+        self.assertTrue(sends2[0]["body"].endswith("확인했습니다 안전하게 근무하겠습니다 입력 필요"))
+
+    def test_ack_mode_hint_helper(self):
+        self.assertEqual(dp.urgent_ack_hint({}), dp.URGENT_ACK_HINT)
+        self.assertEqual(dp.urgent_ack_hint({"ackMode": "text"}), dp.URGENT_ACK_HINT)
+        self.assertEqual(dp.urgent_ack_hint({"ackMode": "weird"}), dp.URGENT_ACK_HINT)
+        self.assertEqual(dp.urgent_ack_hint({"ackMode": "button"}), dp.URGENT_ACK_HINT_BUTTON)
+        self.assertEqual(dp.urgent_ack_hint({"ackMode": "BUTTON"}), dp.URGENT_ACK_HINT_BUTTON)
+        self.assertEqual(dp.URGENT_ACK_HINT_BUTTON, "확인 완료 버튼을 눌러 주세요")
+        self.assertEqual(
+            dp.build_urgent_push_text({"body": "", "ackMode": "button"}, 2, 10),
+            ("🚨 긴급 안전 메시지 (2/10회)", "호남안전ON 긴급 안전 메시지 · 확인 완료 버튼을 눌러 주세요"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

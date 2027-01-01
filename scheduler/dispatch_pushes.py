@@ -104,6 +104,8 @@ def update_notice_title(latest_version):
 # v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 간격 · 최대 10회 · 확인(acked) 시 즉시 중단)
 URGENT_TITLE_PREFIX = "🚨 긴급 안전 메시지"
 URGENT_ACK_HINT = "확인했습니다 안전하게 근무하겠습니다 입력 필요"
+# v1.2.24: 확인 방식 2종 — ackMode == "button"(간편 확인) 이면 버튼 안내, 그 외("text"·필드 없음)는 기존 문구 입력 안내
+URGENT_ACK_HINT_BUTTON = "확인 완료 버튼을 눌러 주세요"
 URGENT_CLICK_URL = "https://honam-safety-on.web.app/app/?mode=vehicle&go=urgent"
 URGENT_CHANNEL_ID = CHANNEL_ID  # 재난문자급 긴급 알림 채널
 DEFAULT_URGENT_MAX_SENDS = 10
@@ -763,11 +765,18 @@ def summarize_urgent_body(body_text, limit=URGENT_BODY_SUMMARY_LIMIT):
     return s[: max(1, limit - 1)].rstrip() + "…"
 
 
+def urgent_ack_hint(message):
+    """v1.2.24: 확인 방식별 푸시 본문 끝 안내 — ackMode == "button" 이면 버튼 확인, 아니면 문구 입력."""
+    mode = str((message or {}).get("ackMode") or "text").strip().lower()
+    return URGENT_ACK_HINT_BUTTON if mode == "button" else URGENT_ACK_HINT
+
+
 def build_urgent_push_text(message, round_no, max_sends):
-    """긴급 푸시 제목/본문 — 제목: 🚨 긴급 안전 메시지 (n/10회), 본문: 문구 요약 + 확인 문구 입력 안내."""
+    """긴급 푸시 제목/본문 — 제목: 🚨 긴급 안전 메시지 (n/10회), 본문: 문구 요약 + 확인 방식별 안내(버튼/문구 입력)."""
     summary = summarize_urgent_body(message.get("body") or "")
+    hint = urgent_ack_hint(message)
     title = f"{URGENT_TITLE_PREFIX} ({round_no}/{max_sends}회)"
-    body = f"{summary} · {URGENT_ACK_HINT}" if summary else f"{APP_NAME} 긴급 안전 메시지 · {URGENT_ACK_HINT}"
+    body = f"{summary} · {hint}" if summary else f"{APP_NAME} 긴급 안전 메시지 · {hint}"
     return title, body
 
 

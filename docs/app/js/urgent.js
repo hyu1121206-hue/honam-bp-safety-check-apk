@@ -2,7 +2,7 @@
 //  · 권한: 소팀장 = 자기 소팀 차량만 선택·발송·조회·삭제 / 본부·마스터 = 전체 소팀·전체 차량
 //  · 발송 → Firestore urgent_messages/{id} 생성 → 워커(dispatch_pushes.py)가 즉시 1회차 푸시 · 확인 전까지 3분 간격 최대 10회
 //  · [즉시발송처리 결과] 일별 조회 · 대상 차량별 확인 상태 · [삭제](확인 팝업 → 반복 푸시 즉시 중단)
-import { DEFAULT_URGENT_TITLE, URGENT_MAX_SENDS } from "./config.js";
+import { DEFAULT_URGENT_TITLE, URGENT_MAX_SENDS, URGENT_ACK_TEXT } from "./config.js";
 import {
   el, clear, card, banner, button, Pill, toast, confirmDialog, field,
   dayLabel, today, plusDays, minusDay, formatStampSec, formatClock, vehicleTitle,
@@ -31,6 +31,8 @@ export async function renderUrgentSendTab(host, { session, onlyBranchId = null, 
   const state = {
     branches: [], vehicles: [], selected: new Set(), branchFilter: "all",
     title: "", body: "", loading: true, message: null, info: null, busy: false,
+    // v1.2.24: 확인 방식 — "button"(간편 확인: 버튼만) | "text"(문구 입력 확인 · 기본값)
+    ackMode: "text",
   };
   const rootEl = el("div", {});
   host.appendChild(rootEl);
@@ -96,18 +98,20 @@ export async function renderUrgentSendTab(host, { session, onlyBranchId = null, 
     const targetVehicles = state.vehicles.filter((v) => state.selected.has(v.id));
     const names = targetVehicles.map((v) => vehicleTitle(v)).slice(0, 8).join(", ");
     const more = targetVehicles.length > 8 ? ` 외 ${targetVehicles.length - 8}대` : "";
+    const ackMode = state.ackMode === "button" ? "button" : "text";
+    const ackModeLabel = ackMode === "button" ? "간편 확인 (버튼만 눌러 확인)" : "문구 입력 확인 (\"확인했습니다 안전하게 근무하겠습니다\" 입력)";
     const ok = await confirmDialog(
       "🚨 긴급 메시지 즉시 발송",
-      `대상 차량 ${ids.length}대: ${names}${more}\n\n제목: ${titleText}\n\n문구: ${bodyText}\n\n발송하면 차량 앱에 닫을 수 없는 긴급 팝업이 뜨고, 차량이 [확인 완료]를 누르기 전까지 3분 간격으로 최대 ${URGENT_MAX_SENDS}회 반복 알림이 발송됩니다. 지금 발송할까요?`,
+      `대상 차량 ${ids.length}대: ${names}${more}\n\n제목: ${titleText}\n\n문구: ${bodyText}\n\n확인 방식: ${ackModeLabel}\n\n발송하면 차량 앱에 닫을 수 없는 긴급 팝업이 뜨고, 차량이 [확인 완료]를 누르기 전까지 3분 간격으로 최대 ${URGENT_MAX_SENDS}회 반복 알림이 발송됩니다. 지금 발송할까요?`,
       { okLabel: "🚨 즉시 발송", danger: true }
     );
     if (!ok) return;
     state.busy = true; state.message = null; state.info = null; render();
     const branchIds = [...new Set(targetVehicles.map((v) => v.branchId).filter(Boolean))];
-    const r = await core.createUrgentMessage(session, { title: titleText, body: bodyText, targetVehicleIds: ids, branchIds, vehicles: targetVehicles.map((v) => ({ id: v.id, branchId: v.branchId })) });
+    const r = await core.createUrgentMessage(session, { title: titleText, body: bodyText, targetVehicleIds: ids, branchIds, vehicles: targetVehicles.map((v) => ({ id: v.id, branchId: v.branchId })), ackMode });
     state.busy = false;
     if (r.ok) {
-      state.selected = new Set(); state.title = ""; state.body = "";
+      state.selected = new Set(); state.title = ""; state.body = ""; state.ackMode = "text";
       state.info = `긴급 안전 메시지를 발송했습니다. 곧 1회차 푸시가 발송되며, 확인 전까지 3분 간격 최대 ${URGENT_MAX_SENDS}회 반복됩니다. 진행 상황은 [즉시발송처리 결과] 탭에서 확인하세요.`;
       toast("긴급 안전 메시지를 발송했습니다.", "ok");
     } else {
@@ -120,7 +124,7 @@ export async function renderUrgentSendTab(host, { session, onlyBranchId = null, 
     if (!isAlive()) return;
     clear(rootEl);
     rootEl.appendChild(el("div", { class: "title", text: "🚨 긴급 발송" }));
-    rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 차량에게 지금 바로 긴급 안전 메시지를 보냅니다. 차량 앱에는 닫을 수 없는 긴급 팝업이 자동으로 뜨고, 차량이 '확인했습니다 안전하게 근무하겠습니다'를 직접 입력해 [확인 완료]를 누를 때까지 3분 간격으로 최대 10회 반복 알림이 발송됩니다." }));
+    rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 차량에게 지금 바로 긴급 안전 메시지를 보냅니다. 차량 앱에는 닫을 수 없는 긴급 팝업이 자동으로 뜨고, 차량이 [확인 완료]를 누를 때까지 3분 간격으로 최대 10회 반복 알림이 발송됩니다." }));
     if (state.message) rootEl.appendChild(banner(state.message, "error"));
     if (state.info) rootEl.appendChild(banner(state.info, "ok"));
     if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
@@ -194,7 +198,30 @@ export async function renderUrgentSendTab(host, { session, onlyBranchId = null, 
     bodyIn.value = state.body;
     bodyIn.addEventListener("input", () => { state.body = bodyIn.value; });
     form.appendChild(el("div", { class: "mt6" }, [field("③ 안전 문구 본문 (필수 · 최대 500자)", bodyIn)]));
-    form.appendChild(el("div", { class: "small muted", text: `푸시 알림에는 본문 요약과 함께 "확인했습니다 안전하게 근무하겠습니다 입력 필요" 안내가 표시됩니다.` }));
+    form.appendChild(el("div", { class: "small muted", text: state.ackMode === "button"
+      ? `푸시 알림에는 본문 요약과 함께 "확인 완료 버튼을 눌러 주세요" 안내가 표시됩니다.`
+      : `푸시 알림에는 본문 요약과 함께 "확인했습니다 안전하게 근무하겠습니다 입력 필요" 안내가 표시됩니다.` }));
+
+    // ---- ④ 확인 방식 선택 (v1.2.24 · 2종 라디오 · 기본값 text) ----
+    form.appendChild(el("div", { class: "field-label mt10", style: { margin: 0 }, text: "④ 차량 확인 방식" }));
+    const ackModeBox = el("div", { class: "ack-mode-list mt6", role: "radiogroup", "aria-label": "차량 확인 방식" });
+    [
+      { value: "button", title: "간편 확인", sub: " (버튼만 눌러 확인)" },
+      { value: "text", title: "문구 입력 확인", sub: ` ("${URGENT_ACK_TEXT}" 입력)` },
+    ].forEach((opt) => {
+      const checked = state.ackMode === opt.value;
+      const radio = el("input", { type: "radio", name: "urgentAckMode", value: opt.value, checked });
+      radio.addEventListener("change", () => { if (radio.checked) { state.ackMode = opt.value; render(); } });
+      ackModeBox.appendChild(el("label", { class: `ack-mode-option${checked ? " selected" : ""}` }, [
+        radio,
+        el("span", { class: "ack-mode-text" }, [
+          el("span", { class: "ack-mode-title", text: opt.title }),
+          el("span", { class: "ack-mode-sub", text: opt.sub }),
+        ]),
+      ]));
+    });
+    form.appendChild(ackModeBox);
+    form.appendChild(el("div", { class: "small muted mt6", text: "※ 로그아웃된 차량은 푸시 토큰이 남아 있으면 알림은 가지만, 로그인 후 팝업을 확인할 수 있습니다." }));
 
     const sendBtn = el("button", {
       type: "button", class: "btn btn-danger btn-block btn-big mt10",
@@ -287,7 +314,7 @@ export async function renderUrgentResultsTab(host, { session, onlyBranchId = nul
     clear(rootEl);
     const tNow = kstToday();
     rootEl.appendChild(el("div", { class: "title", text: "즉시발송처리 결과" }));
-    rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜에 발송한 긴급 안전 메시지와 차량별 확인 상태를 보여줍니다. 차량이 문구를 직접 입력해 [확인 완료]를 누르면 즉시 '✅ 확인 완료'로 바뀌고 반복 푸시가 중단됩니다. [삭제]는 확인 팝업 후 진행 중인 반복 푸시까지 즉시 중단합니다." }));
+    rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜에 발송한 긴급 안전 메시지와 차량별 확인 상태를 보여줍니다. 차량이 [확인 완료]를 누르면 즉시 '✅ 확인 완료'로 바뀌고 반복 푸시가 중단됩니다. 카드의 [버튼 확인]/[문구 입력] 배지는 그 메시지의 확인 방식입니다. [삭제]는 확인 팝업 후 진행 중인 반복 푸시까지 즉시 중단합니다." }));
     // ---- 날짜 선택기 (◀ 이전날 · 달력 · 다음날 ▶ · 오늘, 기본 오늘 KST) ----
     const dateIn = el("input", {
       type: "date", class: "input", value: state.date, "aria-label": "즉시발송처리 결과 날짜 선택",
@@ -314,7 +341,7 @@ export async function renderUrgentResultsTab(host, { session, onlyBranchId = nul
       const done = m.totalCount > 0 && m.ackedCount >= m.totalCount;
       const c = card(
         el("div", { class: "row row-between" }, [
-          el("div", { class: "row row-wrap" }, [Pill.red("🚨 긴급"), Pill.green(`확인 ${m.ackedCount}/${m.totalCount}명`), done ? Pill.green("전체 확인 완료") : Pill.amber("확인 대기 중")]),
+          el("div", { class: "row row-wrap" }, [Pill.red("🚨 긴급"), Pill.green(`확인 ${m.ackedCount}/${m.totalCount}명`), done ? Pill.green("전체 확인 완료") : Pill.amber("확인 대기 중"), Pill.gray(m.ackMode === "button" ? "버튼 확인" : "문구 입력")]),
           el("span", { class: "small muted", text: formatClock(m.createdAt) }),
         ]),
         el("div", { class: "small muted mt6", text: `발송 ${formatStampSec(m.createdAt)} · 보낸 사람: ${m.createdByName || "-"} (${roleText(m.createdByRole)})` }),

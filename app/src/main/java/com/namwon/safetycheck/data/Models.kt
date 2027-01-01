@@ -459,7 +459,8 @@ data class UrgentTarget(
     val isAcked: Boolean get() = status == "acked"
 }
 
-/** v1.2.23: 긴급 안전 메시지 (urgent_messages/{msgId}) — 즉시 발송 · 타이핑 확인 · 3분×10회 반복 푸시 */
+/** v1.2.23: 긴급 안전 메시지 (urgent_messages/{msgId}) — 즉시 발송 · 타이핑/버튼 확인 · 3분×10회 반복 푸시
+ *  v1.2.24: ackMode — "button"(간편 확인: 버튼만) | "text"(문구 입력 확인 · 기본값, 필드 없음 포함) */
 data class UrgentMessage(
     val id: String,
     val title: String = "",
@@ -475,17 +476,25 @@ data class UrgentMessage(
     val deleted: Boolean = false,
     val maxSends: Int = 10,
     val intervalMs: Long = 180000L,
+    val ackMode: String = ACK_MODE_TEXT,
 ) {
     val totalCount: Int get() = targetVehicleIds.size
     val ackedCount: Int get() = targetVehicleIds.count { targets[it]?.isAcked == true }
+    /** v1.2.24: 간편 확인(버튼만 눌러 확인) 모드인지 */
+    val isButtonAck: Boolean get() = ackMode == ACK_MODE_BUTTON
     fun targetFor(vehicleId: String): UrgentTarget = targets[vehicleId] ?: UrgentTarget()
     fun isPendingFor(vehicleId: String): Boolean = !deleted && targets[vehicleId]?.isAcked == false
 
     companion object {
         const val ACK_TEXT = "확인했습니다 안전하게 근무하겠습니다"
+        const val ACK_TEXT_BUTTON = "버튼 확인"
+        const val ACK_MODE_BUTTON = "button"
+        const val ACK_MODE_TEXT = "text"
         /** 모든 공백 제거 후 비교 — 띄어쓰기 무관 */
         fun normalizeAck(input: String): String = input.filterNot { it.isWhitespace() }
         fun isAckValid(input: String): Boolean = normalizeAck(input) == normalizeAck(ACK_TEXT)
+        /** v1.2.24: 저장된 ackMode 정규화 — "button" 외에는 모두 "text" */
+        fun normalizeAckMode(raw: String?): String = if (raw == ACK_MODE_BUTTON) ACK_MODE_BUTTON else ACK_MODE_TEXT
 
         fun fromDoc(doc: DocumentSnapshot): UrgentMessage? = runCatching {
             val rawTargets = doc.get("targets") as? Map<*, *> ?: emptyMap<Any, Any>()
@@ -516,6 +525,7 @@ data class UrgentMessage(
                 deleted = doc.safeBool("deleted") ?: false,
                 maxSends = doc.safeLong("maxSends")?.toInt() ?: 10,
                 intervalMs = doc.safeLong("intervalMs") ?: 180000L,
+                ackMode = normalizeAckMode(doc.safeString("ackMode")),
             )
         }.getOrNull()
     }

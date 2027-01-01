@@ -9,10 +9,13 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.23";
+export const APP_VERSION = "1.2.24";
 
 // v1.2.23: 긴급 안전 메시지 — 즉시 발송 · 타이핑 확인 · 최대 10회 · 3분 간격 반복 푸시
 export const URGENT_ACK_TEXT = "확인했습니다 안전하게 근무하겠습니다";
+// v1.2.24: 긴급 발송 확인 방식 2종 — "button"(간편 확인: 버튼만 눌러 확인) | "text"(문구 입력 확인 · 기본값)
+export const URGENT_ACK_MODE_DEFAULT = "text";
+export const URGENT_ACK_BUTTON_TEXT = "버튼 확인";
 export const DEFAULT_URGENT_TITLE = "🚨 긴급 안전 메시지";
 export const URGENT_MAX_SENDS = 10;
 export const URGENT_INTERVAL_MS = 180000;

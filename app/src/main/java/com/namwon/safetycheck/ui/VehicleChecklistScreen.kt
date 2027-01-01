@@ -589,12 +589,14 @@ fun VehicleChecklistScreen(
     }
 
     // ==================== v1.2.23: 긴급 메시지 확인 완료 처리 ====================
+    //  v1.2.24: ackMode == "button"(간편 확인)이면 문구 입력 없이 [확인 완료]만 누르면 확인(ackText "버튼 확인")
     val confirmUrgent: (UrgentMessage) -> Unit = { msg ->
         val vid = vehicleId
-        if (!urgentAckBusy && vid != null && UrgentMessage.isAckValid(urgentAckInput)) {
+        val buttonMode = msg.isButtonAck
+        if (!urgentAckBusy && vid != null && (buttonMode || UrgentMessage.isAckValid(urgentAckInput))) {
             urgentAckBusy = true
             scope.launch {
-                val r = runCatching { repo.ackUrgentMessage(msg.id, vid, urgentAckInput) }.getOrNull()
+                val r = runCatching { repo.ackUrgentMessage(msg.id, vid, urgentAckInput, buttonMode) }.getOrNull()
                 urgentAckBusy = false
                 if (r?.isSuccess == true) {
                     urgentAckInput = ""
@@ -887,7 +889,8 @@ fun VehicleChecklistScreen(
     }
 }
 
-/* ======================= v1.2.23: 긴급 안전 메시지 자동 팝업(닫기 불가 · 타이핑 확인) ======================= */
+/* ======================= v1.2.23: 긴급 안전 메시지 자동 팝업(닫기 불가 · 타이핑/버튼 확인) =======================
+   v1.2.24: ackMode == "button"(간편 확인)이면 입력창 없이 [확인 완료] 버튼이 바로 활성화, "text"(기본)는 문구 입력 필요 */
 @Composable
 private fun UrgentMessagePopupHost(
     messages: List<UrgentMessage>,
@@ -897,7 +900,8 @@ private fun UrgentMessagePopupHost(
     onConfirm: (UrgentMessage) -> Unit,
 ) {
     val msg = messages.firstOrNull() ?: return
-    val valid = UrgentMessage.isAckValid(input)
+    val buttonMode = msg.isButtonAck
+    val valid = buttonMode || UrgentMessage.isAckValid(input)
     AlertDialog(
         // 확인 완료 전까지 닫을 수 없습니다 (뒤로가기·바깥 터치 무시)
         onDismissRequest = { },
@@ -936,34 +940,43 @@ private fun UrgentMessagePopupHost(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    "아래 문구를 직접 입력해야 확인 버튼이 켜집니다",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(6.dp))
-                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth()) {
+                if (buttonMode) {
+                    // v1.2.24: 간편 확인 — 입력창 없이 안내 1줄 + 바로 활성화된 [확인 완료] 버튼
                     Text(
-                        UrgentMessage.ACK_TEXT, color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(10.dp),
+                        "확인 후 아래 [확인 완료] 버튼을 눌러 주세요.",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("확인 문구 입력") },
-                    placeholder = { Text("여기에 직접 입력해 주세요") },
-                )
-                if (input.isNotBlank() && !valid) {
+                } else {
                     Text(
-                        "입력한 문구가 안내 문구와 다릅니다. 띄어쓰기는 상관없습니다.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        "아래 문구를 직접 입력해야 확인 버튼이 켜집니다",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            UrgentMessage.ACK_TEXT, color = MaterialTheme.colorScheme.onPrimary,
+                            fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("확인 문구 입력") },
+                        placeholder = { Text("여기에 직접 입력해 주세요") },
+                    )
+                    if (input.isNotBlank() && !valid) {
+                        Text(
+                            "입력한 문구가 안내 문구와 다릅니다. 띄어쓰기는 상관없습니다.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
         },

@@ -12,7 +12,7 @@ import {
   PHOTO_REQUIRED_WEATHERS, MAX_PHOTO_BASE64_CHARS, DEFAULT_APK_DOWNLOAD_URL,
   BUILT_IN_SAFETY_TEMPLATES, DEFAULT_CHECKLIST,
   INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS, MAX_INSPECTION_PHOTO_BASE64_CHARS,
-  APP_VERSION, URGENT_ACK_TEXT, DEFAULT_URGENT_TITLE, URGENT_MAX_SENDS, URGENT_INTERVAL_MS,
+  APP_VERSION, URGENT_ACK_TEXT, URGENT_ACK_BUTTON_TEXT, DEFAULT_URGENT_TITLE, URGENT_MAX_SENDS, URGENT_INTERVAL_MS,
 } from "./config.js";
 import {
   safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
@@ -1500,6 +1500,8 @@ export function parseUrgentMessage(id, d) {
     deleted: safeBool(d.deleted) === true,
     maxSends: Math.max(1, safeLong(d.maxSends) ?? 10),
     intervalMs: Math.max(1000, safeLong(d.intervalMs) ?? 180000),
+    // v1.2.24: 확인 방식 — "button"(간편 확인) | "text"(문구 입력). 필드가 없는 기존 문서는 "text" 로 간주
+    ackMode: safeStr(d.ackMode) === "button" ? "button" : "text",
   };
   m.totalCount = ids.length;
   m.ackedCount = ids.filter((vid) => targets[vid] && targets[vid].status === "acked").length;
@@ -1511,7 +1513,7 @@ export function parseUrgentMessage(id, d) {
  *  · 소팀장: 자기 지사 차량만(규칙이 강제) · 본부/마스터: 전체 차량 선택 가능
  *  · 워커(dispatch_pushes.py · cron-job.org 1분 주기)가 곧바로 1회차 푸시 발송 → 확인 전까지 3분 간격 최대 10회
  */
-export async function createUrgentMessage(session, { title, body, targetVehicleIds, branchIds, vehicles } = {}) {
+export async function createUrgentMessage(session, { title, body, targetVehicleIds, branchIds, vehicles, ackMode } = {}) {
   try {
     if (!session || !session.role) throw new Error("로그인 정보가 없습니다.");
     const text = String(body || "").trim();
@@ -1537,6 +1539,8 @@ export async function createUrgentMessage(session, { title, body, targetVehicleI
     }
     const now = Date.now();
     const dateKey = kstDateStr(new Date());
+    // v1.2.24: 확인 방식 — "button" | "text"(기본값 · 그 외 값은 text 로 안전 처리)
+    const ackModeValue = ackMode === "button" ? "button" : "text";
     const createdIds = [];
     for (const [bid, vids] of groups) {
       const targets = {};
@@ -1547,6 +1551,7 @@ export async function createUrgentMessage(session, { title, body, targetVehicleI
         createdByBranchId: session.branchId || "",
         createdAt: now, dateKey, deleted: false,
         maxSends: URGENT_MAX_SENDS, intervalMs: URGENT_INTERVAL_MS,
+        ackMode: ackModeValue,
       };
       const ref = await addDoc(collection(db, "urgent_messages"), data);
       createdIds.push(ref.id);
@@ -1591,12 +1596,14 @@ export function observeUrgentMessagesForManager(dateKey, branchId, cb, onError) 
   );
 }
 
-/** 차량 — 타이핑 확인 완료: 내 차량 대상 상태를 acked · ackedAt · ackText(입력 원문) 로 저장(규칙: 본인 것만 허용) */
-export async function ackUrgentMessage(msgId, vehicleId, ackRawInput) {
+/** 차량 — 확인 완료: 내 차량 대상 상태를 acked · ackedAt · ackText 로 저장(규칙: 본인 것만 허용)
+ *  v1.2.24: ackMode === "button" 이면 문구 검증 없이 ackText = "버튼 확인", "text"(기본)는 문구 일치 검증 후 입력 원문 저장 */
+export async function ackUrgentMessage(msgId, vehicleId, ackRawInput, ackMode = "text") {
   try {
     if (!msgId || !vehicleId) throw new Error("긴급 메시지 정보가 없습니다.");
-    const raw = String(ackRawInput || "").trim();
-    if (!isUrgentAckValid(raw)) throw new Error("안내 문구를 정확히 입력해야 [확인 완료]를 누를 수 있습니다.");
+    const isButton = ackMode === "button";
+    const raw = isButton ? URGENT_ACK_BUTTON_TEXT : String(ackRawInput || "").trim();
+    if (!isButton && !isUrgentAckValid(raw)) throw new Error("안내 문구를 정확히 입력해야 [확인 완료]를 누를 수 있습니다.");
     await updateDoc(doc(db, "urgent_messages", msgId), {
       [`targets.${vehicleId}.status`]: "acked",
       [`targets.${vehicleId}.ackedAt`]: Date.now(),

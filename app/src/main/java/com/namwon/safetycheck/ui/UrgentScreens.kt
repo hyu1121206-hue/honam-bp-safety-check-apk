@@ -20,6 +20,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +70,8 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
     var branchFilter by remember { mutableStateOf("all") }
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
+    // v1.2.24: 확인 방식 — "button"(간편 확인: 버튼만) | "text"(문구 입력 확인 · 기본값)
+    var ackMode by remember { mutableStateOf(UrgentMessage.ACK_MODE_TEXT) }
     var message by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -104,7 +107,7 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
     ) {
         Text("🚨 긴급 발송", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = UrgentRed)
         Text(
-            "선택한 차량에게 지금 바로 긴급 안전 메시지를 보냅니다. 차량 앱에는 닫을 수 없는 긴급 팝업이 자동으로 뜨고, '확인했습니다 안전하게 근무하겠습니다'를 직접 입력해 [확인 완료]를 누를 때까지 3분 간격으로 최대 10회 반복 알림이 발송됩니다.",
+            "선택한 차량에게 지금 바로 긴급 안전 메시지를 보냅니다. 차량 앱에는 닫을 수 없는 긴급 팝업이 자동으로 뜨고, 차량이 [확인 완료]를 누를 때까지 3분 간격으로 최대 10회 반복 알림이 발송됩니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -207,7 +210,39 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "푸시 알림에는 본문 요약과 함께 \"확인했습니다 안전하게 근무하겠습니다 입력 필요\" 안내가 표시됩니다.",
+            if (ackMode == UrgentMessage.ACK_MODE_BUTTON) "푸시 알림에는 본문 요약과 함께 \"확인 완료 버튼을 눌러 주세요\" 안내가 표시됩니다."
+            else "푸시 알림에는 본문 요약과 함께 \"확인했습니다 안전하게 근무하겠습니다 입력 필요\" 안내가 표시됩니다.",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        // ---- ④ 차량 확인 방식 선택 (v1.2.24 · 2종 라디오 · 기본값 text) ----
+        Text("④ 차량 확인 방식", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(4.dp))
+        SectionCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { ackMode = UrgentMessage.ACK_MODE_BUTTON },
+            ) {
+                RadioButton(selected = ackMode == UrgentMessage.ACK_MODE_BUTTON, onClick = { ackMode = UrgentMessage.ACK_MODE_BUTTON })
+                Column(Modifier.weight(1f)) {
+                    Text("간편 확인", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("(버튼만 눌러 확인)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { ackMode = UrgentMessage.ACK_MODE_TEXT },
+            ) {
+                RadioButton(selected = ackMode == UrgentMessage.ACK_MODE_TEXT, onClick = { ackMode = UrgentMessage.ACK_MODE_TEXT })
+                Column(Modifier.weight(1f)) {
+                    Text("문구 입력 확인", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("(\"${UrgentMessage.ACK_TEXT}\" 입력)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "※ 로그아웃된 차량은 푸시 토큰이 남아 있으면 알림은 가지만, 로그인 후 팝업을 확인할 수 있습니다.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
@@ -225,6 +260,8 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
         val names = targetVehicles.take(8).joinToString(", ") { it.displayTitle } +
             if (targetVehicles.size > 8) " 외 ${targetVehicles.size - 8}대" else ""
         val titleText = title.trim().ifBlank { "🚨 긴급 안전 메시지" }
+        val ackModeLabel = if (ackMode == UrgentMessage.ACK_MODE_BUTTON) "간편 확인 (버튼만 눌러 확인)"
+            else "문구 입력 확인 (\"${UrgentMessage.ACK_TEXT}\" 입력)"
         AlertDialog(
             onDismissRequest = { if (!busy) confirmOpen = false },
             title = { Text("🚨 긴급 메시지 즉시 발송", fontWeight = FontWeight.Bold) },
@@ -233,6 +270,8 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
                     Text("대상 차량 ${selected.size}대: $names", fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text("제목: $titleText", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text("확인 방식: $ackModeLabel", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(6.dp))
                     Surface(shape = RoundedCornerShape(10.dp), color = UrgentBg, modifier = Modifier.fillMaxWidth()) {
                         Text(body.trim(), color = UrgentFg, fontWeight = FontWeight.Bold, modifier = Modifier.padding(10.dp))
@@ -253,11 +292,11 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
                         busy = true
                         scope.launch {
                             val pairs = vehicles.filter { it.id in selected }.map { it.id to it.branchId }
-                            val r = runCatching { repo.createUrgentMessage(session, title, body, pairs) }.getOrNull()
+                            val r = runCatching { repo.createUrgentMessage(session, title, body, pairs, ackMode) }.getOrNull()
                             busy = false
                             confirmOpen = false
                             if (r?.isSuccess == true) {
-                                selected = emptySet(); title = ""; body = ""
+                                selected = emptySet(); title = ""; body = ""; ackMode = UrgentMessage.ACK_MODE_TEXT
                                 message = null
                                 info = "긴급 안전 메시지를 발송했습니다. 곧 1회차 푸시가 발송되며, 확인 전까지 3분 간격 최대 10회 반복됩니다. 진행 상황은 [즉시발송처리 결과] 탭에서 확인하세요."
                             } else {
@@ -305,7 +344,7 @@ fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: Str
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("즉시발송처리 결과", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
         Text(
-            "선택한 날짜에 발송한 긴급 안전 메시지와 차량별 확인 상태입니다. 차량이 문구를 직접 입력해 [확인 완료]를 누르면 즉시 '✅ 확인 완료'로 바뀌고 반복 푸시가 중단됩니다. [삭제]는 확인 팝업 후 반복 푸시까지 즉시 중단합니다.",
+            "선택한 날짜에 발송한 긴급 안전 메시지와 차량별 확인 상태입니다. 차량이 [확인 완료]를 누르면 즉시 '✅ 확인 완료'로 바뀌고 반복 푸시가 중단됩니다. 카드의 [버튼 확인]/[문구 입력] 배지는 그 메시지의 확인 방식입니다. [삭제]는 확인 팝업 후 반복 푸시까지 즉시 중단합니다.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
@@ -334,6 +373,8 @@ fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: Str
                     val done = m.totalCount > 0 && m.ackedCount >= m.totalCount
                     StatusPill("확인 ${m.ackedCount}/${m.totalCount}명", if (done) PillGreenBg else PillAmberBg, if (done) PillGreenFg else PillAmberFg)
                     if (done) StatusPill("전체 확인 완료", PillGreenBg, PillGreenFg) else StatusPill("확인 대기 중", PillAmberBg, PillAmberFg)
+                    // v1.2.24: 발송 방식 배지 — 버튼 확인 / 문구 입력
+                    StatusPill(if (m.isButtonAck) "버튼 확인" else "문구 입력", PillGrayBg, PillGrayFg)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
