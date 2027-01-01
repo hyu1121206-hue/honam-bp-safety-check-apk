@@ -43,16 +43,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -140,7 +142,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** v1.2.0: 차량 화면 탭 (홈 · 안전체크 · 정기점검 3종 · 안전뉴스 · ⚠️ 중대재해 · 제출기록) — v1.2.25 중대재해 탭 추가 */
+/** v1.2.0: 차량 화면 탭 (홈 · 안전체크 · 정기점검 3종 · 안전뉴스 · ⚠️ 중대재해 · 제출기록) — v1.2.25 중대재해 탭 추가
+ *  v1.2.30: 상단 가로 스크롤 탭 바 → 하단 고정 내비 5탭(홈 · 안전체크 · 뉴스 · 정기점검 · 제출기록) + 상단 세부 탭.
+ *   잎 탭(enum 값)은 그대로 유지하고, 하단 그룹(VehicleNavGroups)으로 묶어 이동합니다. */
 private enum class VehicleTab(val label: String, val icon: String) {
     HOME("홈", "🏠"),
     CHECK("안전체크", "✅"),
@@ -150,6 +154,45 @@ private enum class VehicleTab(val label: String, val icon: String) {
     NEWS("안전뉴스", "📺"),
     DISASTER("중대재해", "⚠️"),
     HISTORY("제출기록", "📋"),
+}
+
+/** v1.2.30: 대원(차량) 하단 고정 내비 5탭 — 관리자 AppBottomNav/AppSubTabRow 와 같은 컴포넌트·디자인·동작(가로 스크롤 0)
+ *  · 홈 · 안전체크 · 뉴스(안전뉴스 · 중대재해) · 정기점검(블랙박스 · 사다리 · 차량용 소화기) · 제출기록
+ *  · 세부 탭이 있는 그룹(뉴스 · 정기점검)만 상단 AppSubTabRow 를 표시하고 그룹별 마지막 선택을 기억합니다. */
+private val VehicleNavGroups = listOf(
+    NavGroup("home", "홈", Icons.Default.Home, emptyList()),
+    NavGroup("check", "안전체크", Icons.Default.CheckCircle, emptyList()),
+    NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
+    NavGroup("inspect", "정기점검", Icons.Default.Build, listOf(SubTabItem("inspect_blackbox", "블랙박스 점검"), SubTabItem("inspect_ladder", "사다리 점검"), SubTabItem("inspect_extinguisher", "차량용 소화기 점검"))),
+    NavGroup("history", "제출기록", Icons.Default.DateRange, emptyList()),
+)
+
+private fun vehicleTabKey(tab: VehicleTab): String = when (tab) {
+    VehicleTab.HOME -> "home"
+    VehicleTab.CHECK -> "check"
+    VehicleTab.NEWS -> "news"
+    VehicleTab.DISASTER -> "disaster"
+    VehicleTab.INSPECT_BLACKBOX -> "inspect_blackbox"
+    VehicleTab.INSPECT_LADDER -> "inspect_ladder"
+    VehicleTab.INSPECT_EXTINGUISHER -> "inspect_extinguisher"
+    VehicleTab.HISTORY -> "history"
+}
+
+private fun vehicleTabOfKey(key: String): VehicleTab = when (key) {
+    "home" -> VehicleTab.HOME
+    "check" -> VehicleTab.CHECK
+    "news" -> VehicleTab.NEWS
+    "disaster" -> VehicleTab.DISASTER
+    "inspect_blackbox" -> VehicleTab.INSPECT_BLACKBOX
+    "inspect_ladder" -> VehicleTab.INSPECT_LADDER
+    "inspect_extinguisher" -> VehicleTab.INSPECT_EXTINGUISHER
+    "history" -> VehicleTab.HISTORY
+    else -> VehicleTab.HOME
+}
+
+private fun vehicleGroupOf(tab: VehicleTab): NavGroup {
+    val key = vehicleTabKey(tab)
+    return VehicleNavGroups.firstOrNull { g -> g.key == key || g.subs.any { it.key == key } } ?: VehicleNavGroups[0]
 }
 
 private data class VehicleLoad(
@@ -228,6 +271,9 @@ fun VehicleChecklistScreen(
     var branchName by remember { mutableStateOf("") }
 
     var tab by remember { mutableStateOf(if (openDisasterOnStart) VehicleTab.DISASTER else VehicleTab.HOME) }
+    // v1.2.30: 하단 내비 그룹별 마지막으로 보던 잎 탭 기억 (예: 뉴스→중대재해, 정기점검→사다리 점검)
+    var lastTabByGroup by remember { mutableStateOf<Map<String, VehicleTab>>(emptyMap()) }
+    LaunchedEffect(tab) { lastTabByGroup = lastTabByGroup + (vehicleGroupOf(tab).key to tab) }
     // 회차 다이얼로그: 열려 있는 회차의 key(docId) — null 이면 닫힘
     var dialogRoundKey by remember { mutableStateOf<String?>(null) }
     var dialogStartEdit by remember { mutableStateOf(false) }
@@ -663,6 +709,14 @@ fun VehicleChecklistScreen(
         return
     }
 
+    // v1.2.30: 하단 고정 내비 5탭 + 상단 세부 탭 (관리자 화면과 동일한 Components 의 AppBottomNav / AppSubTabRow)
+    val currentGroup = vehicleGroupOf(tab)
+    fun selectGroup(groupKey: String) {
+        if (groupKey == currentGroup.key) return
+        val g = VehicleNavGroups.firstOrNull { it.key == groupKey } ?: VehicleNavGroups[0]
+        val target = lastTabByGroup[groupKey] ?: if (g.subs.isNotEmpty()) vehicleTabOfKey(g.subs.first().key) else vehicleTabOfKey(g.key)
+        tab = target
+    }
     Scaffold(
         topBar = {
             Column {
@@ -672,9 +726,12 @@ fun VehicleChecklistScreen(
                     onLogout = onLogout,
                     logoutLabel = logoutLabel,
                 )
-                VehicleTabBar(tab = tab, onSelect = { tab = it })
+                AppSubTabRow(currentGroup.subs, vehicleTabKey(tab)) { key -> tab = vehicleTabOfKey(key) }
             }
-        }
+        },
+        bottomBar = {
+            AppBottomNav(VehicleNavGroups, currentGroup.key) { key -> selectGroup(key) }
+        },
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner)) {
             MessageBanner(message)
@@ -1042,36 +1099,7 @@ private fun UrgentMessagePopupHost(
     )
 }
 
-/* ======================= 상단 7개 탭 바 (가로 스크롤 LazyRow 칩 바) ======================= */
-@Composable
-private fun VehicleTabBar(tab: VehicleTab, onSelect: (VehicleTab) -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(VehicleTab.values().toList()) { t ->
-                val selected = tab == t
-                val text = if (t.label.endsWith("점검")) t.label else "${t.icon} ${t.label}"
-                Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onSelect(t) },
-                ) {
-                    Text(
-                        text,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-}
+/* v1.2.30: 기존 상단 가로 스크롤 탭 바(VehicleTabBar)는 관리자와 같은 하단 고정 내비 5탭 + 상단 세부 탭(AppBottomNav·AppSubTabRow)으로 교체됨 */
 
 /* ======================= 공용 배지 ======================= */
 @Composable

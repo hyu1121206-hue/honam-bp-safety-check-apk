@@ -77,13 +77,32 @@ class _FakeQuery:
         self._notifier = notifier
 
     def where(self, field, op, value):
-        assert op == "==", f"unsupported op {op}"
-        return _FakeQuery(self._store, self._coll, self._filters + [(field, value)], self._notifier)
+        # v1.2.30: <= (repeatDueMs) 필터 지원 추가
+        assert op in ("==", "<=", "<", ">=", ">"), f"unsupported op {op}"
+        return _FakeQuery(self._store, self._coll, self._filters + [(field, op, value)], self._notifier)
+
+    @staticmethod
+    def _match(data, field, op, value):
+        actual = data.get(field)
+        if op == "==":
+            return actual == value
+        # 숫자 범위 비교 — 필드가 없거나 None 이면 불일치
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            return False
+        if op == "<=":
+            return actual <= value
+        if op == "<":
+            return actual < value
+        if op == ">=":
+            return actual >= value
+        if op == ">":
+            return actual > value
+        return False
 
     def stream(self):
         out = []
         for doc_id, data in list(self._store.get(self._coll, {}).items()):
-            if all(data.get(f) == v for f, v in self._filters):
+            if all(self._match(data, f, op, v) for f, op, v in self._filters):
                 out.append(_FakeDocSnap(doc_id, data, _FakeRef(self._store, self._coll, doc_id, self._notifier)))
         return iter(out)
 
@@ -257,19 +276,28 @@ class JustSentExclusionTest(_BaseTest):
 
 class LegacyScheduleTest(_BaseTest):
     def test_legacy_sent_schedule_without_sent_at_uses_time_fallback(self):
-        """v1.2.2 이전에 sent 된 문서(sentAtMs/sentAt 없음)는 예약 시각 기준으로 계산(기존 동작 유지)."""
+        """v1.2.2 이전에 sent 된 문서(sentAtMs/sentAt 없음)는 예약 시각 기준으로 계산(기존 동작 유지).
+
+        v1.2.30: 재알림 단계는 repeatDueMs 가 지난 스케줄만 조회한다 — 예전 문서(sentAtMs·sentAt 없음)의
+        예약 시각 기준 계산은 compute_repeat_due 순수 함수로 검증하고, repeatDueMs 가 없는 구버전 sent 문서는
+        매분 재조회되지 않음을 아래에서 확인한다."""
         sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
         sched["status"] = "sent"
-        self.run_at("18:07")                      # 7분 경과 → 1차
-        self.assertEqual(len(self.repeats()), 1)
-        self.assertIn("[재알림 1차]", self.repeats()[0]["body"])
+        now_ms = int(datetime(2026, 12, 31, 18, 7, tzinfo=dp.KST).timestamp() * 1000)
+        self.assertEqual(dp.compute_repeat_due({"time": "18:00", "repeatCount": 0}, now_ms, 18 * 60 + 7, 5, 6), 1)
+        # repeatDueMs 없는 구버전 sent 문서는 새 재알림 조회(repeatDueMs <= now)에 잡히지 않는다 → 재조회 0
+        self.run_at("18:07")
+        self.assertEqual(len(self.repeats()), 0)
 
     def test_sent_at_as_datetime_is_used(self):
         sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
         sched["status"] = "sent"
         # 오늘(실행일) 18:05 KST — --now 는 날짜를 바꾸지 않으므로 실행일 기준으로 만든다
         today_kst = datetime.now(dp.KST)
-        sched["sentAt"] = datetime(today_kst.year, today_kst.month, today_kst.day, 18, 5, tzinfo=dp.KST)
+        sent_at = datetime(today_kst.year, today_kst.month, today_kst.day, 18, 5, tzinfo=dp.KST)
+        sched["sentAt"] = sent_at
+        # v1.2.30: 다음 재알림 시각(18:10)은 1차 발송 시각(sentAt) 기준으로 계산된 값
+        sched["repeatDueMs"] = int(sent_at.timestamp() * 1000) + 5 * 60000
         self.run_at("18:07")                      # 2분 경과 → 아직
         self.assertEqual(len(self.repeats()), 0)
         self.run_at("18:10")                      # 5분 경과 → 1차
@@ -1111,6 +1139,192 @@ class WebPushChannelsTest(_BaseTest):
         update_calls = [w for w in self.web_sends if w["data"].get("type") == "update_notice"]
         self.assertEqual(len(urgent_calls), 5)
         self.assertEqual(len(update_calls), 5)
+
+
+class ReadOptimizationTest(_BaseTest):
+    """v1.2.30: Firestore 무료(Spark) 읽기 한도 보호 — 스케줄러 읽기 최적화 회귀 테스트.
+
+    · 할 일 없는 분(대기 없음)의 reads 가 쿼리 최소 과금 수준(5)으로 유지되는지
+    · 업데이트 안내 단계는 5분 경계에서만, 후보 차량이 없으면 웹 구독 0건 조회인지
+    · 재알림은 repeatDueMs <= now 조회 + 처리 후 다음 시각으로 갱신 / 종료 시 해제
+    · 회차 제출 확인은 쿼리 1번, 웹 구독은 차량별(vehicleId ==) 조회
+    · 안전뉴스·중대재해 문서 확인은 30분 경계에서만
+    """
+
+    def _fresh(self):
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.store.get("vehicles", {}).clear()
+        self.db.store.get("web_push_subscriptions", {}).clear()
+        self.sent.clear(); self.web_sends.clear(); self.logs.clear()
+
+    @staticmethod
+    def _at_ms(hhmm):
+        """--now 는 시·분만 바꾸므로 실행일(오늘 KST) 날짜 기준 epoch ms."""
+        h, m = [int(x) for x in hhmm.split(":")]
+        t = datetime.now(dp.KST)
+        return int(datetime(t.year, t.month, t.day, h, m, tzinfo=dp.KST).timestamp() * 1000)
+
+    def test_periodic_check_due_pure(self):
+        mk = lambda m: datetime(2027, 1, 2, 9, m, tzinfo=dp.KST)
+        self.assertTrue(dp.periodic_check_due(mk(0), 5))
+        self.assertTrue(dp.periodic_check_due(mk(5), 5))
+        self.assertFalse(dp.periodic_check_due(mk(1), 5))
+        self.assertEqual(dp.UPDATE_NOTICE_CHECK_WINDOW_MIN, 1)
+        self.assertTrue(dp.periodic_check_due(mk(30), 30))
+        self.assertFalse(dp.periodic_check_due(mk(7), 30))
+        # 30분 확인은 시작 지연 대비 경계 뒤 2분까지 허용 (00·01·30·31분)
+        self.assertTrue(dp.NEWS_REFRESH_CHECK_WINDOW_MIN == 2)
+        self.assertTrue(dp.periodic_check_due(mk(1), 30, 2))
+        self.assertTrue(dp.periodic_check_due(mk(31), 30, 2))
+        self.assertFalse(dp.periodic_check_due(mk(2), 30, 2))
+        self.assertTrue(dp.periodic_check_due(mk(7), 0))  # 0 = 항상
+
+    def test_idle_minute_reads_only_minimum_queries(self):
+        """할 일 없는 분: 예정·재알림·재로그인·GPS·긴급 쿼리 각 1 read = 5 (업데이트 안내는 5분 경계만)."""
+        self._fresh()
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.30"})
+        self.db.put("vehicles", "v1", {
+            "branchId": "zz_branch", "active": True, "fcmToken": "tok-1", "appVersion": "1.2.30",
+            "notificationPermission": "granted",
+        })
+        self.db.put("web_push_subscriptions", "s1", {
+            "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": "v1",
+            "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+        })
+        self.run_at("09:01")  # 5분 경계 아님 → 업데이트 안내 단계 건너뜀
+        self.assertEqual(dp.LAST_RUN_METER.total, 5, dp.LAST_RUN_METER.summary())
+        self.assertNotIn("update", dp.LAST_RUN_METER.sections)
+        self.assertNotIn("news", dp.LAST_RUN_METER.sections)
+        # 09:05: 업데이트 안내 단계 실행 — app_release 1 + vehicles 1 (후보 0대 → 웹 구독 조회 0) = +2
+        self.run_at("09:05")
+        self.assertEqual(dp.LAST_RUN_METER.sections.get("update"), 2, dp.LAST_RUN_METER.summary())
+        self.assertEqual(dp.LAST_RUN_METER.total, 7, dp.LAST_RUN_METER.summary())
+        self.assertIn("estimated_reads=7", dp.LAST_RUN_METER.summary())
+
+    def test_update_notice_candidate_reads_only_its_subscription(self):
+        self._fresh()
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.30"})
+        self.db.put("vehicles", "v1", {
+            "branchId": "zz_branch", "active": True, "appVersion": "1.2.29",
+            "notificationPermission": "granted", "fcmToken": "tok-old",
+        })
+        self.db.put("vehicles", "v2", {"branchId": "zz_branch", "active": True, "appVersion": "1.2.30"})
+        for i in (1, 2):
+            self.db.put("web_push_subscriptions", f"s{i}", {
+                "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": f"v{i}",
+                "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+            })
+        self.run_at("09:05")
+        # app_release 1 + vehicles 2 + 구버전 후보 v1 구독 1 = 4 (최신 v2 구독은 조회하지 않음)
+        self.assertEqual(dp.LAST_RUN_METER.sections.get("update"), 4, dp.LAST_RUN_METER.summary())
+        self.assertEqual(len([s for s in self.sent if s["data"].get("type") == "update_notice"]), 1)
+        self.assertEqual(len([w for w in self.web_sends if w["data"].get("type") == "update_notice"]), 1)
+
+    def test_first_send_sets_repeat_due_and_repeat_clears_when_done(self):
+        self.run_at("18:07")
+        sched = self.db.get("daily_schedules", "zz_branch_2026-12-31")
+        self.assertEqual(sched["repeatDueMs"], self._at_ms("18:07") + 5 * 60000)
+        self.sent.clear()
+        self.run_at("18:12")
+        self.assertEqual(len(self.repeats()), 1)
+        self.assertEqual(sched["repeatDueMs"], self._at_ms("18:07") + 10 * 60000)
+        for hhmm, want in (("18:17", 2), ("18:22", 3), ("18:27", 4), ("18:32", 5), ("18:37", 6)):
+            self.run_at(hhmm)
+            self.assertEqual(sched["repeatCount"], want)
+            if want < 6:
+                self.assertEqual(sched["repeatDueMs"], self._at_ms("18:07") + (want + 1) * 5 * 60000)
+        self.assertIsNone(sched["repeatDueMs"], "마지막 재알림 뒤에는 repeatDueMs 해제 → 다시 조회되지 않음")
+        self.sent.clear()
+        self.run_at("18:42")
+        self.assertEqual(len(self.repeats()), 0)
+
+    def test_repeat_due_query_not_read_again_before_due(self):
+        """1차 발송 후 5분 전(18:11)에는 재알림 조회가 빈 결과(1 read) — 스케줄 문서를 다시 읽지 않는다."""
+        self.run_at("18:07")
+        self.run_at("18:11")
+        self.assertEqual(len(self.repeats()), 0)
+        self.assertEqual(dp.LAST_RUN_METER.sections.get("repeat"), 1, dp.LAST_RUN_METER.summary())
+
+    def test_repeat_submission_state_single_query(self):
+        for i in range(2, 6):
+            self.db.put("vehicles", f"v{i}", {"branchId": "zz_branch", "active": True, "fcmToken": f"tok-{i}"})
+        self.db.put("submissions", "zz_branch_2026-12-31_v1", {
+            "branchId": "zz_branch", "vehicleId": "v1", "date": "2026-12-31", "scheduledTime": "18:00",
+        })
+        sched = dict(self.db.get("daily_schedules", "zz_branch_2026-12-31"), _id="zz_branch_2026-12-31")
+        meter = dp.ReadMeter(); mdb = meter.wrap(self.db)
+        submitted = dp.load_round_submission_state(mdb, "zz_branch", "2026-12-31", sched, ["v1", "v2", "v3", "v4", "v5"])
+        self.assertEqual(submitted, {"v1"})
+        self.assertEqual(meter.total, 1, "쿼리 1번(제출 문서 1건) = 1 read — 차량별 get 2×N reads 제거")
+        # 추가 회차: slot 문서 존재 또는 legacy 문서의 scheduledTime 일치를 그대로 인정
+        self.db.put("submissions", "zz_branch_2026-12-31_1800_v2", {
+            "branchId": "zz_branch", "vehicleId": "v2", "date": "2026-12-31", "scheduledTime": "18:00",
+        })
+        sched2 = dict(sched, _id="zz_branch_2026-12-31_18:00")
+        meter2 = dp.ReadMeter(); mdb2 = meter2.wrap(self.db)
+        got = dp.load_round_submission_state(mdb2, "zz_branch", "2026-12-31", sched2, ["v1", "v2", "v3"])
+        self.assertEqual(got, {"v1", "v2"})
+        self.assertEqual(meter2.total, 2)  # 제출 문서 2건 = 2 reads
+
+    def test_web_push_subscription_fetch_scans_only_requested_vehicle(self):
+        for vid in ("v1", "v2", "v3"):
+            self.db.put("web_push_subscriptions", f"s_{vid}", {
+                "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": vid,
+                "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+            })
+        self.db.put("web_push_subscriptions", "s_off", {
+            "active": False, "role": "vehicle", "branchId": "zz_branch", "vehicleId": "v1",
+            "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+        })
+        meter = dp.ReadMeter(); mdb = meter.wrap(self.db)
+        got = dp.fetch_vehicle_web_push_subscriptions(mdb, ["v1"])
+        self.assertEqual(list(got.keys()), ["v1"])
+        self.assertEqual([s["_id"] for s in got["v1"]], ["s_v1"])
+        self.assertEqual(meter.total, 1, "요청 차량 구독 1건만 읽음(전체 active 스캔 3~4 reads 제거)")
+        meter2 = dp.ReadMeter(); mdb2 = meter2.wrap(self.db)
+        self.assertEqual(dp.fetch_vehicle_web_push_subscriptions(mdb2, ["v9"]), {})
+        self.assertEqual(meter2.total, 1, "구독 없는 차량도 빈 쿼리 1 read")
+        meter3 = dp.ReadMeter(); mdb3 = meter3.wrap(self.db)
+        self.assertEqual(dp.fetch_vehicle_web_push_subscriptions(mdb3, []), {})
+        self.assertEqual(meter3.total, 0, "대상 0대면 조회 자체를 하지 않음")
+
+    def test_fetch_web_push_subscribers_filters_by_branch(self):
+        self.db.put("web_push_subscriptions", "s_other", {
+            "active": True, "role": "branch_manager", "branchId": "other_branch",
+            "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+        })
+        self.db.put("web_push_subscriptions", "s_mgr", {
+            "active": True, "role": "branch_manager", "branchId": "zz_branch",
+            "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
+        })
+        meter = dp.ReadMeter(); mdb = meter.wrap(self.db)
+        subs = dp.fetch_web_push_subscribers(mdb, "zz_branch", ["v1"])
+        self.assertEqual([s["_id"] for s in subs], ["s_mgr"])
+        self.assertEqual(meter.total, 1, "다른 지사 구독은 읽지 않음")
+
+    def test_news_and_disaster_checks_only_at_30_min_boundary(self):
+        """v1.2.30: 안전뉴스·중대재해 문서 확인은 30분 경계(매시 00·30분)에서만 — 매분 2 reads 낭비 제거."""
+        from unittest import mock
+        import update_safety_news
+        import update_major_disasters
+        calls = {"news": 0, "disaster": 0}
+
+        def fake_news(*a, **k):
+            calls["news"] += 1
+            return False
+
+        def fake_disaster(*a, **k):
+            calls["disaster"] += 1
+            return False
+
+        with mock.patch.object(update_safety_news, "refresh_safety_news", side_effect=fake_news), \
+                mock.patch.object(update_major_disasters, "refresh_major_disaster_alerts", side_effect=fake_disaster):
+            dp.main(["--date", "2026-12-31", "--now", "09:02", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (0, 0), "30분 경계 아님 → 문서를 읽지 않음")
+            dp.main(["--date", "2026-12-31", "--now", "09:30", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (1, 1), "30분 경계 → 확인 실행")
+            dp.main(["--date", "2026-12-31", "--now", "09:31", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (2, 2), "경계 뒤 1분(지연)도 확인 실행")
 
 
 if __name__ == "__main__":

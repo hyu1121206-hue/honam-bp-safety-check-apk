@@ -48,6 +48,16 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
 v1.2.25 자동: 110분마다 system_config/major_disaster_alerts(중대재해 알림)를 새로 수집·갱신하고,
             새 글이 생겼을 때만 1회 자동 푸시합니다(update_major_disasters.py · --no-major-disaster 로 건너뜀).
 
+== v1.2.30: Firestore 무료(Spark) 일일 읽기 50,000 한도 보호 — 읽기 최적화 ==
+  · 로그 마지막 줄에 `📊 Firestore reads: estimated_reads=N (섹션별=…)` 를 남깁니다(ReadMeter 프록시로 실제 과금 규칙대로 카운트).
+  · 재알림 단계: daily_schedules 를 status=sent 전체 재조회하지 않고 `repeatDueMs <= now_ms` 인 스케줄만 조회.
+      1차 발송 시 repeatDueMs(=sentAtMs+간격)를 기록하고, 재알림을 보낼 때마다 다음 시각으로 갱신, 끝나면 None.
+  · 업데이트 안내 단계: 5분 경계(매시 00·05·10…분)에서만 확인(실행 시작 지연으로 경계를 놓쳐도 다음 5분에 재시도).
+      웹 푸시 구독은 후보 차량(구버전+발송 여유)이 있을 때만 그 차량의 (active, vehicleId) 구독만 조회.
+  · 안전뉴스·중대재해 문서 확인: 30분 경계(매시 00·01·30·31분)에서만(force 플래그는 항상).
+  · 회차 제출 확인: 차량별 문서 get 대신 (branchId, date) 쿼리 1번으로 제출 문서를 읽어 대조.
+  · 웹 푸시 구독: 전체 active 스캔 대신 지사(branchId==)·차량(vehicleId==) 등가 필터 조회.
+
 사용 예:
   python scheduler/dispatch_pushes.py --dry-run
   python scheduler/dispatch_pushes.py --grace-minutes 180
@@ -113,6 +123,131 @@ URGENT_CHANNEL_ID = CHANNEL_ID  # 재난문자급 긴급 알림 채널
 DEFAULT_URGENT_MAX_SENDS = 10
 DEFAULT_URGENT_INTERVAL_MS = 180000  # 3분
 URGENT_BODY_SUMMARY_LIMIT = 40
+
+# ======================= v1.2.30: Firestore 무료(Spark) 한도 보호 — 읽기 최적화 =======================
+# 2027-01-02 Firestore 읽기 50,000/day 소진(HTTP 429) 재발 방지.
+#  · 매분 실행되던 무거운 단계(구버전 업데이트 안내 · 안전뉴스/중대재해 확인)를 주기 확인으로 바꿈
+#  · 재알림 대기 스케줄은 repeatDueMs(다음 재알림 시각) 필드로만 조회 (status=sent 전체 재조회 제거)
+#  · 웹 푸시 구독은 전체 active 스캔 대신 차량별(vehicleId ==) 조회
+#  · 회차 제출 확인은 차량별 문서 get 대신 (branchId, date) 쿼리 1번으로
+NEWS_REFRESH_CHECK_EVERY_MIN = 30      # 안전뉴스 날짜 확인: 30분마다 (하루 48회 → 1회/day 갱신 확인)
+NEWS_REFRESH_CHECK_WINDOW_MIN = 2      # GitHub Actions 시작 지연(수십 초)대비 경계 뒤 2분까지 허용
+MAJOR_DISASTER_CHECK_EVERY_MIN = 30    # 중대재해 갱신 확인: 30분마다 (110분 간격 → 실질 120분 주기)
+MAJOR_DISASTER_CHECK_WINDOW_MIN = 2
+UPDATE_NOTICE_CHECK_EVERY_MIN = 5      # 구버전 업데이트 안내 확인: 5분마다 (원래 1시간 간격 재안내)
+UPDATE_NOTICE_CHECK_WINDOW_MIN = 1
+
+
+def periodic_check_due(now_kst, every_minutes, window_minutes=1):
+    """v1.2.30: now_kst 분(minute)이 every_minutes 주기 경계(뒤 window_minutes분 포함)에 걸리는지.
+
+    예) every=5, window=1 → 매시 00·05·10…분 / every=30, window=2 → 매시 00·01·30·31분
+    (경계 뒤 1~2분을 허용해 GitHub Actions 시작 지연으로 확인 시각을 놓치지 않게 함)
+    """
+    if not every_minutes or every_minutes <= 0:
+        return True
+    return (now_kst.minute % every_minutes) < max(1, int(window_minutes))
+
+
+# v1.2.30: 마지막 실행의 ReadMeter (테스트·진단용. main() 이 채운다)
+LAST_RUN_METER = None
+
+
+class ReadMeter:
+    """v1.2.30: 한 번의 스케줄러 실행에서 발생한 Firestore 문서 읽기 수를 센다.
+
+    Firestore(Spark) 과금: 문서 get() = 1 read, 쿼리 stream() = 결과 문서 수(0건이어도 최소 1 read).
+    섹션별(news·disaster·first·repeat·relogin·gps·urgent·update) 합계와 총계를 로그로 남깁니다.
+    """
+
+    def __init__(self):
+        self.total = 0
+        self.sections = {}
+        self._section = "init"
+
+    def set_section(self, name):
+        self._section = name
+
+    def charge(self, n=1):
+        n = int(n)
+        if n <= 0:
+            return
+        self.total += n
+        self.sections[self._section] = self.sections.get(self._section, 0) + n
+
+    def wrap(self, db):
+        return _MeteredDB(db, self)
+
+    def summary(self):
+        parts = " ".join(f"{k}={v}" for k, v in self.sections.items())
+        return f"estimated_reads={self.total}" + (f" ({parts})" if parts else "")
+
+
+class _MeteredDocRef:
+    def __init__(self, ref, meter):
+        self._ref = ref
+        self._meter = meter
+
+    def get(self, *args, **kwargs):
+        self._meter.charge(1)
+        return self._ref.get(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._ref, name)
+
+
+class _MeteredQuery:
+    def __init__(self, query, meter):
+        self._query = query
+        self._meter = meter
+
+    def where(self, *args, **kwargs):
+        return _MeteredQuery(self._query.where(*args, **kwargs), self._meter)
+
+    def limit(self, *args, **kwargs):
+        return _MeteredQuery(self._query.limit(*args, **kwargs), self._meter)
+
+    def stream(self, *args, **kwargs):
+        snaps = list(self._query.stream(*args, **kwargs))
+        self._meter.charge(max(1, len(snaps)))
+        return iter(snaps)
+
+    def __getattr__(self, name):
+        return getattr(self._query, name)
+
+
+class _MeteredCollection:
+    def __init__(self, coll, meter):
+        self._coll = coll
+        self._meter = meter
+
+    def document(self, doc_id=None, *args, **kwargs):
+        return _MeteredDocRef(self._coll.document(doc_id, *args, **kwargs), self._meter)
+
+    def where(self, *args, **kwargs):
+        return _MeteredQuery(self._coll.where(*args, **kwargs), self._meter)
+
+    def stream(self, *args, **kwargs):
+        snaps = list(self._coll.stream(*args, **kwargs))
+        self._meter.charge(max(1, len(snaps)))
+        return iter(snaps)
+
+    def __getattr__(self, name):
+        return getattr(self._coll, name)
+
+
+class _MeteredDB:
+    """db.collection(...) 호출을 그대로 통과시키며 읽기만 세는 프록시."""
+
+    def __init__(self, db, meter):
+        self._db = db
+        self._meter = meter
+
+    def collection(self, name):
+        return _MeteredCollection(self._db.collection(name), self._meter)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
 
 
 def parse_args(argv=None):
@@ -254,26 +389,37 @@ def load_round_submission_state(db, branch_id, date_str, schedule, vehicle_ids):
     legacy_id = f"{branch_id}_{date_str}"
     is_legacy_round = (not sched_id) or sched_id == legacy_id
     submitted = set()
-    legacy_cache = {}
-
-    def legacy_doc(vid):
-        if vid not in legacy_cache:
-            snap = db.collection("submissions").document(f"{branch_id}_{date_str}_{vid}").get()
-            legacy_cache[vid] = (snap.to_dict() or {}) if snap.exists else None
-        return legacy_cache[vid]
+    # v1.2.30: 차량별 문서 get(2×N reads) 대신 그 지사·그 날짜 제출 문서를 쿼리 1번(등가 필터 2개 · 인덱스 병합)으로 읽어 메모리에서 대조
+    docs = {}
+    try:
+        snaps = list(
+            db.collection("submissions")
+            .where("branchId", "==", branch_id)
+            .where("date", "==", date_str)
+            .stream()
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"    · 제출 현황 조회 실패: {exc}")
+        snaps = []
+    for snap in snaps:
+        try:
+            docs[snap.id] = snap.to_dict() or {}
+        except Exception:  # noqa: BLE001
+            docs[snap.id] = {}
 
     for vid in vehicle_ids:
+        legacy_doc_id = f"{branch_id}_{date_str}_{vid}"
         if is_legacy_round:
             # 그날 첫 예약 회차: 기존 하루 1건 문서가 있으면 그 회차를 제출한 것
-            if legacy_doc(vid) is not None:
+            if legacy_doc_id in docs:
                 submitted.add(vid)
             continue
         slot_doc_id = submission_doc_id(branch_id, date_str, sched_id, time_str, vid)
-        if db.collection("submissions").document(slot_doc_id).get().exists:
+        if slot_doc_id in docs:
             submitted.add(vid)
             continue
         # v1.1.0 이전 앱 호환: 하루 1건 문서의 scheduledTime 이 이 회차 시각이면 제출된 것으로 간주
-        legacy = legacy_doc(vid)
+        legacy = docs.get(legacy_doc_id)
         if legacy is not None and str(legacy.get("scheduledTime") or "") == time_str:
             submitted.add(vid)
     return submitted
@@ -743,17 +889,37 @@ def decide_update_notice(vehicle, latest_version, now_ms, web_subs=None):
     return "send" if decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs) else "skip"
 
 
+def is_update_candidate(vehicle, latest_version, now_ms):
+    """v1.2.30: 웹 푸시 구독을 조회할 가치가 있는 차량인지 (채널 확인 전 단계).
+
+    - appVersion != latest · 이번 버전 5회 미만 · 마지막 발송 후 1시간 경과.
+    - 이 후보가 없으면 웹 푸시 구독을 전혀 조회하지 않는다(읽기 0).
+    """
+    if not latest_version:
+        return False
+    if str(vehicle.get("appVersion") or "").strip() == latest_version:
+        return False
+    count, last = update_notice_state(vehicle, latest_version)
+    if count >= UPDATE_NOTICE_MAX_COUNT:
+        return False
+    if last > 0 and (now_ms - last) < UPDATE_NOTICE_INTERVAL_MS:
+        return False
+    return True
+
+
 def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
     """구버전 차량에 새 버전 안내 푸시(최소 1시간 간격 · 버전당 최대 5회). 발송 성공 수 반환.
 
     v1.2.28: FCM(Android) 뿐 아니라 웹 푸시 구독(web_push_subscriptions)이 있는 웹앱 차량에도 발송합니다.
+    v1.2.30: 웹 푸시 구독은 후보 차량(구버전 + 발송 여유)이 있을 때만 그 차량들만 조회합니다.
     """
     latest = fetch_latest_release_version(db)
     if not latest:
         print("- 최신 버전 정보 없음 → 업데이트 안내 건너뜀")
         return 0
     vehicles = fetch_all_vehicles(db)
-    web_map = fetch_vehicle_web_push_subscriptions(db)
+    candidate_ids = [v["_id"] for v in vehicles if is_update_candidate(v, latest, now_ms)]
+    web_map = fetch_vehicle_web_push_subscriptions(db, candidate_ids) if candidate_ids else {}
     targets = []
     for v in vehicles:
         ch = decide_update_notice_channels(v, latest, now_ms, web_map.get(v["_id"], []))
@@ -997,7 +1163,13 @@ def fetch_web_push_subscribers(db, branch_id, vehicle_ids, include_managers=True
     - role == 'branch_manager': 해당 지사 소팀장 구독(include_managers=True 일 때)
     """
     try:
-        snaps = list(db.collection("web_push_subscriptions").where("active", "==", True).stream())
+        # v1.2.30: 전체 active 스캔 제거 — 이 지사(branchId ==) 구독만 조회 (등가 필터 2개 · 인덱스 병합)
+        snaps = list(
+            db.collection("web_push_subscriptions")
+            .where("active", "==", True)
+            .where("branchId", "==", branch_id)
+            .stream()
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"    · 웹 푸시 구독 조회 실패: {exc}")
         return []
@@ -1058,15 +1230,28 @@ def fetch_vehicle_web_push_subscriptions(db, vehicle_ids=None):
       차량 1대 단위로 발송하므로 vehicleId 로 바로 찾는다(차량 문서에 branchId 가 비어 있어도 동작).
     - vehicle_ids 를 넘기면 그 차량들만 본다.
     - 발송 키(endpoint·p256dh·auth)가 없는 구독은 제외한다.
+    - v1.2.30: vehicle_ids 가 있으면 전체 active 스캔 대신 차량별 (active == True · vehicleId == vid) 조회만 한다.
+      (대상이 없으면 조회문도 0개 → reads 0. 대입 차량이 없을 때 매분 전체 스캔하던 부담 제거)
     """
-    try:
-        snaps = list(db.collection("web_push_subscriptions").where("active", "==", True).stream())
-    except Exception as exc:  # noqa: BLE001
-        print(f"    · 웹 푸시 구독 조회 실패: {exc}")
+    wanted = sorted(set(vehicle_ids)) if vehicle_ids is not None else None
+    if wanted is not None and not wanted:
         return {}
-    wanted = set(vehicle_ids) if vehicle_ids is not None else None
+    raws = []
+    if wanted is None:
+        try:
+            raws = list(db.collection("web_push_subscriptions").where("active", "==", True).stream())
+        except Exception as exc:  # noqa: BLE001
+            print(f"    · 웹 푸시 구독 조회 실패: {exc}")
+            return {}
+    else:
+        coll = db.collection("web_push_subscriptions").where("active", "==", True)
+        for vid in wanted:
+            try:
+                raws.extend(coll.where("vehicleId", "==", vid).stream())
+            except Exception as exc:  # noqa: BLE001
+                print(f"    · 웹 푸시 구독 조회 실패({vid}): {exc}")
     out = {}
-    for s in snaps:
+    for s in raws:
         d = dict(s.to_dict() or {}, _id=s.id)
         if str(d.get("role") or "").strip() != "vehicle":
             continue
@@ -1167,33 +1352,47 @@ def main(argv=None):
     )
 
     db, firestore, messaging = init_firebase()
+    # v1.2.30: 이번 실행의 Firestore 읽기 수를 세는 프록시로 감싼다 (로그에 estimated_reads 로 남김)
+    meter = ReadMeter()
+    db = meter.wrap(db)
 
     # ==================== 0) 오늘의 안전 뉴스 자동 갱신 (매일 1회) ====================
+    #   v1.2.30: 매분 system_config/safety_news 를 읽지 않고 30분 경계에서만 확인(force 는 항상)
+    meter.set_section("news")
     if not args.skip_news_refresh:
-        try:
-            from update_safety_news import refresh_safety_news
+        if args.force_news_refresh or periodic_check_due(now_kst, NEWS_REFRESH_CHECK_EVERY_MIN, NEWS_REFRESH_CHECK_WINDOW_MIN):
+            try:
+                from update_safety_news import refresh_safety_news
 
-            refresh_safety_news(db, firestore, now_kst=now_kst, force=args.force_news_refresh, dry_run=args.dry_run)
-        except Exception as exc:  # noqa: BLE001
-            print(f"- 오늘의 안전 뉴스 갱신 오류(계속 진행): {exc}")
+                refresh_safety_news(db, firestore, now_kst=now_kst, force=args.force_news_refresh, dry_run=args.dry_run)
+            except Exception as exc:  # noqa: BLE001
+                print(f"- 오늘의 안전 뉴스 갱신 오류(계속 진행): {exc}")
+        else:
+            print(f"- 오늘의 안전 뉴스 확인: {NEWS_REFRESH_CHECK_EVERY_MIN}분 간격 확인 시각이 아님 → 건너뜀(읽기 절약)")
 
     # ==================== 0-b) v1.2.25: 중대재해 알림 자동 갱신 (2시간마다 · 새 건 1회 자동 푸시) ====================
     #   · Google News RSS + 고용노동부 보도자료 → system_config/major_disaster_alerts (최대 15건)
     #   · 최초 적재분은 alertNotifiedIds 에 미리 채워 푸시하지 않고, 이후 새 글 id 가 생겼을 때만 1회 푸시
+    #   v1.2.30: 매분 문서를 읽지 않고 30분 경계에서만 확인(110분 간격 → 실질 120분 주기, force 는 항상)
+    meter.set_section("disaster")
     if not args.skip_news_refresh and not args.no_major_disaster:
-        try:
+        if args.force_major_disaster or periodic_check_due(now_kst, MAJOR_DISASTER_CHECK_EVERY_MIN, MAJOR_DISASTER_CHECK_WINDOW_MIN):
             try:
-                from update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
-            except ImportError:
-                from scheduler.update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
-            refresh_major_disaster_alerts(
-                db, firestore, messaging, now_kst=now_kst, dry_run=args.dry_run,
-                min_interval_ms=0 if args.force_major_disaster else MAJOR_DISASTER_INTERVAL_MS,
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"- 중대재해 알림 갱신 오류(계속 진행): {exc}")
+                try:
+                    from update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
+                except ImportError:
+                    from scheduler.update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
+                refresh_major_disaster_alerts(
+                    db, firestore, messaging, now_kst=now_kst, dry_run=args.dry_run,
+                    min_interval_ms=0 if args.force_major_disaster else MAJOR_DISASTER_INTERVAL_MS,
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"- 중대재해 알림 갱신 오류(계속 진행): {exc}")
+        else:
+            print(f"- 중대재해 알림 확인: {MAJOR_DISASTER_CHECK_EVERY_MIN}분 간격 확인 시각이 아님 → 건너뜀(읽기 절약)")
 
     # ==================== 1) 1차 예정 발송 ====================
+    meter.set_section("first")
     sent_total = 0
     web_sent_total = 0
     # v1.2.3: 이번 실행에서 1차 발송(status=sent 로 전환)한 스케줄 ID — 재알림 루프에서 반드시 제외
@@ -1320,6 +1519,8 @@ def main(argv=None):
                     "webSentCount": 0,
                     "webTargetCount": 0,
                     "repeatCount": 0,
+                    # v1.2.30: 받을 차량이 없으면 재알림 대기 없음(repeatDueMs 없음 → 매분 재조회 대상에서 제외)
+                    "repeatDueMs": None,
                     "note": empty_note,
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 }
@@ -1361,6 +1562,11 @@ def main(argv=None):
         note = " · ".join(notes)
 
         just_sent_ids.add(snap.id)
+        # v1.2.30: 다음 재알림 시각(repeatDueMs)을 함께 기록 → 재알림 단계는 이 필드가 지난 스케줄만 조회(매분 status=sent 전체 재조회 제거)
+        first_interval = max(int(sched.get("repeatIntervalMinutes") or DEFAULT_REPEAT_INTERVAL_MINUTES), 5)
+        raw_first_max = sched.get("maxRepeatCount")
+        first_max_repeat = DEFAULT_MAX_REPEAT_COUNT if raw_first_max is None else int(raw_first_max)
+        first_next_due = (now_ms + first_interval * 60000) if first_max_repeat > 0 else None
         snap.reference.update(
             {
                 "status": "sent",
@@ -1373,6 +1579,7 @@ def main(argv=None):
                 "webFailedCount": web_failed,
                 "webTargetCount": len(web_subs),
                 "repeatCount": 0,
+                "repeatDueMs": first_next_due,
                 "note": note,
                 "updatedAt": firestore.SERVER_TIMESTAMP,
             }
@@ -1403,6 +1610,10 @@ def main(argv=None):
         print(f"  → FCM 성공 {success}건/실패 {failed}건 · 웹 푸시 성공 {web_success}건/실패 {web_failed}건")
 
     # ==================== 2) 미제출 차량 재알림 (5분 간격) ====================
+    #   v1.2.30: 매분 status=sent 스케줄을 전부 다시 읽지 않고, 다음 재알림 시각(repeatDueMs <= now_ms)이
+    #            지난 스케줄만 조회한다(대기 중이 아니면 쿼리 1 read). 처리 후 repeatDueMs 를 다음 시각으로
+    #            갱신하고, 재알림이 끝나면(repeatDueMs=None) 다시는 조회되지 않는다.
+    meter.set_section("repeat")
     repeat_total = 0
     web_repeat_total = 0
     if args.no_repeat:
@@ -1410,8 +1621,7 @@ def main(argv=None):
     else:
         sent_snaps = list(
             db.collection("daily_schedules")
-            .where("date", "==", date_str)
-            .where("status", "==", "sent")
+            .where("repeatDueMs", "<=", now_ms)
             .stream()
         )
         for snap in sent_snaps:
@@ -1420,10 +1630,23 @@ def main(argv=None):
                 print(f"- 재알림 제외 [{snap.id}] 이번 실행에서 1차 발송됨 → 최소 {DEFAULT_REPEAT_INTERVAL_MINUTES}분 뒤 재알림")
                 continue
             sched = snap.to_dict() or {}
+            # v1.2.30: 지난 날짜 스케줄이 남아 있으면(발송 중단 등) 알림을 보내지 않고 재알림 대기만 정리
+            if (sched.get("date") or date_str) != date_str:
+                print(f"- 재알림 정리 [{snap.id}] 지난 날짜({sched.get('date')}) → 재알림 대기 해제")
+                if not args.dry_run:
+                    snap.reference.update({"repeatDueMs": None, "updatedAt": firestore.SERVER_TIMESTAMP})
+                continue
+            if str(sched.get("status") or "") != "sent":
+                # 상태가 sent 가 아니면(취소 등) 재알림 대상에서 제외
+                if not args.dry_run:
+                    snap.reference.update({"repeatDueMs": None, "updatedAt": firestore.SERVER_TIMESTAMP})
+                continue
             branch_id = sched.get("branchId") or snap.id.rsplit("_", 1)[0]
             time_str = sched.get("time") or ""
             sched_min = hm_to_minutes(time_str)
             if sched_min is None:
+                if not args.dry_run:
+                    snap.reference.update({"repeatDueMs": None, "updatedAt": firestore.SERVER_TIMESTAMP})
                 continue
 
             interval = int(sched.get("repeatIntervalMinutes") or DEFAULT_REPEAT_INTERVAL_MINUTES)
@@ -1433,6 +1656,9 @@ def main(argv=None):
             repeat_count = int(sched.get("repeatCount") or 0)
 
             if max_repeat <= 0 or repeat_count >= max_repeat:
+                # 재알림 종료된 스케줄 → 더 이상 조회되지 않게 repeatDueMs 해제
+                if not args.dry_run:
+                    snap.reference.update({"repeatDueMs": None, "updatedAt": firestore.SERVER_TIMESTAMP})
                 continue
 
             # v1.2.3: 실제 1차 발송 시각(sentAtMs/sentAt) 이후 경과 분 기준 — 예약 시각 기준이면 지연 발송 직후 재알림이 튀는 버그
@@ -1441,6 +1667,12 @@ def main(argv=None):
                 continue
             sent_ms = extract_sent_ms(sched)
             delta = ((now_ms - sent_ms) // 60000) if sent_ms is not None else (now_min - sched_min)
+            # v1.2.30: 이번 회차를 보낸 뒤의 다음 재알림 시각(마지막 회차면 None → 재알림 종료)
+            if due_round >= max_repeat:
+                next_due_ms = None
+            else:
+                base_ms = sent_ms if sent_ms is not None else now_ms
+                next_due_ms = base_ms + (due_round + 1) * interval * 60000
 
             vehicles = fetch_active_vehicles(db, branch_id)
             # v1.2.7: 발송 대상 차량이 지정된 스케줄은 그 차량들만 재알림 대상(없으면 기존처럼 전체)
@@ -1474,6 +1706,7 @@ def main(argv=None):
                 snap.reference.update(
                     {
                         "repeatCount": max_repeat,
+                        "repeatDueMs": None,
                         "note": "미제출(수신 가능) 차량 없음 → 재알림 종료",
                         "updatedAt": firestore.SERVER_TIMESTAMP,
                     }
@@ -1499,6 +1732,7 @@ def main(argv=None):
             snap.reference.update(
                 {
                     "repeatCount": due_round,
+                    "repeatDueMs": next_due_ms,
                     "lastRepeatAt": firestore.SERVER_TIMESTAMP,
                     "lastRepeatSentCount": success,
                     "lastRepeatWebSentCount": web_success,
@@ -1531,6 +1765,7 @@ def main(argv=None):
             print(f"  → 재알림 {due_round}차: FCM 성공 {success}건/실패 {failed}건 · 웹 푸시 성공 {web_success}건/실패 {web_failed}건")
 
     # ==================== 3) v1.2.21: 재로그인 안내 푸시 (로그아웃/[기기 초기화]/관리자 [재로그인 알림]) ====================
+    meter.set_section("relogin")
     relogin_total = 0
     if args.no_relogin:
         print("재로그인 안내 단계 건너뜀 (--no-relogin)")
@@ -1538,6 +1773,7 @@ def main(argv=None):
         relogin_total = process_relogin_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
     # ==================== 4) v1.2.22: 위치(GPS) 켜기 알림 푸시 (소팀장 [📍 GPS 켜기 알림]) ====================
+    meter.set_section("gps")
     gps_notice_total = 0
     if args.no_gps_notice:
         print("GPS 켜기 알림 단계 건너뜀 (--no-gps-notice)")
@@ -1545,6 +1781,7 @@ def main(argv=None):
         gps_notice_total = process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
     # ==================== 5) v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 간격 · 최대 10회 · 확인 시 중단) ====================
+    meter.set_section("urgent")
     urgent_total = 0
     if args.no_urgent:
         print("긴급 메시지 단계 건너뜀 (--no-urgent)")
@@ -1552,9 +1789,14 @@ def main(argv=None):
         urgent_total = process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
     # ==================== 6) v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 1시간 간격) ====================
+    #   v1.2.30: 매분 app_release·전체 vehicles·전체 웹 구독을 읽지 않고 5분 경계에서만 확인.
+    #            후보 차량(구버전·발송 여유)이 없으면 웹 구독은 조회하지 않는다(0 read).
+    meter.set_section("update")
     update_notice_total = 0
     if args.no_update_notice:
         print("업데이트 안내 단계 건너뜀 (--no-update-notice)")
+    elif not periodic_check_due(now_kst, UPDATE_NOTICE_CHECK_EVERY_MIN, UPDATE_NOTICE_CHECK_WINDOW_MIN):
+        print(f"- 업데이트 안내 확인: {UPDATE_NOTICE_CHECK_EVERY_MIN}분 간격 확인 시각이 아님 → 건너뜀(읽기 절약)")
     else:
         update_notice_total = process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
@@ -1563,6 +1805,18 @@ def main(argv=None):
         f" / 재로그인 안내 {relogin_total}건 / GPS 켜기 알림 {gps_notice_total}건"
         f" / 긴급 메시지 {urgent_total}건 / 업데이트 안내 {update_notice_total}건"
     )
+    # v1.2.30: 이번 실행의 Firestore reads 요약 — 하루 총 reads 계산용(로그·GitHub Actions 요약에 남김)
+    global LAST_RUN_METER
+    LAST_RUN_METER = meter
+    read_line = f"[{now_kst.strftime('%H:%M')}] {meter.summary()}"
+    print("📊 Firestore reads: " + read_line)
+    try:
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write(f"- 스케줄러 Firestore reads ({date_str}): {meter.summary()}\n")
+    except Exception:  # noqa: BLE001
+        pass
     return 0
 
 

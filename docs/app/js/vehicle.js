@@ -22,17 +22,20 @@ import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } f
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
 // v1.2.25: ⚠️ 중대재해 알림 탭 (차량·소팀장·본부·마스터 공용 컴포넌트)
 import { renderDisasterTab } from "./disaster.js";
+// v1.2.30: 하단 고정 내비 5탭 + 상단 세부 탭 — 관리자(nav.js)와 같은 컴포넌트·디자인·동작
+import { buildBottomNav, buildSubTabs } from "./nav.js";
 
-const TAB_LIST = [
-  ["home", "🏠 홈"],
-  ["check", "✅ 안전체크"],
-  ["inspect_blackbox", "블랙박스 점검"],
-  ["inspect_ladder", "사다리 점검"],
-  ["inspect_extinguisher", "차량용 소화기 점검"],
-  ["news", "📺 안전뉴스"],
-  ["disaster", "⚠️ 중대재해"], // v1.2.25: 중대재해 알림 (안전뉴스 바로 옆)
-  ["history", "📋 제출기록"],
+// v1.2.30: 대원(차량) 하단 고정 내비 5탭 — 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(3종) · 제출기록
+//  · 세부 탭이 있는 그룹만 상단에 세부 탭(buildSubTabs)을 표시하고, 그룹별 마지막 선택을 기억합니다.
+//  · state.tab 값(잎 탭)은 기존 그대로 유지(home·check·inspect_*·news·disaster·history) → 딥링크·기존 로직 호환.
+const NAV_GROUPS = [
+  { key: "home", label: "홈", subs: [] },
+  { key: "check", label: "안전체크", subs: [] },
+  { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
+  { key: "inspect", label: "정기점검", subs: [{ key: "inspect_blackbox", label: "블랙박스 점검" }, { key: "inspect_ladder", label: "사다리 점검" }, { key: "inspect_extinguisher", label: "차량용 소화기 점검" }] },
+  { key: "history", label: "제출기록", subs: [] },
 ];
+const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.key === tab || g.subs.some((s) => s.key === tab)) || NAV_GROUPS[0];
 
 // v1.2.22: 화면으로 돌아왔을 때(visibilitychange) 현재 차량 화면의 권한을 다시 검사
 let activePermRecheck = null;
@@ -62,6 +65,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   const state = {
     vehicle: null, templates: [], schedules: [], submissions: [], history: [], news: null, newsView: null,
     inspections: [], expandedInsp: new Set(), branchName: "", loading: true, message: null, info: null, tab: "home",
+    // v1.2.30: 하단 내비 그룹별 마지막으로 보던 세부 탭 기억 (예: 뉴스→중대재해, 정기점검→사다리)
+    lastTabByGroup: {},
     // v1.2.4: 차량 안전체크 — 최근 24시간 기본(checkDate = null) + 날짜별 넘김(checkDate = "YYYY-MM-DD")
     allSchedules: [], allSubmissions: [], checkDate: null,
     // v1.2.11: 차량 안전체크 회차 카드 아코디언 펼침 상태
@@ -95,8 +100,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   } catch { pendingOpenCheck = !!openCheckOnStart; }
 
   clear(root);
-  const bodyEl = el("div", { class: "page" });
-  const tabsEl = el("nav", { class: "tabs" });
+  // v1.2.30: 관리자 화면과 같은 구조 — 상단 세부 탭(tabsEl) + 본문(.page.page-with-bottomnav) + 하단 고정 내비(bottomHost)
+  const tabsEl = el("div", { hidden: true });
+  const bodyEl = el("div", { class: "page page-with-bottomnav" });
+  const bottomHost = el("div", { hidden: true });
   const bar = el("header", { class: "app-bar" }, [
     el("div", { class: "bar-text" }, [
       el("div", { class: "bar-title", text: "호남안전ON" }),
@@ -107,6 +114,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   root.appendChild(bar);
   root.appendChild(tabsEl);
   root.appendChild(bodyEl);
+  root.appendChild(bottomHost);
 
   if (!branchId || !vehicleId) {
     bodyEl.appendChild(el("div", { class: "card" }, [
@@ -443,22 +451,42 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return out.sort((a, b) => (a.scheduledAtMs || 0) - (b.scheduledAtMs || 0));
   }
 
-  function drawTabs() {
+  /* v1.2.30: 하단 고정 내비 5탭 + 상단 세부 탭 (관리자 nav.js 컴포넌트 그대로 사용)
+     · 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(블랙박스·사다리·차량용 소화기) · 제출기록 — 가로 스크롤 0 */
+  function selectTab(k) {
+    if (state.tab === k) return;
+    const prev = state.tab;
+    state.tab = k; state.message = null; state.info = null;
+    render();
+    window.scrollTo({ top: 0 });
+    // 홈으로 돌아올 때만 미제출 정기점검 팝업 (기존 동작 그대로)
+    if (k === "home" && prev !== "home" && !permGate().open) maybeShowMonthlyInspectionPopup();
+  }
+  function selectGroup(k) {
+    const g = NAV_GROUPS.find((x) => x.key === k) || NAV_GROUPS[0];
+    const target = state.lastTabByGroup[k] || (g.subs.length ? g.subs[0].key : g.key);
+    selectTab(target);
+  }
+  function drawNav() {
+    const g = groupOfTab(state.tab);
+    state.lastTabByGroup[g.key] = state.tab;
+    // 상단 세부 탭 — 세부 탭이 있는 그룹(뉴스·정기점검)에서만 표시
     clear(tabsEl);
-    for (const [k, label] of TAB_LIST) {
-      tabsEl.appendChild(el("button", {
-        type: "button", class: `tab${state.tab === k ? " active" : ""}`, text: label,
-        on: { click: () => { if (state.tab === k) return; state.tab = k; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); if (k === "home" && !permGate().open) maybeShowMonthlyInspectionPopup(); } },
-      }));
+    if (g.subs.length) {
+      tabsEl.hidden = false;
+      tabsEl.appendChild(buildSubTabs(g.subs, state.tab, selectTab));
+    } else {
+      tabsEl.hidden = true;
     }
-    // 가로 스크롤 탭 바 — 선택한 탭이 보이도록 스크롤 ($(7개 탭) 모바일에서도 넓게)
-    const activeTab = tabsEl.querySelector(".tab.active");
-    if (activeTab) { try { tabsEl.scrollLeft = Math.max(0, activeTab.offsetLeft - (tabsEl.clientWidth - activeTab.offsetWidth) / 2); } catch {} }
+    // 하단 고정 내비 5탭 — 현재 그룹 활성 표시(블루 + 연파랑 pill)
+    clear(bottomHost);
+    bottomHost.hidden = false;
+    bottomHost.appendChild(buildBottomNav(NAV_GROUPS.map((x) => ({ key: x.key, label: x.label })), g.key, selectGroup));
   }
 
   function render() {
     clear(bodyEl);
-    drawTabs();
+    drawNav();
     if (state.loading) { bodyEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
     if (state.message) bodyEl.appendChild(banner(state.message, "error"));
     if (state.info) bodyEl.appendChild(banner(state.info, "ok"));
