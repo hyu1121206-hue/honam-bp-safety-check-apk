@@ -45,6 +45,8 @@ GitHub Actions 무료 Cron(push-scheduler.yml)이 이 스크립트를 5분마다
 
 매일 자동: 맨 처음에 system_config/safety_news 가 오늘 날짜가 아니면 공식 방송사 유튜브 뉴스 2~4건으로
             갱신합니다(update_safety_news.py).
+v1.2.25 자동: 110분마다 system_config/major_disaster_alerts(중대재해 알림)를 새로 수집·갱신하고,
+            새 글이 생겼을 때만 1회 자동 푸시합니다(update_major_disasters.py · --no-major-disaster 로 건너뜀).
 
 사용 예:
   python scheduler/dispatch_pushes.py --dry-run
@@ -131,8 +133,11 @@ def parse_args(argv=None):
     parser.add_argument("--no-gps-notice", action="store_true", help="위치(GPS) 켜기 알림 푸시 단계를 건너뜁니다.")
     parser.add_argument("--no-urgent", action="store_true", help="긴급 안전 메시지 반복 푸시 단계를 건너뜁니다.")
     parser.add_argument("--no-update-notice", action="store_true", help="구버전 차량 업데이트 안내 푸시 단계를 건너뜁니다.")
-    parser.add_argument("--skip-news-refresh", action="store_true", help="오늘의 안전 뉴스 자동 갱신을 건너뜁니다.")
+    parser.add_argument("--skip-news-refresh", action="store_true", help="오늘의 안전 뉴스·중대재해 알림 자동 갱신을 건너뜁니다.")
     parser.add_argument("--force-news-refresh", action="store_true", help="오늘 날짜여도 오늘의 안전 뉴스를 다시 갱신합니다.")
+    # v1.2.25: 중대재해 알림 자동 수집(2시간마다 · 새 건 1회 자동 푸시)
+    parser.add_argument("--no-major-disaster", action="store_true", help="중대재해 알림 자동 갱신 단계를 건너뜁니다.")
+    parser.add_argument("--force-major-disaster", action="store_true", help="2시간 주기와 관계없이 중대재해 알림을 지금 갱신합니다.")
     return parser.parse_args(argv)
 
 
@@ -923,8 +928,11 @@ def fetch_web_push_subscribers(db, branch_id, vehicle_ids, include_managers=True
     return out
 
 
-def send_web_pushes(subscriptions, title, body, data, tag):
-    """pywebpush 로 웹 푸시 발송. (성공 수, 실패 수, 만료(404/410) 구독 doc id 목록) 반환."""
+def send_web_pushes(subscriptions, title, body, data, tag, url=None):
+    """pywebpush 로 웹 푸시 발송. (성공 수, 실패 수, 만료(404/410) 구독 doc id 목록) 반환.
+
+    v1.2.25: url 을 넘기면 payload.url 로 실어 보내 서비스워커가 그 주소로 엽니다(중대재해 알림 → ?go=disaster).
+    """
     if not subscriptions:
         return 0, 0, []
     raw_key = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
@@ -943,7 +951,10 @@ def send_web_pushes(subscriptions, title, body, data, tag):
         print(f"    · pywebpush 미설치 → 웹 푸시 건너뜀 ({exc})")
         return 0, 0, []
 
-    payload = json.dumps({"title": title, "body": body, "data": data, "tag": tag}, ensure_ascii=False)
+    payload_obj = {"title": title, "body": body, "data": data, "tag": tag}
+    if url:
+        payload_obj["url"] = url
+    payload = json.dumps(payload_obj, ensure_ascii=False)
     success = 0
     failed = 0
     expired = []
@@ -1014,6 +1025,22 @@ def main(argv=None):
             refresh_safety_news(db, firestore, now_kst=now_kst, force=args.force_news_refresh, dry_run=args.dry_run)
         except Exception as exc:  # noqa: BLE001
             print(f"- 오늘의 안전 뉴스 갱신 오류(계속 진행): {exc}")
+
+    # ==================== 0-b) v1.2.25: 중대재해 알림 자동 갱신 (2시간마다 · 새 건 1회 자동 푸시) ====================
+    #   · Google News RSS + 고용노동부 보도자료 → system_config/major_disaster_alerts (최대 15건)
+    #   · 최초 적재분은 alertNotifiedIds 에 미리 채워 푸시하지 않고, 이후 새 글 id 가 생겼을 때만 1회 푸시
+    if not args.skip_news_refresh and not args.no_major_disaster:
+        try:
+            try:
+                from update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
+            except ImportError:
+                from scheduler.update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
+            refresh_major_disaster_alerts(
+                db, firestore, messaging, now_kst=now_kst, dry_run=args.dry_run,
+                min_interval_ms=0 if args.force_major_disaster else MAJOR_DISASTER_INTERVAL_MS,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"- 중대재해 알림 갱신 오류(계속 진행): {exc}")
 
     # ==================== 1) 1차 예정 발송 ====================
     sent_total = 0
