@@ -185,35 +185,73 @@ def create(token):
     print(f"SEED_DONE today={TODAY} yesterday={YESTERDAY}")
 
 
+def list_collection(token, coll, page_size=300):
+    """컬렉션 전체 문서(이름·필드) 나열 — runQuery 권한/색인과 무관하게 확실히 찾기 위한 정리용."""
+    out, page = [], None
+    while True:
+        url = f"{BASE}/{coll}?pageSize={page_size}"
+        if page:
+            url += "&pageToken=" + urllib.parse.quote(page, safe="")
+        st, data = call("GET", url, token)
+        if st != 200 or not isinstance(data, dict):
+            print(f"  [list {coll}] HTTP {st} {str(data)[:120]}")
+            break
+        out.extend(data.get("documents", []))
+        page = data.get("nextPageToken")
+        if not page:
+            break
+    return out
+
+
+def doc_id_of(doc):
+    return doc.get("name", "").rsplit("/", 1)[-1]
+
+
+def field_str(doc, key):
+    v = (doc.get("fields") or {}).get(key) or {}
+    return v.get("stringValue", "")
+
+
 def dump(token):
-    for coll, field in (("vehicles", "branchId"), ("daily_schedules", "branchId"), ("submissions", "branchId")):
-        print(coll, "ids:", run_query_ids(token, coll, field, BRANCH_ID))
+    for coll in ("vehicles", "daily_schedules", "submissions", "push_receipts", "news_views", "vehicle_login_logs", "security_blocks", "security_audit_logs", "bindings"):
+        docs = list_collection(token, coll)
+        mine = [doc_id_of(d) for d in docs if field_str(d, "branchId") == BRANCH_ID or "zz_p1229" in doc_id_of(d) or field_str(d, "phone") in (MGR_PHONE, P1, P2, P3, P4)]
+        print(f"dump {coll}: total={len(docs)} test={len(mine)} {mine}")
+    st, res = call("GET", f"{BASE}/submissions/{urllib.parse.quote(BRANCH_ID + '_' + TODAY + '_0430_' + V3, safe='')}", token)
+    print("993 04:30 submission doc GET:", st, str(res)[:160])
 
 
 def cleanup(token):
+    """v1.2.29 임시 데이터 전체 삭제 — 컬렉션 나열 후 테스트 식별자(branchId/문서ID/전화번호)로 필터해 삭제."""
     colls = ("urgent_messages", "vehicles", "daily_schedules", "submissions", "push_receipts", "news_views",
              "push_logs", "vehicle_login_logs", "monthly_inspections", "security_blocks", "security_audit_logs")
+    deleted = {}
     for coll in colls:
-        for did in run_query_ids(token, coll, "branchId", BRANCH_ID):
-            delete(token, coll, did)
-    # branchId 로 안 잡히는 제출(스키마가 어긋난 것)도 오늘/어제 날짜 + vehicleId 로 한 번 더 정리
-    for d in (TODAY, YESTERDAY):
-        for vid in (V1, V2, V3, V4):
-            for did in run_query_ids(token, "submissions", "vehicleId", vid):
-                delete(token, "submissions", did)
-    delete(token, "branches", BRANCH_ID)
+        n = 0
+        for d in list_collection(token, coll):
+            did = doc_id_of(d)
+            if field_str(d, "branchId") == BRANCH_ID or "zz_p1229" in did:
+                st = delete(token, coll, did)
+                if st in (200, 204, 404):
+                    n += 1
+        deleted[coll] = n
     for phone in (MGR_PHONE, P1, P2, P3, P4):
-        for did in run_query_ids(token, "bindings", "phone", phone):
-            delete(token, "bindings", did)
+        for d in list_collection(token, "bindings"):
+            did = doc_id_of(d)
+            if field_str(d, "phone") == phone or did in (U1, U2, U3, U4) or "zz_p1229" in did:
+                delete(token, "bindings", did)
     for uid in (U1, U2, U3, U4):
-        for did in run_query_ids(token, "bindings", "uid", uid):
-            delete(token, "bindings", did)
         delete(token, "bindings", uid)
+    delete(token, "branches", BRANCH_ID)
+    print("deleted:", deleted)
     left = 0
     for coll in colls:
-        left += len(run_query_ids(token, coll, "branchId", BRANCH_ID))
-    for phone in (MGR_PHONE, P1, P2, P3, P4):
-        left += len(run_query_ids(token, "bindings", "phone", phone))
+        for d in list_collection(token, coll):
+            if field_str(d, "branchId") == BRANCH_ID or "zz_p1229" in doc_id_of(d):
+                left += 1
+    for d in list_collection(token, "bindings"):
+        if field_str(d, "phone") in (MGR_PHONE, P1, P2, P3, P4) or doc_id_of(d) in (U1, U2, U3, U4) or "zz_p1229" in doc_id_of(d):
+            left += 1
     st, _ = call("GET", f"{BASE}/branches/{BRANCH_ID}", token)
     if st == 200:
         left += 1
