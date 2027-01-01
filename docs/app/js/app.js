@@ -259,6 +259,8 @@ function renderLogin() {
   const hero = el("div", { class: "login-hero" }, [
     el("img", { src: "../assets/adt-logo-white.png", alt: "ADT캡스" }),
     el("h1", { text: APP_NAME }),
+    // v1.2.17: 고정 브랜드 표기 통일 — ADT캡스 남원지사 안전관리 → ADT캡스 호남BP팀
+    el("p", { class: "login-brand", text: "ADT캡스 호남BP팀" }),
     el("p", { text: "매일 다른 시간 · 안전 문구 확인 · 체크리스트 제출" }),
   ]);
   const wrap = el("div", { class: "login-wrap" });
@@ -380,7 +382,9 @@ function renderLogin() {
       });
     }
     wrap.appendChild(theCard);
-    wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "호남안전ON 웹앱 v" + APP_VERSION }));
+    // v1.2.17: 로그인 화면 하단 고정 브랜드 표기 (Android LoginScreen 하단과 동일)
+    wrap.appendChild(el("div", { class: "small muted mt10", style: { textAlign: "center" }, text: "ADT캡스 호남BP팀 · 호남안전ON" }));
+    wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" }, text: "호남안전ON 웹앱 v" + APP_VERSION }));
     if (!vehicleOnly) {
       wrap.appendChild(el("div", { class: "small muted mt6", style: { textAlign: "center" } }, [
         el("a", { href: SELECT_PAGE_URL, text: "설치·접속 페이지 (안드로이드 앱 · 아이폰/업무폰 웹앱)" }),

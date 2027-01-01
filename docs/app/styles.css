@@ -179,6 +179,7 @@ select.input { padding-right: 30px; }
 .login-hero img { width: min(210px, 62vw); height: auto; }
 .login-hero h1 { margin: 10px 0 2px; font-size: 22px; font-weight: 800; }
 .login-hero p { margin: 0; font-size: 12.5px; color: var(--lightblue); }
+.login-hero p.login-brand { margin: 4px 0 2px; font-size: 13px; font-weight: 700; color: #fff; }
 .login-wrap { max-width: 520px; margin: -22px auto 0; padding: 0 14px 40px; }
 
 /* 목록 항목 */

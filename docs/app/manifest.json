@@ -1,7 +1,7 @@
 {
   "name": "호남안전ON",
   "short_name": "호남안전ON",
-  "description": "ADT캡스 남원지사 안전관리 — 매일 다른 시간 · 안전 문구 확인 · 체크리스트 제출",
+  "description": "ADT캡스 호남BP팀 — 매일 다른 시간 · 안전 문구 확인 · 체크리스트 제출",
   "lang": "ko",
   "start_url": "./index.html",
   "scope": "./",

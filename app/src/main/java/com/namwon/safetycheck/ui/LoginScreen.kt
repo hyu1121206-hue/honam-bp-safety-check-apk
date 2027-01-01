@@ -498,7 +498,7 @@ fun LoginScreen(
 
             Spacer(Modifier.height(14.dp))
             Text(
-                "ADT캡스 남원지사 안전관리 · 호남안전ON",
+                "ADT캡스 호남BP팀 · 호남안전ON",
                 color = Color.White.copy(alpha = 0.75f),
                 style = MaterialTheme.typography.labelMedium,
             )
