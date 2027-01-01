@@ -1490,6 +1490,7 @@ export function parseUrgentMessage(id, d) {
   }
   const m = {
     id, title: safeStr(d.title) || DEFAULT_URGENT_TITLE, body: safeStr(d.body) || "",
+    branchId: safeStr(d.branchId) || "",
     branchIds: safeStrList(d.branchIds).map((x) => x.trim()).filter(Boolean),
     targetVehicleIds: ids, targets,
     createdByName: safeStr(d.createdByName) || "", createdByRole: safeStr(d.createdByRole) || "",
@@ -1510,7 +1511,7 @@ export function parseUrgentMessage(id, d) {
  *  · 소팀장: 자기 지사 차량만(규칙이 강제) · 본부/마스터: 전체 차량 선택 가능
  *  · 워커(dispatch_pushes.py · cron-job.org 1분 주기)가 곧바로 1회차 푸시 발송 → 확인 전까지 3분 간격 최대 10회
  */
-export async function createUrgentMessage(session, { title, body, targetVehicleIds, branchIds } = {}) {
+export async function createUrgentMessage(session, { title, body, targetVehicleIds, branchIds, vehicles } = {}) {
   try {
     if (!session || !session.role) throw new Error("로그인 정보가 없습니다.");
     const text = String(body || "").trim();
@@ -1520,34 +1521,45 @@ export async function createUrgentMessage(session, { title, body, targetVehicleI
     if (!ids.length) throw new Error("보낼 차량을 1대 이상 선택하세요.");
     const titleText = String(title || "").trim() || DEFAULT_URGENT_TITLE;
     if (titleText.length > 80) throw new Error("제목은 80자 이하로 입력하세요.");
-    const bIds = [...new Set((Array.isArray(branchIds) ? branchIds : []).map((x) => String(x).trim()).filter(Boolean))];
-    if (session.role === "branch_manager" && session.branchId && !bIds.includes(session.branchId)) {
-      if (bIds.some((b) => b !== session.branchId)) throw new Error("자기 소팀 차량만 발송할 수 있습니다.");
-      bIds.push(session.branchId);
-    }
-    if (!bIds.length) throw new Error("발송 대상 차량의 소팀 정보를 찾을 수 없습니다.");
-    const now = Date.now();
-    const targets = {};
+    // v1.2.23: 차량별 소팀(branchId)으로 묶어 소팀마다 문서 1개 생성 — 소팀장은 자기 지사 문서만 조회(규칙: resource.data.branchId == branchOf())
+    const vmap = new Map();
+    for (const v of (Array.isArray(vehicles) ? vehicles : [])) if (v && v.id) vmap.set(String(v.id), String(v.branchId || "").trim());
+    const groups = new Map();
     for (const vid of ids) {
-      targets[vid] = { status: "pending", ackedAt: null, ackText: null, sendCount: 0, lastSentAt: 0 };
+      const bid = vmap.get(vid) || (session.role === "branch_manager" ? (session.branchId || "") : "");
+      if (!bid) throw new Error("발송 대상 차량의 소팀 정보를 찾을 수 없습니다.");
+      if (session.role === "branch_manager" && session.branchId && bid !== session.branchId) throw new Error("자기 소팀 차량만 발송할 수 있습니다.");
+      if (!groups.has(bid)) groups.set(bid, []);
+      groups.get(bid).push(vid);
     }
-    const data = {
-      branchIds: bIds, targetVehicleIds: ids, targets, title: titleText, body: text,
-      createdByName: session.name || "", createdByRole: session.role,
-      createdByBranchId: session.branchId || "",
-      createdAt: now, dateKey: kstDateStr(new Date()), deleted: false,
-      maxSends: URGENT_MAX_SENDS, intervalMs: URGENT_INTERVAL_MS,
-    };
-    const ref = await addDoc(collection(db, "urgent_messages"), data);
-    return { ok: true, id: ref.id };
+    if (session.role === "branch_manager" && session.branchId && (groups.size !== 1 || !groups.has(session.branchId))) {
+      throw new Error("자기 소팀 차량만 발송할 수 있습니다.");
+    }
+    const now = Date.now();
+    const dateKey = kstDateStr(new Date());
+    const createdIds = [];
+    for (const [bid, vids] of groups) {
+      const targets = {};
+      for (const vid of vids) targets[vid] = { status: "pending", ackedAt: null, ackText: null, sendCount: 0, lastSentAt: 0 };
+      const data = {
+        branchId: bid, branchIds: [bid], targetVehicleIds: vids, targets, title: titleText, body: text,
+        createdByName: session.name || "", createdByRole: session.role,
+        createdByBranchId: session.branchId || "",
+        createdAt: now, dateKey, deleted: false,
+        maxSends: URGENT_MAX_SENDS, intervalMs: URGENT_INTERVAL_MS,
+      };
+      const ref = await addDoc(collection(db, "urgent_messages"), data);
+      createdIds.push(ref.id);
+    }
+    return { ok: true, id: createdIds[0], ids: createdIds };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
-/** 차량 화면 — 내 차량이 대상인 긴급 메시지 실시간 구독(미확인 pending 만 cb 로 전달) */
-export function observeUrgentMessagesForVehicle(vehicleId, cb, onError) {
-  if (!vehicleId) return () => {};
+/** 차량 화면 — 내 소팀(branchId) 문서 중 내 차량이 대상인 긴급 메시지 실시간 구독(미확인 pending 만 cb 로 전달) */
+export function observeUrgentMessagesForVehicle(vehicleId, branchId, cb, onError) {
+  if (!vehicleId || !branchId) return () => {};
   return onSnapshot(
-    query(collection(db, "urgent_messages"), where("targetVehicleIds", "array-contains", vehicleId)),
+    query(collection(db, "urgent_messages"), where("branchId", "==", branchId), where("targetVehicleIds", "array-contains", vehicleId)),
     (snap) => {
       let list = [];
       try {
@@ -1561,11 +1573,11 @@ export function observeUrgentMessagesForVehicle(vehicleId, cb, onError) {
   );
 }
 
-/** 소팀장 — 자기 소팀(branchIds array-contains branchId) 긴급 메시지 실시간 구독 → dateKey 로 필터 */
+/** 소팀장 — 자기 소팀(branchId == branchId) 긴급 메시지 실시간 구독 → dateKey 로 필터 */
 export function observeUrgentMessagesForManager(dateKey, branchId, cb, onError) {
   if (!branchId) return () => {};
   return onSnapshot(
-    query(collection(db, "urgent_messages"), where("branchIds", "array-contains", branchId)),
+    query(collection(db, "urgent_messages"), where("branchId", "==", branchId)),
     (snap) => {
       let list = [];
       try {
@@ -1576,23 +1588,6 @@ export function observeUrgentMessagesForManager(dateKey, branchId, cb, onError) 
       cb(list);
     },
     (err) => { if (onError) onError(err); else console.warn("observeUrgentMessagesForManager", err && err.code); }
-  );
-}
-
-/** 본부·마스터 — 선택한 날짜(dateKey)의 전체 긴급 메시지 실시간 구독 */
-export function observeUrgentMessagesOnDate(dateKey, cb, onError) {
-  return onSnapshot(
-    query(collection(db, "urgent_messages"), where("dateKey", "==", dateKey)),
-    (snap) => {
-      let list = [];
-      try {
-        list = snap.docs.map((d) => parseUrgentMessage(d.id, d.data())).filter(Boolean)
-          .filter((m) => !m.deleted)
-          .sort((a, b) => b.createdAt - a.createdAt);
-      } catch {}
-      cb(list);
-    },
-    (err) => { if (onError) onError(err); else console.warn("observeUrgentMessagesOnDate", err && err.code); }
   );
 }
 

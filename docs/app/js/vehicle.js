@@ -1615,7 +1615,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (!urgentList.length) { closeUrgentModal(); return; }
     if (!urgentModal || urgentModalMsgId !== urgentList[0].id) openUrgentModal(urgentList[0]);
   }
-  const unsubUrgent = core.observeUrgentMessagesForVehicle(vehicleId, (list) => {
+  const unsubUrgent = core.observeUrgentMessagesForVehicle(vehicleId, branchId, (list) => {
     if (forceLoggedOut) return;
     syncUrgentModal(list);
   });

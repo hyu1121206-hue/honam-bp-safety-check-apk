@@ -84,6 +84,7 @@ def urgent_fields(target_ids, branch_ids, role, branch_id, by_name, body="폭우
     targets = {vid: mp({"status": s("pending"), "ackedAt": nullv(), "ackText": nullv(), "sendCount": i(0), "lastSentAt": i(0)}) for vid in target_ids}
     return {
         "title": s("🚨 긴급 안전 메시지"), "body": s(body),
+        "branchId": s(branch_ids[0]),
         "branchIds": lst([s(x) for x in branch_ids]),
         "targetVehicleIds": lst([s(x) for x in target_ids]),
         "targets": mp(targets),
@@ -204,8 +205,8 @@ def main() -> int:
             return http("POST", f"{BASE}:runQuery", tok, {"structuredQuery": q})
 
         # B-6) 소팀장 목록 — branchIds array-contains 자기 지사 ALLOW
-        st, rows = run_query(tok_mgr, "urgent_messages", "branchIds", "ARRAY_CONTAINS", [BRANCH])
-        record("B-6) 소팀장 · branchIds array-contains 자기 지사 목록(허용 기대)", st, True)
+        st, rows = run_query(tok_mgr, "urgent_messages", "branchId", "EQUAL", BRANCH)
+        record("B-6) 소팀장 · branchId == 자기 지사 목록(허용 기대)", st, True)
         # B-7) 소팀장 목록 — 전체 list (제약 없음) DENY
         st, _ = run_query(tok_mgr, "urgent_messages", None, None)
         record("B-7) 소팀장 · 긴급 메시지 전체 목록(거부 기대 — 자기 소팀 제약 필요)", st, False)
@@ -213,8 +214,8 @@ def main() -> int:
         st, _ = run_query(tok_hq, "urgent_messages", "dateKey", "EQUAL", DATE_KEY)
         record("B-8) 본부 관리자 · dateKey 목록(허용 기대)", st, True)
         # B-9) 차량 본인 목록 — targetVehicleIds array-contains 내 차량 ALLOW
-        st, rows = run_query(tok_v1, "urgent_messages", "targetVehicleIds", "ARRAY_CONTAINS", [VEH1_ID])
-        record("B-9) 차량 본인 · targetVehicleIds array-contains 내 차량 목록(허용 기대)", st, True)
+        st, rows = run_query(tok_v1, "urgent_messages", "branchId", "EQUAL", BRANCH)
+        record("B-9) 차량 본인 · branchId == 자기 소팀 목록(허용 기대)", st, True)
         if st == 200:
             ids = [((r or {}).get("document") or {}).get("name", "").rsplit("/", 1)[-1] for r in rows]
             ok = msg_id in ids and (hq_msg_id not in ids if hq_msg_id else True)

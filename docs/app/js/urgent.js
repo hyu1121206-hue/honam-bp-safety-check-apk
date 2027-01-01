@@ -104,7 +104,7 @@ export async function renderUrgentSendTab(host, { session, onlyBranchId = null, 
     if (!ok) return;
     state.busy = true; state.message = null; state.info = null; render();
     const branchIds = [...new Set(targetVehicles.map((v) => v.branchId).filter(Boolean))];
-    const r = await core.createUrgentMessage(session, { title: titleText, body: bodyText, targetVehicleIds: ids, branchIds });
+    const r = await core.createUrgentMessage(session, { title: titleText, body: bodyText, targetVehicleIds: ids, branchIds, vehicles: targetVehicles.map((v) => ({ id: v.id, branchId: v.branchId })) });
     state.busy = false;
     if (r.ok) {
       state.selected = new Set(); state.title = ""; state.body = "";

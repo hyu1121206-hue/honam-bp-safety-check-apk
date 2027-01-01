@@ -604,14 +604,17 @@ service cloud.firestore {
     }
 
     // ---------------- v1.2.23: 긴급 안전 메시지 (즉시 발송 · 타이핑 확인 · 3분×10회 반복 푸시) ----------------
-    //  · 소팀장: 자기 소팀(branchIds = [자기 지사]) 차량만 생성·조회·삭제
-    //  · 본부 관리자·마스터: 전체 소팀·전체 차량 생성·조회·삭제
-    //  · 차량 본인: 자기 차량이 대상인 문서만 조회 가능 + targets[myVehicleId] 를 pending → acked 로 1회만 전환
+    //  · 문서 1개 = 소팀(branchId) 1곳 대상 — 여러 소팀을 고르면 클라이언트가 소팀마다 문서를 만듭니다.
+    //  · 소팀장: 자기 소팀(branchId == branchOf()) 문서만 생성·조회·삭제 (규칙이 query 제약 branchId == branchOf() 로 증명)
+    //  · 본부 관리자·마스터: 전체 소팀 생성·조회·삭제
+    //  · 차량 본인: 자기 소팀 문서 목록은 branchId 제약으로 허용(앱은 targetVehicleIds array-contains 로 한 번 더 좁힘),
+    //             단건 get/확인은 targetVehicleIds 에 자기 차량이 있을 때만 · targets[myVehicleId] pending → acked 만 허용
     function validUrgentCreate(data) {
-      return data.keys().hasAll(['branchIds', 'targetVehicleIds', 'targets', 'title', 'body', 'createdAt', 'dateKey', 'deleted', 'maxSends', 'intervalMs', 'createdByRole'])
+      return data.keys().hasAll(['branchId', 'branchIds', 'targetVehicleIds', 'targets', 'title', 'body', 'createdAt', 'dateKey', 'deleted', 'maxSends', 'intervalMs', 'createdByRole'])
+        && data.branchId is string && data.branchId.size() > 0 && data.branchId.size() <= 120
+        && data.branchIds is list && data.branchIds.size() == 1 && data.branchIds[0] == data.branchId
         && data.title is string && data.title.size() > 0 && data.title.size() <= 80
         && data.body is string && data.body.size() > 0 && data.body.size() <= 500
-        && data.branchIds is list && data.branchIds.size() >= 1 && data.branchIds.size() <= 50
         && data.targetVehicleIds is list && data.targetVehicleIds.size() >= 1 && data.targetVehicleIds.size() <= 50
         && data.targets is map && data.targets.size() == data.targetVehicleIds.size()
         && data.createdAt is int && data.createdAt > 0
@@ -623,21 +626,21 @@ service cloud.firestore {
     }
     function canManageUrgentBranch(msg) {
       return isActiveMaster() || isActiveHq()
-        || (isActiveManager() && (branchOf() in msg.branchIds || msg.createdByBranchId == branchOf()));
+        || (isActiveManager() && msg.branchId == branchOf());
     }
     match /urgent_messages/{msgId} {
       allow get: if dataAccessAllowed() && (
         isActiveMaster() || isActiveHq()
-        || (isActiveManager() && (branchOf() in resource.data.branchIds || resource.data.createdByBranchId == branchOf()))
-        || (isActiveVehicle() && vehicleOf() in resource.data.targetVehicleIds));
+        || (isActiveManager() && resource.data.branchId == branchOf())
+        || (isActiveVehicle() && resource.data.branchId == branchOf() && vehicleOf() in resource.data.targetVehicleIds));
       allow list: if dataAccessAllowed() && (
         isActiveMaster() || isActiveHq()
-        || (isActiveManager() && branchOf() in resource.data.branchIds)
-        || (isActiveVehicle() && vehicleOf() in resource.data.targetVehicleIds));
+        || (isActiveManager() && resource.data.branchId == branchOf())
+        || (isActiveVehicle() && resource.data.branchId == branchOf()));
       allow create: if dataAccessAllowed() && validUrgentCreate(request.resource.data)
         && ((isActiveManager() && request.resource.data.createdByRole == 'branch_manager'
-              && request.resource.data.createdByBranchId == branchOf()
-              && request.resource.data.branchIds == [branchOf()])
+              && request.resource.data.branchId == branchOf()
+              && request.resource.data.createdByBranchId == branchOf())
             || ((isActiveMaster() || isActiveHq()) && request.resource.data.createdByRole in ['master', 'hq']
               && request.resource.data.createdByBranchId == ''));
       allow update: if dataAccessAllowed() && (
@@ -646,8 +649,9 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleted', 'deletedAt', 'deletedBy'])
           && request.resource.data.deleted == true)
         ||
-        // 차량 본인 확인 완료 — targets[myVehicleId] 만 pending → acked (하위 상태 필드만 변경)
-        (isActiveVehicle() && vehicleOf() in resource.data.targetVehicleIds
+        // 차량 본인 확인 완료 — targets[myVehicleId] 만 pending → acked (대상 차량 · 본인 소팀 문서만)
+        (isActiveVehicle() && resource.data.branchId == branchOf()
+          && vehicleOf() in resource.data.targetVehicleIds
           && resource.data.deleted != true
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['targets'])
           && request.resource.data.targets.diff(resource.data.targets).affectedKeys().hasOnly([vehicleOf()])
@@ -656,8 +660,7 @@ service cloud.firestore {
           && request.resource.data.targets[vehicleOf()].ackedAt is int && request.resource.data.targets[vehicleOf()].ackedAt > 0
           && request.resource.data.targets[vehicleOf()].ackText is string
           && request.resource.data.targets[vehicleOf()].ackText.size() > 0
-          && request.resource.data.targets[vehicleOf()].ackText.size() <= 60
-          && request.resource.data.targets[vehicleOf()].diff(resource.data.targets[vehicleOf()]).affectedKeys().hasOnly(['status', 'ackedAt', 'ackText'])));
+          && request.resource.data.targets[vehicleOf()].ackText.size() <= 60));
       allow delete: if dataAccessAllowed() && canManageUrgentBranch(resource.data);
     }
 
