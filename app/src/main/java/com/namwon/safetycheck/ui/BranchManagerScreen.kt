@@ -2,6 +2,7 @@ package com.namwon.safetycheck.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -764,7 +765,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
         }
 
         if (!loading && vehicles.isEmpty()) {
-            EmptyHint("등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 핸드폰번호로 차량을 먼저 등록하세요.")
+            EmptyHint("등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요.")
         }
 
         sortedVehicles.forEach { v ->
@@ -1812,7 +1813,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
             Column(Modifier.weight(1f)) {
                 Text("차량 등록 (사전 등록)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호로 미리 등록해야 해당 차량이 가입할 수 있습니다.",
+                    "호출부호(예: 592호) + 담당지역(예: 무주) + 블루넷(로그인) 번호로 미리 등록해야 해당 차량이 가입할 수 있습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1824,7 +1825,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
         MessageBanner(info, isError = false)
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!loading && vehicles.isEmpty()) {
-            EmptyHint("등록된 차량이 없습니다. [＋ 차량]을 눌러 호출부호와 담당지역, 핸드폰번호를 등록하세요.")
+            EmptyHint("등록된 차량이 없습니다. [＋ 차량]을 눌러 호출부호와 담당지역, 블루넷(로그인) 번호를 등록하세요.")
         }
 
         val sorted = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
@@ -1837,7 +1838,16 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodyMedium)
+                    Text("블루넷(로그인): " + PhoneUtils.pretty(v.phone), style = MaterialTheme.typography.bodyMedium)
+                    // v1.2.18: 통화 가능 번호(contactPhone)가 있으면 구분 표시 — 📞 전화 버튼은 이 번호로 연결
+                    if (v.contactPhone.isNotBlank()) {
+                        Text(
+                            "통화: " + PhoneUtils.pretty(v.contactPhone),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     // v1.2.11: 배지가 많아 좁아지면 배지 단위로 다음 줄에 이어서 배치(세로 글자 찌그러짐 방지)
                     FlowRow(
@@ -1969,6 +1979,8 @@ private fun VehicleEditDialog(
     var area by remember { mutableStateOf(vehicle?.area ?: "") }
     var driverName by remember { mutableStateOf(vehicle?.driverName ?: "") }
     var phone by remember { mutableStateOf(vehicle?.phone?.let { PhoneUtils.pretty(it) } ?: "") }
+    // v1.2.18: 통화 가능 번호(선택 · 📞 전화 연결 전용) — 로그인(블루넷) 번호와 별개, 비어 있으면 미등록
+    var contactPhone by remember { mutableStateOf(vehicle?.contactPhone?.let { PhoneUtils.pretty(it) } ?: "") }
     var pin by remember { mutableStateOf("") }
     var clearPin by remember { mutableStateOf(false) }
     var active by remember { mutableStateOf(vehicle?.active ?: true) }
@@ -1977,9 +1989,8 @@ private fun VehicleEditDialog(
 
     // v1.2.11: [📇 주소록에서 불러오기] — ACTION_PICK 은 시스템 연락처 선택 화면이 고른 연락처의 읽기 권한을
     //   넘겨주므로 READ_CONTACTS 권한 요청이 필요 없습니다. 고른 번호의 +82→0·하이픈 정리 후 이름·번호를 채웁니다.
-    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+    // v1.2.18: 블루넷(로그인) 번호 칸과 통화 가능 번호 칸이 각자 주소록 버튼을 씁니다(아래 두 선택기).
+    fun readPickedContact(uri: Uri): Pair<String?, String?> {
         var pickedName: String? = null
         var pickedNumber: String? = null
         try {
@@ -2001,6 +2012,12 @@ private fun VehicleEditDialog(
         } catch (_: Exception) {
             // 읽기 실패 시 아래에서 안내만 하고 직접 입력을 유도합니다.
         }
+        return pickedName to pickedNumber
+    }
+    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        val (pickedName, pickedNumber) = readPickedContact(uri)
         val normalized = pickedNumber?.let { PhoneUtils.normalize(it) } ?: ""
         if (normalized.isBlank()) {
             Toast.makeText(context, "연락처에서 전화번호를 읽지 못했습니다. 번호를 직접 입력해 주세요.", Toast.LENGTH_SHORT).show()
@@ -2009,6 +2026,19 @@ private fun VehicleEditDialog(
             val name = pickedName?.trim().orEmpty()
             if (name.isNotEmpty()) driverName = name.take(30)
             Toast.makeText(context, "주소록에서 불러왔습니다.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    // v1.2.18: 통화 가능 번호 칸 전용 주소록 선택 — 번호만 채우고 이름·블루넷(로그인) 번호는 건드리지 않습니다.
+    val callContactPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        val (_, pickedNumber) = readPickedContact(uri)
+        val normalized = pickedNumber?.let { PhoneUtils.normalize(it) } ?: ""
+        if (normalized.isBlank()) {
+            Toast.makeText(context, "연락처에서 전화번호를 읽지 못했습니다. 번호를 직접 입력해 주세요.", Toast.LENGTH_SHORT).show()
+        } else {
+            contactPhone = PhoneUtils.pretty(normalized)
+            Toast.makeText(context, "주소록에서 통화 가능 번호를 불러왔습니다.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2068,11 +2098,39 @@ private fun VehicleEditDialog(
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = it },
-                    label = { Text("대상자 핸드폰번호 (필수 · 가입 인증 기준)") },
+                    label = { Text("블루넷(로그인) 번호 (필수 · 가입 인증 기준)") },
                     placeholder = { Text("010-1234-5678") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                // v1.2.18: 통화 가능 번호(선택 · 📞 전화 연결용) — 로그인 인증과 무관, 📞 전화 버튼이 이 번호로 연결
+                OutlinedTextField(
+                    value = contactPhone,
+                    onValueChange = { contactPhone = it },
+                    label = { Text("통화 가능 번호 (선택 · 📞 전화 연결용)") },
+                    placeholder = { Text("비우면 블루넷(로그인) 번호로 연결") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            callContactPicker.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "주소록 앱을 열 수 없습니다. 번호를 직접 입력해 주세요.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("📇 주소록에서 불러오기 (통화 가능 번호)") }
+                Text(
+                    "통화 가능 번호를 넣으면 📞 전화 버튼이 이 번호로 연결됩니다. 비워 두면 블루넷(로그인) 번호로 연결됩니다. (로그인 인증과 무관)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
                 )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -2101,7 +2159,7 @@ private fun VehicleEditDialog(
                 }
                 Text(
                     if (vehicle == null) "등록 후 [가입 링크 보내기]로 대상자에게 가입 안내를 보내세요."
-                    else "핸드폰번호를 바꾸면 기존 가입이 해제되므로 새 번호로 [가입 링크 보내기]를 다시 보내야 합니다.",
+                    else "블루넷(로그인) 번호를 바꾸면 기존 가입이 해제되므로 새 번호로 [가입 링크 보내기]를 다시 보내야 합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2122,7 +2180,7 @@ private fun VehicleEditDialog(
                     saving = true
                     error = null
                     scope.launch {
-                        repo.saveVehicle(branchId, vehicle?.id, callsign, area, driverName, phone, pinParam, active)
+                        repo.saveVehicle(branchId, vehicle?.id, callsign, area, driverName, phone, contactPhone, pinParam, active)
                             .onSuccess { saved ->
                                 val justPin: String? = when {
                                     pinParam == null -> null      // 기존 PIN 유지 — 평문은 알 수 없음(해시만 저장)

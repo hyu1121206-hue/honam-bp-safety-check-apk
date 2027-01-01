@@ -332,7 +332,7 @@ export async function renderManager(root, { session, onLogout }) {
       clear(cardsHost);
       const subsByVehicle = groupSubmissionsByVehicle(subs);
       const receiptByVehicle = new Map((receipts || []).map((r) => [r.vehicleId, r]));
-      if (!vehicles.length) cardsHost.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 핸드폰번호로 차량을 먼저 등록하세요." }));
+      if (!vehicles.length) cardsHost.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요." }));
       const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
       for (const v of sorted) {
         // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
@@ -787,39 +787,59 @@ export async function renderManager(root, { session, onLogout }) {
   function openVehicleDialog(vehicle, savedCb) {
     let callsign = vehicle ? vehicle.callsign : "", area = vehicle ? vehicle.area : "", driverName = vehicle ? (vehicle.driverName || "") : "";
     let phone = vehicle ? prettyPhone(vehicle.phone) : "", pin = "", clearPin = false, active = vehicle ? vehicle.active : true;
+    // v1.2.18: 통화 가능 번호(선택 · 📞 전화 연결 전용) — 로그인(블루넷) 번호와 별개, 비어 있으면 null 저장
+    let contactPhone = vehicle && vehicle.contactPhone ? prettyPhone(vehicle.contactPhone) : "";
     const errEl = el("div", { class: "banner banner-error", hidden: true });
     const csIn = textInput({ placeholder: "예: 592호", maxlength: "20" }); csIn.value = callsign; csIn.addEventListener("input", () => { callsign = csIn.value; });
     const areaIn = textInput({ placeholder: "예: 무주", maxlength: "20" }); areaIn.value = area; areaIn.addEventListener("input", () => { area = areaIn.value; });
     const dnIn = textInput({ placeholder: "예: 홍길동", maxlength: "30" }); dnIn.value = driverName; dnIn.addEventListener("input", () => { driverName = dnIn.value; });
     const phIn = el("input", { type: "tel", class: "input", placeholder: "010-1234-5678", inputmode: "tel" }); phIn.value = phone; phIn.addEventListener("input", () => { phone = phIn.value; });
+    const cpIn = el("input", { type: "tel", class: "input", placeholder: "예: 063-123-4567 (비우면 블루넷 번호로 연결)", inputmode: "tel" }); cpIn.value = contactPhone; cpIn.addEventListener("input", () => { contactPhone = cpIn.value; });
     // v1.2.11: [📇 주소록에서 불러오기] — Contacts Picker API(navigator.contacts.select) 지원 브라우저(Android Chrome 등)에서
     //   연락처를 고르면 이름·전화번호(+82→0 정리, 010-XXXX-XXXX)를 자동 입력합니다. 미지원 환경은 안내 토스트만 표시합니다.
+    // v1.2.18: 블루넷(로그인) 번호 칸과 통화 가능 번호 칸이 같은 선택기를 각자 씁니다.
+    const pickContact = async () => {
+      if (!(navigator.contacts && typeof navigator.contacts.select === "function")) {
+        toast("이 브라우저는 주소록 불러오기를 지원하지 않습니다. 번호를 직접 입력해 주세요.", "error");
+        return null;
+      }
+      try {
+        const list = await navigator.contacts.select(["name", "tel"], { multiple: false });
+        const c = list && list[0];
+        if (!c) return null;
+        const rawName = Array.isArray(c.name) ? (c.name.find((n) => n && n.trim()) || "") : (c.name || "");
+        const rawTel = Array.isArray(c.tel) ? (c.tel.find((t) => t && t.trim()) || "") : (c.tel || "");
+        const digits = normalizePhone(rawTel);
+        if (!digits) {
+          toast("연락처에서 전화번호를 읽지 못했습니다. 번호를 직접 입력해 주세요.", "error");
+          return null;
+        }
+        return { name: String(rawName || "").trim(), digits };
+      } catch (e) {
+        if (e && e.name === "AbortError") return null; // 사용자가 선택 창을 닫은 경우
+        toast("주소록을 불러오지 못했습니다. 번호를 직접 입력해 주세요.", "error");
+        return null;
+      }
+    };
     const contactBtn = el("button", {
       type: "button", class: "btn btn-outline btn-sm", text: "📇 주소록에서 불러오기",
       on: { click: async () => {
-        if (!(navigator.contacts && typeof navigator.contacts.select === "function")) {
-          toast("이 브라우저는 주소록 불러오기를 지원하지 않습니다. 번호를 직접 입력해 주세요.", "error");
-          return;
-        }
-        try {
-          const list = await navigator.contacts.select(["name", "tel"], { multiple: false });
-          const c = list && list[0];
-          if (!c) return;
-          const rawName = Array.isArray(c.name) ? (c.name.find((n) => n && n.trim()) || "") : (c.name || "");
-          const rawTel = Array.isArray(c.tel) ? (c.tel.find((t) => t && t.trim()) || "") : (c.tel || "");
-          const digits = normalizePhone(rawTel);
-          if (!digits) {
-            toast("연락처에서 전화번호를 읽지 못했습니다. 번호를 직접 입력해 주세요.", "error");
-            return;
-          }
-          phone = prettyPhone(digits);
-          phIn.value = phone;
-          if (rawName.trim()) { driverName = rawName.trim().slice(0, 30); dnIn.value = driverName; }
-          toast("주소록에서 불러왔습니다.", "ok");
-        } catch (e) {
-          if (e && e.name === "AbortError") return; // 사용자가 선택 창을 닫은 경우
-          toast("주소록을 불러오지 못했습니다. 번호를 직접 입력해 주세요.", "error");
-        }
+        const picked = await pickContact();
+        if (!picked) return;
+        phone = prettyPhone(picked.digits);
+        phIn.value = phone;
+        if (picked.name) { driverName = picked.name.slice(0, 30); dnIn.value = driverName; }
+        toast("주소록에서 불러왔습니다.", "ok");
+      } },
+    });
+    const callContactBtn = el("button", {
+      type: "button", class: "btn btn-outline btn-sm", text: "📇 주소록에서 불러오기 (통화 가능 번호)",
+      on: { click: async () => {
+        const picked = await pickContact();
+        if (!picked) return;
+        contactPhone = prettyPhone(picked.digits);
+        cpIn.value = contactPhone;
+        toast("주소록에서 통화 가능 번호를 불러왔습니다.", "ok");
       } },
     });
     const pinIn = el("input", { type: "password", class: "input", inputmode: "numeric", maxlength: "4", placeholder: vehicle ? "변경할 때만 입력" : "선택 (없으면 비워두세요)" });
@@ -836,11 +856,14 @@ export async function renderManager(root, { session, onLogout }) {
       el("div", { class: "row" }, [el("div", { class: "grow" }, [field("호출부호 (필수)", csIn)]), el("div", { class: "grow" }, [field("담당지역", areaIn)])]),
       field("대상자 이름 (선택)", dnIn),
       el("div", { class: "row row-wrap mt6", style: { marginBottom: "4px" } }, [contactBtn]),
-      field("대상자 핸드폰번호 (필수 · 가입 인증 기준)", phIn),
+      field("블루넷(로그인) 번호 (필수 · 가입 인증 기준)", phIn),
+      field("통화 가능 번호 (선택 · 📞 전화 연결용)", cpIn),
+      el("div", { class: "row row-wrap", style: { marginBottom: "4px" } }, [callContactBtn]),
+      el("div", { class: "small muted", text: "통화 가능 번호를 넣으면 📞 전화 버튼이 이 번호로 연결됩니다. 비워 두면 블루넷(로그인) 번호로 연결됩니다. (로그인 인증과는 무관)" }),
       field(vehicle ? "새 PIN 4자리 (변경 시에만)" : "PIN 4자리 (선택)", pinIn),
       vehicle ? el("label", { class: "check-row" }, [clearChk, el("span", { text: "PIN 사용 안 함" })]) : null,
       el("label", { class: "check-row" }, [actChk, el("span", { text: "사용 중 (끄면 로그인·알림 대상에서 제외)" })]),
-      el("div", { class: "small muted", text: vehicle ? "핸드폰번호를 바꾸면 기존 가입이 해제되므로 새 번호로 [가입 링크 보내기]를 다시 보내야 합니다." : "등록 후 [가입 링크 보내기]로 대상자에게 가입 안내를 보내세요." }),
+      el("div", { class: "small muted", text: vehicle ? "블루넷(로그인) 번호를 바꾸면 기존 가입이 해제되므로 새 번호로 [가입 링크 보내기]를 다시 보내야 합니다." : "등록 후 [가입 링크 보내기]로 대상자에게 가입 안내를 보내세요." }),
       el("div", { class: "mt6" }, [errEl]),
     ]);
     showModal({
@@ -853,7 +876,7 @@ export async function renderManager(root, { session, onLogout }) {
           if (!vehicle) pinParam = pin ? pin : null;
           else if (clearPin) pinParam = "";
           else if (pin) pinParam = pin;
-          const r = await core.saveVehicle(branchId, vehicle ? vehicle.id : null, callsign, area, driverName, phone, pinParam, active);
+          const r = await core.saveVehicle(branchId, vehicle ? vehicle.id : null, callsign, area, driverName, phone, contactPhone, pinParam, active);
           if (!r.ok) { errEl.textContent = r.message || "저장 실패"; errEl.hidden = false; return true; }
           toast(vehicle ? "차량 정보를 수정했습니다." : "차량을 등록했습니다.", "ok");
           // v1.2.14: 방금 지정한 PIN 평문(4자리) · "" = PIN 해제 · null = 변경 안 함(평문 알 수 없음)
@@ -888,20 +911,21 @@ export async function renderManager(root, { session, onLogout }) {
       rootEl.appendChild(el("div", { class: "row row-between" }, [
         el("div", { class: "grow" }, [
           el("div", { class: "title", style: { margin: 0 }, text: "차량 등록 (사전 등록)" }),
-          el("div", { class: "small muted", text: "호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호로 미리 등록해야 해당 차량이 가입할 수 있습니다." }),
+          el("div", { class: "small muted", text: "호출부호(예: 592호) + 담당지역(예: 무주) + 블루넷(로그인) 번호로 미리 등록해야 해당 차량이 가입할 수 있습니다." }),
         ]),
         button("＋ 차량", () => openVehicleDialog(null, async (id, justPin) => { rememberPin(id, justPin); await reload(); info = "차량을 등록했습니다. [가입 링크 보내기]로 대상자에게 안내를 보내세요."; render(); }), "primary", { class: "btn btn-primary btn-sm" }),
       ]));
       if (message) rootEl.appendChild(banner(message, "error"));
       if (info) rootEl.appendChild(banner(info, "ok"));
       if (loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
-      if (!vehicles.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [＋ 차량]을 눌러 호출부호와 담당지역, 핸드폰번호를 등록하세요." }));
+      if (!vehicles.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [＋ 차량]을 눌러 호출부호와 담당지역, 블루넷(로그인) 번호를 등록하세요." }));
       const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
       for (const v of sorted) {
         const loginMeta = vehicleLoginMeta(v);
         const c = card(
           el("div", { class: "title", style: { margin: 0 }, text: vehicleTitle(v) }),
-          el("div", { class: "small muted", text: prettyPhone(v.phone) }),
+          el("div", { class: "small muted", text: "블루넷(로그인): " + prettyPhone(v.phone) }),
+          v.contactPhone ? el("div", { class: "small", style: { fontWeight: "700", color: "var(--royal)" }, text: "통화: " + prettyPhone(v.contactPhone) }) : null,
           el("div", { class: "row row-wrap mt6" }, [
             vehicleJoinPill(v), vehicleLoginPill(v), v.pinHash ? Pill.gray("PIN 있음") : Pill.gray("PIN 없음"), !v.active ? Pill.gray("사용 안 함") : null,
           ]),

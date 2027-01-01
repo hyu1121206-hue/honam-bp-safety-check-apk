@@ -15,7 +15,7 @@ import {
 } from "./config.js";
 import {
   safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
-  formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidDate,
+  formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidContactPhone, isValidDate,
   isValidTime, parseMinutes, formatMinutes, nowMinutes, today, plusDays, minusDay, monthKey,
   plusMonths, daysOfMonth, pinHash, phoneHash, passwordHash, routeError, monthDateFilter,
 } from "./util.js";
@@ -108,6 +108,8 @@ export function parseVehicle(id, d) {
   if (!callsign || !branchId || phone == null) return null;
   const v = {
     id, branchId, callsign, area: safeStr(d.area) || "", driverName: safeStr(d.driverName), phone,
+    // v1.2.18: 통화 가능 번호(선택 · 📞 전화 연결 전용 · 로그인 인증과 무관)
+    contactPhone: safeStr(d.contactPhone) || "",
     pinHash: safeStr(d.pinHash), active: safeBool(d.active) == null ? true : safeBool(d.active),
     registered: safeBool(d.registered) || false, registeredAt: safeLong(d.registeredAt),
     fcmToken: safeStr(d.fcmToken), workerName: safeStr(d.workerName) || "",
@@ -1219,20 +1221,24 @@ export async function getVehicle(vehicleId) {
   return snap.exists() ? parseVehicle(snap.id, snap.data()) : null;
 }
 
-export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput, driverNameInput, phoneInput, pin, active) {
+export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput, driverNameInput, phoneInput, contactPhoneInput, pin, active) {
   try {
     const callsign = String(callsignInput || "").trim(), area = String(areaInput || "").trim();
     const driverName = String(driverNameInput || "").trim() || null, phone = normalizePhone(phoneInput);
+    // v1.2.18: 통화 가능 번호(선택) — 비어 있으면 null 저장 → 전화 버튼은 블루넷(로그인) 번호로 연결
+    const contactPhoneRaw = String(contactPhoneInput || "").trim();
+    const contactPhone = contactPhoneRaw ? normalizePhone(contactPhoneRaw) : "";
     if (!callsign) throw new Error("호출부호를 입력하세요. (예: 592호)");
     if (callsign.length > 20) throw new Error("호출부호가 너무 깁니다.");
     if (area.length > 20) throw new Error("담당지역이 너무 깁니다.");
-    if (!isValidPhone(phone)) throw new Error("대상자 핸드폰 번호를 정확히 입력하세요.");
+    if (!isValidPhone(phone)) throw new Error("블루넷(로그인) 번호를 정확히 입력하세요. (예: 010-1234-5678)");
+    if (contactPhone && !isValidContactPhone(contactPhone)) throw new Error("통화 가능 번호를 정확히 입력하세요. (예: 010-1234-5678 · 비우면 블루넷 번호로 연결)");
     if (pin != null && pin !== "" && !/^\d{4}$/.test(pin)) throw new Error("PIN은 숫자 4자리입니다.");
     const isNew = !vehicleId;
     const ref = isNew ? doc(collection(db, "vehicles")) : doc(db, "vehicles", vehicleId);
     const existing = isNew ? null : await getDoc(ref);
     const phoneChanged = existing && existing.exists() && safeStr(existing.data().phone) !== phone;
-    const data = { branchId, callsign, area, driverName, phone, active: !!active, updatedAt: serverTimestamp() };
+    const data = { branchId, callsign, area, driverName, phone, contactPhone: contactPhone || null, active: !!active, updatedAt: serverTimestamp() };
     if (isNew) { data.createdAt = serverTimestamp(); data.registered = false; data.registeredAt = null; data.fcmToken = null; data.pinHash = null; }
     if (pin != null) data.pinHash = pin === "" ? null : await pinHash(pin);
     if (phoneChanged) {

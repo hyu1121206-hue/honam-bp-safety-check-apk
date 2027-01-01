@@ -2,7 +2,7 @@
 //  ① 헤더(호출부호 + 가입·로그인 배지 + 우측 [로그인 기록]/[전화]) ② 안전메시지 체크(별도 박스 · MM-DD HH:mm 칩 · 초까지 제출 시각)
 //  ③ 정기점검 3종(3등분 그리드 · 클릭 시 상세 모달) ④ 안전뉴스(배지 + 최근 시청 한 줄 말줄임) ⑤ 마지막 제출 정보(제출 시각 초까지 + 날씨 태그)
 import {
-  el, Pill, showModal, formatClock, formatStampSec, photoSrc, vehicleTitle, prettyPhone, normalizePhone,
+  el, Pill, showModal, formatClock, formatStampSec, photoSrc, vehicleTitle, prettyPhone, callPhoneOf,
   newsViewBadge, newsViewRecentLine,
 } from "./util.js";
 import * as core from "./core.js";
@@ -53,13 +53,15 @@ export function buildVehicleCardSections(vehicle, {
   ]);
   const loginMeta = vehicleLoginMeta(vehicle);
   if (loginMeta) main.appendChild(el("div", { class: "v-meta", text: loginMeta }));
+  // v1.2.18: 통화 가능 번호(contactPhone)가 등록돼 있으면 한눈에 구분 표시 + 📞 전화 버튼은 그 번호로 연결
+  if (vehicle.contactPhone) main.appendChild(el("div", { class: "v-meta v-call", text: "통화: " + prettyPhone(vehicle.contactPhone) }));
   const side = el("div", { class: "v-head-side" }, [
     el("span", { class: `pill ${status.cls}`, text: status.text }),
     el("div", { class: "v-actions" }, [
       loginLogButton(vehicle, branchId, { class: "btn btn-outline btn-sm" }),
       el("a", {
-        class: "icon-btn", href: `tel:${normalizePhone(vehicle.phone)}`, text: "📞",
-        "aria-label": `${vehicleTitle(vehicle)} 전화`, title: "전화",
+        class: "icon-btn", href: `tel:${callPhoneOf(vehicle)}`, text: "📞",
+        "aria-label": `${vehicleTitle(vehicle)} 전화`, title: vehicle.contactPhone ? "전화 (통화 가능 번호)" : "전화",
       }),
     ]),
   ]);

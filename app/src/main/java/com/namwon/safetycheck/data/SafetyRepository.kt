@@ -1109,7 +1109,8 @@ class SafetyRepository(private val appContext: Context? = null) {
         Vehicle.fromDoc(col("vehicles").document(vehicleId).get().await())
 
     /**
-     * 차량 등록/수정. [호출부호(예: 592호) + 담당지역(예: 무주) + 대상자 핸드폰번호] 로 화이트리스트 등록.
+     * 차량 등록/수정. [호출부호(예: 592호) + 담당지역(예: 무주) + 블루넷(로그인) 번호(phone) + 통화 가능 번호(contactPhone · 선택)] 로 화이트리스트 등록.
+     * v1.2.18: contactPhone 은 📞 전화 연결에만 쓰이며 로그인 인증(phone)과 완전히 무관합니다(비어 있으면 null 저장).
      * @param pin null = (신규) PIN 없음 / (수정) 기존 PIN 유지, "" = PIN 해제, 4자리 = 새 PIN 설정
      */
     suspend fun saveVehicle(
@@ -1119,6 +1120,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         areaInput: String,
         driverNameInput: String,
         phoneInput: String,
+        contactPhoneInput: String,
         pin: String?,
         active: Boolean,
     ): Result<Vehicle> = runCatching {
@@ -1126,10 +1128,12 @@ class SafetyRepository(private val appContext: Context? = null) {
         val area = areaInput.trim()
         val driverName = driverNameInput.trim().ifEmpty { null }
         val phone = PhoneUtils.normalize(phoneInput)
+        val contactPhone = PhoneUtils.normalize(contactPhoneInput).ifEmpty { null }
         if (callsign.isEmpty()) error("호출부호를 입력하세요. (예: 592호)")
         if (callsign.length > 20) error("호출부호가 너무 깁니다.")
         if (area.length > 20) error("담당지역이 너무 깁니다.")
-        if (!PhoneUtils.isValid(phone)) error("대상자 핸드폰 번호를 정확히 입력하세요.")
+        if (!PhoneUtils.isValid(phone)) error("블루넷(로그인) 번호를 정확히 입력하세요.")
+        if (contactPhone != null && !PhoneUtils.isValidContact(contactPhone)) error("통화 가능 번호를 정확히 입력하세요. (비우면 블루넷 번호로 연결)")
         if (pin != null && pin.isNotEmpty() && !pin.matches(Regex("^\\d{4}$"))) error("PIN은 숫자 4자리입니다.")
 
         val ref = if (vehicleId.isNullOrBlank()) col("vehicles").document() else col("vehicles").document(vehicleId)
@@ -1142,6 +1146,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             "area" to area,
             "driverName" to driverName,
             "phone" to phone,
+            "contactPhone" to contactPhone,
             "active" to active,
             "updatedAt" to FieldValue.serverTimestamp(),
         )

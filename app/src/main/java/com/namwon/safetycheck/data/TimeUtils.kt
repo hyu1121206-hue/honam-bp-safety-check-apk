@@ -138,6 +138,9 @@ object PhoneUtils {
 
     fun isValid(digits: String): Boolean = digits.matches(Regex("^0\\d{8,10}$"))
 
+    /** v1.2.18: 통화 가능 번호(contactPhone) — 유선·대표번호 포함이라 휴대폰(01x)보다 관대하게 검사(0으로 시작, 8~11자리) */
+    fun isValidContact(digits: String): Boolean = digits.matches(Regex("^0\\d{7,10}$"))
+
     /** 예: 01012345678 -> 010-1234-5678 */
     fun pretty(digits: String): String = when (digits.length) {
         11 -> "${digits.substring(0, 3)}-${digits.substring(3, 7)}-${digits.substring(7)}"

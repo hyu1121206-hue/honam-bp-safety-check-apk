@@ -269,6 +269,13 @@ export function prettyPhone(d) {
   if (s.length === 10) return `${s.slice(0, 3)}-${s.slice(3, 6)}-${s.slice(6)}`;
   return s;
 }
+/** v1.2.18: 통화 가능 번호(contactPhone) — 유선·대표번호 포함이라 휴대폰(01x)보다 관대하게 검사(0으로 시작, 8~11자리) */
+export function isValidContactPhone(d) { return /^0\d{7,10}$/.test(d || ""); }
+/** v1.2.18: 📞 전화 연결에 쓸 번호 — 통화 가능 번호(contactPhone)가 있으면 그 번호, 없으면 블루넷(로그인) 번호(phone) */
+export function callPhoneOf(vehicle) {
+  const c = normalizePhone(vehicle && vehicle.contactPhone);
+  return c || normalizePhone(vehicle && vehicle.phone);
+}
 export function toTeamName(rawInput) {
   let s = String(rawInput || "").trim();
   if (!s) return "BP소팀";

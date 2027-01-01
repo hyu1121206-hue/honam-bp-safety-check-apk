@@ -270,6 +270,7 @@ select.input { padding-right: 30px; }
 .v-title { font-size: 16px; font-weight: 800; color: var(--text); line-height: 1.25; word-break: break-word; }
 .v-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .v-meta { font-size: 11.5px; color: var(--muted); }
+.v-call { color: var(--royal); font-weight: 800; }
 .v-head-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .v-actions { display: flex; align-items: center; gap: 5px; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 34px; border-radius: 9px; border: 1.5px solid var(--line); background: #fff; color: var(--royal); text-decoration: none; font-size: 16px; line-height: 1; }

@@ -434,11 +434,21 @@ service cloud.firestore {
         && request.resource.data.keys().hasAll(['branchId', 'callsign', 'phone', 'active'])
         && request.resource.data.callsign is string && request.resource.data.callsign.size() > 0
         && request.resource.data.phone is string && request.resource.data.phone.matches('^0[0-9]{9,10}$')
+        // v1.2.18: 통화 가능 번호(contactPhone · 선택) — null/빈 문자열 허용, 값이 있으면 숫자만(0으로 시작, 8~11자리)
+        && (request.resource.data.get('contactPhone', null) == null
+            || (request.resource.data.contactPhone is string
+                && (request.resource.data.contactPhone == ''
+                    || request.resource.data.contactPhone.matches('^0[0-9]{7,10}$'))))
         && (request.resource.data.get('pinHash', null) == null
             || (request.resource.data.pinHash is string && request.resource.data.pinHash.size() == 64));
 
       // v1.2.2: 차량 본인은 가입·로그인 상태 필드까지 수정 가능 (join.lua 와 동일 — 바인딩이 살아 있을 때만)
-      allow update: if (canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked())))
+      // v1.2.18: 관리자 수정 시에도 contactPhone 은 null/빈 문자열 또는 숫자(0으로 시작, 8~11자리)만 허용
+      allow update: if (canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()))
+            && (request.resource.data.get('contactPhone', null) == null
+                || (request.resource.data.contactPhone is string
+                    && (request.resource.data.contactPhone == ''
+                        || request.resource.data.contactPhone.matches('^0[0-9]{7,10}$')))))
         || (!isBlocked() && !maintenanceLocked() && isActiveVehicle()
             && vehicleId == vehicleOf()
             && request.resource.data.diff(resource.data).affectedKeys()

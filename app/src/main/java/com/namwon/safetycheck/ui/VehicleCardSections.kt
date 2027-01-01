@@ -117,13 +117,22 @@ fun VehicleCardSections(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // v1.2.18: 통화 가능 번호(contactPhone)가 등록돼 있으면 한눈에 구분 표시 + 📞 전화 버튼은 그 번호로 연결
+                if (vehicle.contactPhone.isNotBlank()) {
+                    Text(
+                        "통화: " + PhoneUtils.pretty(vehicle.contactPhone),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
             }
             Column(horizontalAlignment = Alignment.End) {
                 StatusPill(badge.text, badge.bg, badge.fg)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onLoginLog) { Text("로그인 기록") }
-                    IconButton(onClick = { dialPhone(context, vehicle.phone) }) {
-                        Icon(Icons.Default.Phone, contentDescription = "전화", tint = MaterialTheme.colorScheme.primary)
+                    IconButton(onClick = { dialPhone(context, vehicle.callPhone) }) {
+                        Icon(Icons.Default.Phone, contentDescription = if (vehicle.contactPhone.isNotBlank()) "전화 (통화 가능 번호)" else "전화", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             }

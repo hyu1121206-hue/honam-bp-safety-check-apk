@@ -276,6 +276,8 @@ data class Vehicle(
     val area: String = "",
     val driverName: String? = null,
     val phone: String = "",
+    /** v1.2.18: 통화 가능 번호(선택 · 📞 전화 연결 전용 · 블루넷 로그인 인증과 무관 · 빈 문자열이면 미등록) */
+    val contactPhone: String = "",
     val pinHash: String? = null,
     val active: Boolean = true,
     /** 앱 회원가입(호출부호+핸드폰번호 매칭 + FCM 연결) 완료 여부 */
@@ -298,6 +300,10 @@ data class Vehicle(
             val base = formatCallSign(callsign)
             return if (area.isNotBlank()) "$base [$area]" else base
         }
+
+    /** v1.2.18: 📞 전화 연결 번호 — 통화 가능 번호(contactPhone)가 있으면 그 번호, 없으면 블루넷(로그인) 번호(phone) */
+    val callPhone: String
+        get() = contactPhone.ifBlank { phone }
 
     /** v1.2.2: 카드 제목 — 호출부호와 대상자 이름이 같으면(예: 590호 [남원] · 590호) 한 번만 표시 */
     val displayTitle: String
@@ -329,6 +335,7 @@ data class Vehicle(
                 area = doc.safeString("area") ?: "",
                 driverName = doc.safeString("driverName"),
                 phone = phone,
+                contactPhone = doc.safeString("contactPhone") ?: "",
                 pinHash = doc.safeString("pinHash"),
                 active = doc.safeBool("active") ?: true,
                 registered = doc.safeBool("registered") ?: false,
