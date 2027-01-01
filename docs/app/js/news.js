@@ -167,17 +167,91 @@ export function buildHomeNewsCard({ items, newsView, onGoNews, onOpenDetail }) {
   return c;
 }
 
-/* ---------------- 공식 뉴스 영상 재생 팝업 (공용) ---------------- */
+/* ---------------- 공식 뉴스 영상 재생 팝업 (공용 · v1.2.13 로딩·오류 폴백 보강) ---------------- */
 export function openNewsVideoModal(item, { onClose = null, vehicleMode = false } = {}) {
   const videoId = resolveNewsVideoId(item);
   const body = el("div", {});
   if (vehicleMode) body.appendChild(el("div", { class: "banner banner-error", style: { fontWeight: "700", margin: "0 0 8px" }, text: "※ 출발 전·정차 중에만 시청해 주세요" }));
+  let cleanupPlayer = null;
   if (videoId) {
-    body.appendChild(el("iframe", {
-      src: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&rel=0`,
-      allow: "autoplay; encrypted-media; fullscreen", allowfullscreen: true,
-      style: { width: "100%", aspectRatio: "16 / 9", border: "0", borderRadius: "10px", background: "#000", display: "block" },
-    }));
+    const wrap = el("div", { class: "news-video-wrap" });
+    const loading = el("div", { class: "news-video-ov", role: "status", "aria-live": "polite" }, [
+      el("div", { class: "news-video-spinner", "aria-hidden": "true" }),
+      el("div", { class: "news-video-ov-text", text: "영상 불러오는 중…" }),
+    ]);
+    let settled = false; // 플레이어 응답을 받았는지
+    let failed = false;
+    let timer = null;
+    let iframe = null;
+    let onMessage = null;
+
+    const showFallback = (reason) => {
+      if (failed) return;
+      failed = true;
+      try { clearTimeout(timer); } catch {}
+      if (onMessage) { window.removeEventListener("message", onMessage); onMessage = null; }
+      if (frame && frame.parentNode) frame.parentNode.removeChild(frame);
+      wrap.replaceChildren(
+        el("img", {
+          src: `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`,
+          alt: "영상 썸네일", class: "news-video-thumb",
+          on: { error: (e) => { try { e.target.style.display = "none"; } catch {} } },
+        }),
+        el("div", { class: "news-video-fb" }, [
+          el("div", { class: "news-video-fb-title", text: "방송사 정책으로 앱 내 재생이 제한된 영상입니다" }),
+          el("div", { class: "news-video-fb-hint", text: "아래 버튼으로 유튜브에서 바로 시청해 주세요." }),
+          el("a", { href: item.youtubeUrl || `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, target: "_blank", rel: "noopener noreferrer", class: "btn btn-primary btn-block", text: "▶ 유튜브에서 바로 재생 ↗" }),
+        ]),
+      );
+      try { wrap.dataset.fallback = reason || "error"; } catch {}
+    };
+
+    const markSettled = () => {
+      if (settled || failed) return;
+      settled = true;
+      try { clearTimeout(timer); } catch {}
+      loading.remove();
+    };
+
+    const onFallbackClick = () => { try { if (onMessage) { window.removeEventListener("message", onMessage); onMessage = null; } } catch {} };
+
+    const frame = el("iframe", {
+      class: "news-video-frame",
+      src: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=${encodeURIComponent((() => { try { return location.origin && location.origin !== "null" ? location.origin : "https://honam-safety-on.web.app"; } catch { return "https://honam-safety-on.web.app"; } })())}`,
+      title: item.title || "공식 뉴스 영상",
+      allow: "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
+      allowfullscreen: true,
+      referrerpolicy: "strict-origin-when-cross-origin",
+      loading: "eager",
+      on: { load: () => { /* 로딩 안내는 플레이어 응답(onMessage) 또는 9초 타임아웃까지 유지 */ } },
+    });
+    iframe = frame;
+    wrap.appendChild(frame);
+    wrap.appendChild(loading);
+    body.appendChild(wrap);
+
+    // YouTube IFrame API 가 보내는 postMessage 로 오류(onError) 감지 — 재생 불가 영상은 썸네일+유튜브 바로 열기 폴백으로 전환
+    onMessage = (e) => {
+      try {
+        const host = new URL(e.origin).hostname;
+        if (!/(^|\.)youtube(-nocookie)?\.com$/.test(host)) return;
+      } catch { return; }
+      let msg = e.data;
+      if (typeof msg === "string") { try { msg = JSON.parse(msg); } catch { return; } }
+      if (!msg || typeof msg !== "object") return;
+      if (msg.event === "onError") { showFallback("youtube-error"); return; }
+      if (msg.event === "onReady" || msg.event === "initialDelivery" || msg.event === "infoDelivery" || msg.event === "onStateChange") markSettled();
+    };
+    window.addEventListener("message", onMessage);
+    // 9초 안에 플레이어 응답이 없거나 iframe 이 막힌 경우에도 까만 화면 대신 폴백을 보여 줍니다.
+    timer = setTimeout(() => { if (!settled && !failed) showFallback("timeout"); }, 9000);
+
+    cleanupPlayer = () => {
+      try { clearTimeout(timer); } catch {}
+      if (onMessage) { try { window.removeEventListener("message", onMessage); } catch {} onMessage = null; }
+      try { if (iframe) iframe.src = "about:blank"; } catch {}
+      onFallbackClick();
+    };
   }
   body.appendChild(el("div", { class: "row row-wrap mt6" }, [Pill.blue(item.source || "뉴스"), item.region ? Pill.gray(item.region) : null]));
   body.appendChild(el("div", { class: "title mt6", style: { fontSize: "15px" }, text: item.title }));
@@ -187,7 +261,7 @@ export function openNewsVideoModal(item, { onClose = null, vehicleMode = false }
       el("a", { href: item.youtubeUrl, target: "_blank", rel: "noopener noreferrer", class: "btn btn-outline btn-block", text: "유튜브 앱·브라우저에서 열기 ↗" }),
     ]));
   }
-  showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }], onClose });
+  showModal({ title: "공식 뉴스 영상", body, actions: [{ label: "닫기", kind: "outline" }], onClose: () => { try { if (cleanupPlayer) cleanupPlayer(); } catch {} if (onClose) onClose(); } });
 }
 
 export function resolveNewsVideoId(item) {

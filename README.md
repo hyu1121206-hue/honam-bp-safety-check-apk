@@ -4,7 +4,7 @@ ADT캡스 남원지사 안전관리용 **안드로이드 APK 설치형 앱** 프
 Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud Firestore 로 만들었고,
 **결제·자동결제 없이 100% 무료 범위(Firebase Spark 무료 플랜, GitHub Actions 무료 빌드/Cron)** 로만 동작하도록 설계했습니다.
 
-> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.2.12 (versionCode 25)**
+> 앱 표시 이름: **호남안전ON** · 패키지명: `com.namwon.safetycheck` · 최소 Android 8.0(API 26) · 현재 **v1.2.13 (versionCode 26)**
 >
 > 📱 **설치·접속 페이지(무료 Firebase Hosting)**: <https://honam-safety-on.web.app/>
 > 🍎 **아이폰·모바일키퍼 업무폰(차량) 웹앱(PWA)**: <https://honam-safety-on.web.app/app/> (`docs/app/`)
@@ -31,6 +31,8 @@ Kotlin + Jetpack Compose + Material 3 + Firebase Cloud Messaging(푸시) + Cloud
 - **매일 다른 알림 시간대**: 날짜별 직접 설정 또는 시작~종료 범위 내 랜덤 생성(7일치). 전날과 같은 시각은 경고 후 저장 불가
 - **미확인 차량 5분 단위 자동 재알림**: 1차 알림 후 미제출 차량에게만 `[재알림 N차]` (기본 5분 간격·최대 6회, 제출 완료 차량 자동 제외)
 - **안전 문구 최대 7개**: 날짜별 설정, 대원은 **문구 1~7개 각각 체크박스 + `확인완료` 직접 입력(공백 무시)** 해야 제출 버튼 활성화, 서버 규칙에서도 이중 확인 강제
+- **v1.2.13 · 안전뉴스 영상 재생 수정(까만 화면 → 재생/폴백)**: Android `YoutubePlayerDialog` 의 WebView 에 `WebChromeClient`·`loadWithOverviewMode`·`useWideViewPort`·`MIXED_CONTENT_COMPATIBILITY_MODE`·서드파티 쿠키를 추가하고, `loadDataWithBaseURL(youtube.com)` 대신 **실제 https origin 페이지 `https://honam-safety-on.web.app/app/player.html?id=…`** 를 Referer 헤더와 함께 로드해 YouTube IFrame API 로 재생합니다. 로딩 중 인디케이터(`영상 불러오는 중…`), IFrame `onError`(100/101/150/153 등)·API 로드 실패·타임아웃·`onReceivedError` 감지 시 **까만 화면 대신 썸네일(`hqdefault.jpg`) + `방송사 정책으로 앱 내 재생이 제한된 영상입니다` + `[▶ 유튜브 앱에서 바로 재생]` 폴백**으로 전환하고, 닫을 때 `onPause → stopLoading → about:blank → removeAllViews → destroy` 로 소리 누수를 막습니다(`android:hardwareAccelerated="true"`). 웹앱 `openNewsVideoModal` 도 `referrerpolicy="strict-origin-when-cross-origin"`·`allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"`·`enablejsapi=1`·로딩 안내·9초 타임아웃/onError 폴백을 갖춰 같은 문제를 예방합니다
+- **v1.2.13 · 정기점검 통합 미제출 팝업(매월 1~2일)**: 기존 소화기 단독 팝업을 확장해 **딱 1개의 통합 팝업 `📋 이번 달 미제출 정기점검 안내`**만 표시합니다 — 차량 로그인/홈 진입 시 **매월 1~2일(KST)** 에 미제출 항목이 1개 이상이면: **매월** 블랙박스 점검·사다리 점검(해당 월 미제출 시) + **1·4·7·10월만** 차량용 소화기 점검(해당 분기 미제출 시). 항목별 바로가기 `[블랙박스 점검하기]`·`[사다리 점검하기]`·`[소화기 점검하기]` · 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · 하단 **`[오늘 그만 보기]`**(KST 날짜 키로 로컬 저장) + `[닫기]`. 소화기 작성·업로드는 1·4·7·10월 해당 월 전체 개방 유지(팝업만 1~2일) — 웹앱(PWA)·Android 앱 공통
 - **v1.2.12 · 홈 화면 GPS 날씨 카드(현재 기온·최저/최고·안전 한줄 팁)**: 차량 `홈` 탭 최상단(안전뉴스 탭·관리자 `안전뉴스` 탭 상단에도 동일) — 브라우저 `navigator.geolocation` / Android `LocationManager` 로 위치를 확인해 **Open-Meteo 무료·무인증 공개 API(API 키·결제 없음)** 로 오늘 날씨를 조회합니다: 날씨 이모지 + 한글 상태(WMO `weather_code` 28종 매핑: 맑음·구름 조금·흐림·안개·이슬비·비·눈·소나기·뇌우 등) · **현재 기온(크게)** · **오늘 최저/최고** · 체감온도 · 강수확률 · **도로 안전 한줄 팁**(눈·빙판/한파/비/안개/뇌우/폭염/강수확률/맑음별) · **`20분 로컬 캐시`**(웹 `localStorage` / Android `SharedPreferences`) + **`[↻]` 새로고침** · 위치 권한 거부·실패·위치 꺼짐 시 **남원(기본 `35.4164, 127.3904`) 배지로 솔직히 표시** · 좌표는 기기 밖 어디에도 저장하지 않음
 - **v1.2.12 · 안전뉴스 3개 → 4개(4번째 `🌤️ 날씨·기상 안전뉴스`)**: 기존 공식 방송사 영상 뉴스 3건은 그대로 두고 **4번째 카드 `🌤️ 날씨·기상 안전뉴스`** 를 항상 추가 — 현재 GPS 날씨/기온·최저/최고 + 날씨에 맞는 운전·현장 안전 수칙 + **기상청 공식 안내 링크**(날씨누리 · 기상특보). 차량 `안전뉴스` 탭과 `홈`의 4번째 줄(영상 뉴스 3줄 + 날씨 뉴스 1줄 = 4건) 모두에서 **오늘의 날씨 안전뉴스 상세 팝업**(현재 기온·체감·최저/최고·강수확률·강수량·위치·관측 시각 + 핵심 운전·현장 안전 수칙 4줄 + 기상청 바로가기)이 열립니다. 뉴스 개수 제한(`slice(0,3)` / `.take(3)`)은 영상 3건 유지, 화면에는 `안전뉴스 4건`으로 표시
 - **v1.2.12 · 소팀장·본부·마스터 메뉴에 [안전뉴스] 탭 추가**: 대원(차량)이 보는 것과 **같은 공용 컴포넌트**(GPS 날씨 카드 + 안전뉴스 4건)를 그대로 미리보기 — 웹 `news.js`(`renderAdminNewsTab`) · Android `NewsPreviewTab`(소팀장·본부·마스터 탭, `ScrollableTabRow` 가로 스크롤)
@@ -320,6 +322,7 @@ FCM → 폰 알림(탭하면 앱 체크리스트 화면으로 바로 진입) + �
 ---
 
 ## 변경 이력
+- **v1.2.13 (versionCode 26)** — 2027-01-01: 안전뉴스 영상 재생 수정(`player.html`+IFrame API+오류 폴백+로딩 안내, 웹 모달 보강) · 정기점검 통합 미제출 팝업(매월 1~2일 · 블랙박스·사다리 매월 + 소화기 1·4·7·10월 · 오늘 그만 보기)
 - **v1.1.1 (versionCode 12)** — 2026-12-31
     - **안전 뉴스 시청 횟수 기록·관리자 표시**: 차량이 `안전뉴스` 탭에서 **`▶ 공식 영상 재생`**을 눌러 실제 재생 모달/플레이어를 열 때마다 Firestore **`news_views/{date}_{branchId}_{vehicleId}`** 에 `viewCount` +1, `videoIds`(중복 제거), `lastViewedAtMs`(숫자), `lastVideoTitle` 을 기록합니다(재생 열람 횟수 기준 — UI에 작은 안내 문구 표시). 소팀장 **`오늘 현황`** 및 마스터·본부 **`현황`** 탭의 각 차량 카드에 **`안전뉴스 X/3건 (Y회)`** 배지(0회면 회색 `안전뉴스 미시청`, 1건 이상 파란/초록 배지)와 최근 시청 시각·제목을 표시하며, 일별·월별 엑셀(CSV)에 **`안전뉴스 시청(건/회)`** 열을 추가했습니다.
     - **주행 중 영상 시청 자동 차단(B안)**: `▶ 공식 영상 재생`을 누르면 2단계 안전 체크를 거칩니다. ① 웹 `navigator.geolocation.getCurrentPosition` + `coords.speed`(m/s→km/h) / Android `LocationManagerCompat.getCurrentLocation`(GPS→NETWORK, `ACCESS_COARSE_LOCATION`·`ACCESS_FINE_LOCATION`)로 속도를 측정해 **15km/h 이상이면 재생을 즉시 차단**하고 빨간 경고 팝업(현재 감지 속도 km/h 표시)을 띄웁니다. ② 실내·터널·위치 권한 거부·속도 `null` 등으로 확인할 수 없으면 **`현재 이동 속도를 확인할 수 없습니다. 안전한 곳에 정차 중인가요?`** 모달 + **`네, 정차 중입니다 (운전 중 아님)`** 체크를 해야만 `[영상 재생]` 버튼이 활성화됩니다. Android는 권한 거절·`SecurityException`·타임아웃 모두 크래시 없이 이 폴백으로 넘어갑니다.

@@ -1,20 +1,31 @@
 package com.namwon.safetycheck.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.location.LocationManager
 import android.net.Uri
 import android.os.CancellationSignal
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,6 +49,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,8 +69,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +95,7 @@ import com.namwon.safetycheck.data.LocalAlarmScheduler
 import com.namwon.safetycheck.data.InspectionPeriod
 import com.namwon.safetycheck.data.MonthlyInspection
 import com.namwon.safetycheck.data.inCurrentPeriod
+import com.namwon.safetycheck.data.pendingMonthlyInspectionTypes
 import com.namwon.safetycheck.data.inspectionStatusOf
 import com.namwon.safetycheck.data.inspectionStatusLabel
 import com.namwon.safetycheck.data.inspectionTypeOf
@@ -100,10 +117,14 @@ import com.namwon.safetycheck.util.PhotoUtils
 import com.namwon.safetycheck.util.josaIga
 import com.namwon.safetycheck.util.managerRoleLabel
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** v1.2.0: 차량 화면 7개 탭 (홈 · 안전체크 · 블랙박스 점검 · 사다리 점검 · 차량용 소화기 점검 · 안전뉴스 · 제출기록) */
 private enum class VehicleTab(val label: String, val icon: String) {
@@ -191,10 +212,12 @@ fun VehicleChecklistScreen(
     // 알림 탭으로 진입했을 때 미제출 회차 작성창을 자동으로 열어 줄지
     var autoOpenCheck by remember { mutableStateOf(false) }
 
-    // v1.2.0: 내 정기점검 기록(블랙박스·사다리·소화기) · 소화기 분기 자동 팝업 · 상세/수정 다이얼로그 상태
+    // v1.2.13: 내 정기점검 기록(블랙박스·사다리·소화기) · 통합 미제출 팝업(매월 1~2일) · 탭별 작성 신호 · 상세/수정 다이얼로그 상태
     var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
-    var extPopupChecked by remember { mutableStateOf(false) }
-    var showExtPopup by remember { mutableStateOf(false) }
+    var showInspectionPopup by remember { mutableStateOf(false) }
+    var pendingInspectionTypes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var blackboxCreateSignal by remember { mutableIntStateOf(0) }
+    var ladderCreateSignal by remember { mutableIntStateOf(0) }
     var extCreateSignal by remember { mutableIntStateOf(0) }
     var historyDetailCheck by remember { mutableStateOf<CheckSubmission?>(null) }
     var historyEditCheck by remember { mutableStateOf<CheckSubmission?>(null) }
@@ -297,12 +320,20 @@ fun VehicleChecklistScreen(
         }
     }
 
-    // v1.2.10: 1·4·7·10월 1~2일(KST) 동안 이번 분기 소화기 점검 제출이 0건이면 자동 팝업 (작성 기간은 해당 월 전체)
-    LaunchedEffect(loading, inspections) {
-        if (!loading && !extPopupChecked) {
-            extPopupChecked = true
-            if (InspectionPeriod.isExtinguisherPopupDay() && inspections.inCurrentPeriod("extinguisher").isEmpty()) {
-                showExtPopup = true
+    // v1.2.13: 매월 1~2일(KST) · 차량 홈 진입 시 미제출 정기점검(블랙박스·사다리 매월 + 소화기 1·4·7·10월)이 1개 이상이면 통합 팝업 1개만 표시
+    //  - 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · [오늘 그만 보기]는 KST 날짜 키로 SharedPreferences 에 저장
+    val inspPopupPrefs = remember { context.getSharedPreferences("honam_insp_popup_v1213", Context.MODE_PRIVATE) }
+    LaunchedEffect(tab, loading, inspections) {
+        if (tab == VehicleTab.HOME && !loading) {
+            val nowDate = InspectionPeriod.kstNow()
+            val todayKey = InspectionPeriod.kstDateStr(nowDate)
+            val dismissedToday = inspPopupPrefs.getString("dismissedDate", "") == todayKey
+            if (InspectionPeriod.isMonthlyInspectionPopupDay(nowDate) && !dismissedToday) {
+                val due = inspections.pendingMonthlyInspectionTypes(nowDate)
+                if (due.isNotEmpty()) {
+                    pendingInspectionTypes = due
+                    showInspectionPopup = true
+                }
             }
         }
     }
@@ -535,10 +566,12 @@ fun VehicleChecklistScreen(
                 VehicleTab.INSPECT_BLACKBOX -> InspectionVehicleTab(
                     repo = repo, session = session, vehicle = vehicle, branchName = branchName,
                     allInspections = inspections, type = "blackbox", onChanged = { reloadKey++ },
+                    openCreateSignal = blackboxCreateSignal,
                 )
                 VehicleTab.INSPECT_LADDER -> InspectionVehicleTab(
                     repo = repo, session = session, vehicle = vehicle, branchName = branchName,
                     allInspections = inspections, type = "ladder", onChanged = { reloadKey++ },
+                    openCreateSignal = ladderCreateSignal,
                 )
                 VehicleTab.INSPECT_EXTINGUISHER -> InspectionVehicleTab(
                     repo = repo, session = session, vehicle = vehicle, branchName = branchName,
@@ -652,20 +685,64 @@ fun VehicleChecklistScreen(
         )
     }
 
-    // v1.2.10: 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출 자동 팝업
-    if (showExtPopup) {
+    // v1.2.13: 매월 1~2일(KST) · 통합 정기점검 미제출 안내 팝업 (팝업 3개 대신 딱 1개)
+    if (showInspectionPopup) {
         AlertDialog(
-            onDismissRequest = { showExtPopup = false },
-            title = { Text("🧯 이번 분기 소화기 점검 기간입니다! (1월·4월·7월·10월)", fontWeight = FontWeight.Bold) },
-            text = { Text("이번 분기 소화기 점검을 아직 제출하지 않았습니다. 해당 월 내 점검 후 제출해 주세요.") },
-            confirmButton = {
-                Button(onClick = {
-                    showExtPopup = false
-                    tab = VehicleTab.INSPECT_EXTINGUISHER
-                    extCreateSignal += 1
-                }) { Text("지금 작성하기") }
+            onDismissRequest = { showInspectionPopup = false },
+            title = { Text("📋 이번 달 미제출 정기점검 안내", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("이번 달 아직 제출되지 않은 정기점검이 있습니다.", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "블랙박스·사다리는 매월, 차량용 소화기는 1·4·7·10월에 점검합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    pendingInspectionTypes.forEach { type ->
+                        val schema = inspectionTypeOf(type)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Column(Modifier.padding(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${schema.icon} ${schema.menuLabel}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Text("미제출", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                }
+                                Text(
+                                    if (type == "extinguisher") "${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey())} 분기 점검 · ${schema.items.size}개 항목"
+                                    else "${InspectionPeriod.monthLabel(InspectionPeriod.monthKey())} 점검 · ${schema.items.size}개 항목",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Button(
+                                    onClick = {
+                                        showInspectionPopup = false
+                                        when (type) {
+                                            "blackbox" -> { tab = VehicleTab.INSPECT_BLACKBOX; blackboxCreateSignal += 1 }
+                                            "ladder" -> { tab = VehicleTab.INSPECT_LADDER; ladderCreateSignal += 1 }
+                                            else -> { tab = VehicleTab.INSPECT_EXTINGUISHER; extCreateSignal += 1 }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("${schema.label} 점검하기") }
+                            }
+                        }
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { showExtPopup = false }) { Text("나중에") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    showInspectionPopup = false
+                    runCatching {
+                        inspPopupPrefs.edit().putString("dismissedDate", InspectionPeriod.kstDateStr()).apply()
+                    }
+                }) { Text("오늘 그만 보기") }
+            },
+            dismissButton = { TextButton(onClick = { showInspectionPopup = false }) { Text("닫기") } },
         )
     }
 }
@@ -1728,7 +1805,13 @@ private fun CheckRoundDialog(
     zoomPhoto?.let { b64 -> PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null }) }
 }
 
-/** 공식 유튜브 영상 임베드 재생 다이얼로그 (WebView) + 유튜브 앱/브라우저 열기 폴백 */
+/** v1.2.13: 공식 유튜브 영상 재생 다이얼로그 — 실제 https origin(호스팅 player.html)에서 YouTube IFrame API 로 재생
+ *  · 로딩 중 인디케이터/안내 표시
+ *  · 페이지 내 IFrame onError(100/101/150/153 등) · API 로드 실패 · 타임아웃 → 브리지(AndroidPlayer)로 전달받아
+ *    까만 화면 대신 썸네일(hqdefault.jpg) + "방송사 정책으로 앱 내 재생이 제한된 영상입니다" + [▶ 유튜브 앱에서 바로 재생] 폴백
+ *  · onReceivedError / onReceivedHttpError (메인 프레임) → 같은 폴백
+ *  · 닫기(onRelease) 시 onPause → stopLoading → about:blank → removeAllViews → destroy (백그라운드 소리 누수 방지) */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun YoutubePlayerDialog(
     item: SafetyNewsItem,
@@ -1738,6 +1821,22 @@ internal fun YoutubePlayerDialog(
     val videoId = item.videoId.ifBlank {
         Regex("v=([A-Za-z0-9_-]{11})").find(item.youtubeUrl)?.groupValues?.getOrNull(1) ?: ""
     }
+    val watchUrl = item.youtubeUrl.ifBlank { "https://www.youtube.com/watch?v=$videoId" }
+    var loading by remember { mutableStateOf(videoId.isNotBlank()) }
+    var showFallback by remember { mutableStateOf(videoId.isBlank()) }
+    var fallbackReason by remember { mutableStateOf(if (videoId.isBlank()) "invalid" else "") }
+
+    // 네이티브 2차 안전 타임아웃: 16초 안에 플레이어 준비 신호가 없으면 폴백 (페이지 자체 타임아웃 10초)
+    LaunchedEffect(videoId) {
+        if (videoId.isBlank()) return@LaunchedEffect
+        delay(16000)
+        if (loading && !showFallback) {
+            loading = false
+            fallbackReason = "timeout"
+            showFallback = true
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1753,41 +1852,103 @@ internal fun YoutubePlayerDialog(
                 Spacer(Modifier.height(4.dp))
                 Text("※ 출발 전·정차 중에만 시청해 주세요", style = MaterialTheme.typography.bodySmall, color = Color(0xFFFFB4AB), fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
-                if (videoId.isNotBlank()) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                webViewClient = WebViewClient()
-                                setBackgroundColor(android.graphics.Color.BLACK)
-                                val html = """
-                                    <!DOCTYPE html><html><head>
-                                    <meta name="viewport" content="width=device-width, initial-scale=1">
-                                    <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}iframe{width:100%;height:100%;border:0}</style>
-                                    </head><body>
-                                    <iframe src="https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media" allowfullscreen></iframe>
-                                    </body></html>
-                                """.trimIndent()
-                                loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
+                if (videoId.isNotBlank() && !showFallback) {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black),
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.mediaPlaybackRequiresUserGesture = false
+                                    settings.loadWithOverviewMode = true
+                                    settings.useWideViewPort = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    settings.setSupportZoom(false)
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    setBackgroundColor(android.graphics.Color.BLACK)
+                                    webChromeClient = WebChromeClient()
+                                    addJavascriptInterface(NewsPlayerBridge { state, detail ->
+                                        post {
+                                            when (state) {
+                                                "ready", "playing" -> loading = false
+                                                "fallback" -> {
+                                                    loading = false
+                                                    fallbackReason = detail.ifBlank { "fallback" }
+                                                    showFallback = true
+                                                }
+                                            }
+                                        }
+                                    }, "AndroidPlayer")
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                            if (request?.isForMainFrame == true) post {
+                                                loading = false
+                                                fallbackReason = "network"
+                                                showFallback = true
+                                            }
+                                        }
+                                        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                            if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) post {
+                                                loading = false
+                                                fallbackReason = "http"
+                                                showFallback = true
+                                            }
+                                        }
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val url = request?.url?.toString() ?: return false
+                                            if (url.startsWith("about:blank")) return true
+                                            val host = request?.url?.host ?: ""
+                                            if (host.contains("youtube.com") || host.contains("youtu.be")) {
+                                                openExternalUrl(ctx, url)
+                                                return true
+                                            }
+                                            return false
+                                        }
+                                    }
+                                    loadUrl(
+                                        "https://honam-safety-on.web.app/app/player.html?id=$videoId&from=android",
+                                        mapOf("Referer" to "https://honam-safety-on.web.app/"),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            onRelease = { wv ->
+                                runCatching {
+                                    wv.onPause()
+                                    wv.stopLoading()
+                                    wv.loadUrl("about:blank")
+                                    wv.removeAllViews()
+                                    wv.destroy()
+                                }
+                            },
+                        )
+                        if (loading) {
+                            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
+                                Spacer(Modifier.height(8.dp))
+                                Text("영상 불러오는 중…", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                        onRelease = { wv ->
-                            runCatching { wv.loadUrl("about:blank"); wv.destroy() }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (showFallback) {
+                    NewsVideoFallbackCard(
+                        videoId = videoId,
+                        reason = fallbackReason,
+                        onOpenYoutube = {
+                            openExternalUrl(context, watchUrl)
+                            onDismiss()
                         },
                     )
                     Spacer(Modifier.height(8.dp))
                 }
                 Button(
                     onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(item.youtubeUrl))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
+                        openExternalUrl(context, watchUrl)
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -1796,6 +1957,78 @@ internal fun YoutubePlayerDialog(
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text("닫기", color = Color.White)
                 }
+            }
+        }
+    }
+}
+
+/** v1.2.13: WebView → Kotlin 상태 브리지 (player.html 의 window.AndroidPlayer.onState) */
+private class NewsPlayerBridge(private val handler: (String, String) -> Unit) {
+    @JavascriptInterface
+    fun onState(state: String?, detail: String?) {
+        handler(state ?: "", detail ?: "")
+    }
+}
+
+/** v1.2.13: 외부(유튜브 앱·브라우저)로 영상 URL 열기 */
+private fun openExternalUrl(context: Context, url: String) {
+    runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}
+
+/** v1.2.13: 앱 내 재생이 제한된 영상 폴백 카드 — 썸네일(hqdefault.jpg) + 안내 + [▶ 유튜브 앱에서 바로 재생] */
+@Composable
+private fun NewsVideoFallbackCard(videoId: String, reason: String, onOpenYoutube: () -> Unit) {
+    var thumb by remember(videoId) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(videoId) {
+        if (videoId.isBlank()) return@LaunchedEffect
+        thumb = withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL("https://i.ytimg.com/vi/$videoId/hqdefault.jpg").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                conn.inputStream.use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+            }.getOrNull()
+        }
+    }
+    val isNetwork = reason == "network" || reason == "http"
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B1220)),
+    ) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb!!,
+                contentDescription = "영상 썸네일",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(0.45f),
+            )
+        }
+        Column(
+            Modifier.fillMaxSize().padding(12.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                if (isNetwork) "네트워크 오류로 앱 내 재생이 어렵습니다" else "방송사 정책으로 앱 내 재생이 제한된 영상입니다",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "아래 버튼을 누르면 유튜브 앱에서 바로 재생됩니다.",
+                color = Color(0xFFFFD7D2),
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onOpenYoutube, modifier = Modifier.fillMaxWidth()) {
+                Text("▶ 유튜브 앱에서 바로 재생")
             }
         }
     }

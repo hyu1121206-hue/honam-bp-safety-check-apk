@@ -1167,6 +1167,8 @@ object InspectionPeriod {
     fun isExtinguisherOpen(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS
     /** v1.2.10: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월 1~2일(KST) */
     fun isExtinguisherPopupDay(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && (date.dayOfMonth == 1 || date.dayOfMonth == 2)
+    /** v1.2.13: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(KST) */
+    fun isMonthlyInspectionPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth == 1 || date.dayOfMonth == 2
     /** 다음 분기 점검 기간 안내 (예: "4월(1~30일)" / "2027년 4월(1~30일)") — 해당 월 내내 작성 가능 */
     fun nextExtinguisherPeriodLabel(date: LocalDate = kstNow()): String {
         if (isExtinguisherOpen(date)) return "${date.monthValue}월 (진행 중)"
@@ -1259,6 +1261,19 @@ fun List<MonthlyInspection>.inCurrentPeriod(type: String): List<MonthlyInspectio
     val period = if (type == "extinguisher") InspectionPeriod.quarterKey(now) else InspectionPeriod.monthKey(now)
     return filter { it.type == type && (if (type == "extinguisher") it.quarter == period else it.month == period) }
         .sortedByDescending { it.createdAtMs }
+}
+
+/**
+ * v1.2.13: 이번 달 통합 정기점검 팝업 대상(미제출 항목) — 웹 `pendingMonthlyInspectionTypes` 와 동일 규칙
+ *  - 매월: 블랙박스 점검 · 사다리 점검 (해당 월 미제출 시)
+ *  - 1·4·7·10월만: 차량용 소화기 점검 (해당 분기 미제출 시)
+ */
+fun List<MonthlyInspection>.pendingMonthlyInspectionTypes(date: LocalDate = InspectionPeriod.kstNow()): List<String> {
+    val out = ArrayList<String>()
+    if (inCurrentPeriod("blackbox").isEmpty()) out.add("blackbox")
+    if (inCurrentPeriod("ladder").isEmpty()) out.add("ladder")
+    if (date.monthValue in EXTINGUISHER_MONTHS && inCurrentPeriod("extinguisher").isEmpty()) out.add("extinguisher")
+    return out
 }
 
 /** 점검 상태: "done" | "issue" | "none" */

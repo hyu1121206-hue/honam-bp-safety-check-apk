@@ -9,7 +9,8 @@ import {
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, compressInspectionImage, routeError, showModal,
   managerRoleLabel, josaIga, newsViewSummary, newsViewDistinct,
   inspectionType, inspectionLabel, inspectionIssues, inspectionItemLines, inspectionBadge, inspectionPhotoFileName,
-  kstDateStr, kstParts, isExtinguisherOpen, isExtinguisherPopupDay, nextExtinguisherPeriodLabel, currentQuarter, quarterLabel, quarterOfDateStr,
+  kstDateStr, kstParts, isExtinguisherOpen, isExtinguisherPopupDay, isMonthlyInspectionPopupDay, pendingMonthlyInspectionTypes,
+  nextExtinguisherPeriodLabel, currentQuarter, quarterLabel, quarterOfDateStr,
   monthLabel, formatCallSign,
 } from "./util.js";
 import * as core from "./core.js";
@@ -60,7 +61,15 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   let newsCheckBusy = false;
   // v1.2.3: 알림 클릭 → '안전체크' 탭 직행 (?go=check · ?push=1 · SW postMessage)
   let pendingOpenCheck = !!openCheckOnStart;
-  let extPopupShown = false;
+  // v1.2.13: 정기점검 통합 팝업(매월 1~2일 · 블랙박스·사다리 + 1·4·7·10월 소화기) · '오늘 그만 보기'는 KST 날짜 키로 로컬 저장
+  let inspPopupOpen = false;
+  const INSP_POPUP_DISMISS_KEY = "honam_insp_popup_dismissed_v1213";
+  function isInspPopupDismissedToday(now = new Date()) {
+    try { return localStorage.getItem(INSP_POPUP_DISMISS_KEY) === kstDateStr(now); } catch { return false; }
+  }
+  function setInspPopupDismissed(now = new Date()) {
+    try { localStorage.setItem(INSP_POPUP_DISMISS_KEY, kstDateStr(now)); } catch {}
+  }
   try {
     const p = new URLSearchParams(location.search);
     if (p.get("go") === "check" || p.get("push") === "1") pendingOpenCheck = true;
@@ -135,7 +144,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       pushPromptChecked = true;
       showPushOnboardingPrompt(session, { onEnabled: () => { render(); } }).catch(() => {});
     }
-    maybeShowExtinguisherPopup();
+    if (state.tab === "home") maybeShowMonthlyInspectionPopup();
   }
 
   /* ---------------- v1.2.3: 알림 클릭 → 안전체크 탭 직행 ----------------
@@ -202,7 +211,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     for (const [k, label] of TAB_LIST) {
       tabsEl.appendChild(el("button", {
         type: "button", class: `tab${state.tab === k ? " active" : ""}`, text: label,
-        on: { click: () => { if (state.tab === k) return; state.tab = k; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); } },
+        on: { click: () => { if (state.tab === k) return; state.tab = k; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); if (k === "home") maybeShowMonthlyInspectionPopup(); } },
       }));
     }
     // 가로 스크롤 탭 바 — 선택한 탭이 보이도록 스크롤 ($(7개 탭) 모바일에서도 넓게)
@@ -451,29 +460,47 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return inspectionsOfType(type).filter((i) => (type === "extinguisher" ? i.quarter === period : i.month === period));
   }
 
-  // v1.2.10: 1·4·7·10월 1~2일(KST) · 이번 분기 소화기 점검 미제출이면 자동 팝업 (한 번만 · 작성 기간은 해당 월 전체)
-  function maybeShowExtinguisherPopup() {
-    if (extPopupShown || state.loading || dialogOpen) return;
+  // v1.2.13: 매월 1~2일(KST) 통합 정기점검 팝업 · 차량 로그인/홈 진입 시 미제출 항목이 1개 이상일 때만 표시
+  //  - 매월: 블랙박스 점검 · 사다리 점검 (해당 월 미제출 시) / 1·4·7·10월만: 차량용 소화기 점검 (해당 분기 미제출 시)
+  //  - 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · [오늘 그만 보기]는 KST 날짜 키로 로컬 저장
+  function maybeShowMonthlyInspectionPopup() {
+    if (inspPopupOpen || state.loading || dialogOpen) return;
     const now = new Date();
-    if (!isExtinguisherPopupDay(now)) return;
-    const q = currentQuarter(now);
-    const done = (state.inspections || []).some((i) => i.type === "extinguisher" && i.quarter === q);
-    if (done) return;
-    extPopupShown = true;
+    if (!isMonthlyInspectionPopupDay(now)) return;
+    if (isInspPopupDismissedToday(now)) return;
+    const due = pendingMonthlyInspectionTypes(state.inspections, now);
+    if (!due.length) return;
+    inspPopupOpen = true;
+    const p = kstParts(now);
+    const monthKey = kstDateStr(now).slice(0, 7);
     const modal = showModal({
-      title: "🧯 이번 분기 소화기 점검 기간입니다! (1월·4월·7월·10월)",
+      title: "📋 이번 달 미제출 정기점검 안내",
       body: el("div", {}, [
-        el("div", { style: { fontWeight: "700" }, text: "이번 분기 소화기 점검을 아직 제출하지 않았습니다. 해당 월 내 점검 후 제출해 주세요." }),
-        el("div", { class: "small muted mt6", text: `${quarterLabel(q)} · 차량용 소화기 점검 ${inspectionType("extinguisher").items.length}개 항목 · 사진 필수(최대 2장)` }),
-        el("div", { class: "mt10" }, [button("지금 작성하기", () => {
-          modal.close();
-          state.tab = "inspect_extinguisher"; state.message = null; state.info = null;
-          render(); window.scrollTo({ top: 0 });
-          openInspectionForm("extinguisher");
-        }, "primary", { class: "btn btn-primary btn-big btn-block" })]),
-        el("div", { class: "mt6" }, [button("나중에", () => modal.close(), "outline", { class: "btn btn-outline btn-block" })]),
+        el("div", { style: { fontWeight: "700" }, text: "이번 달 아직 제출되지 않은 정기점검이 있습니다." }),
+        el("div", { class: "small muted mt6", text: `${p.y}년 ${p.m}월 · 블랙박스·사다리는 매월, 차량용 소화기는 1·4·7·10월에 점검합니다.` }),
+        ...due.map((type) => {
+          const schema = inspectionType(type);
+          const periodText = type === "extinguisher" ? `${quarterLabel(currentQuarter(now))} 분기 점검` : `${monthLabel(`${monthKey}-01`)} 점검`;
+          return el("div", { class: "card", style: { margin: "8px 0 0" } }, [
+            el("div", { class: "row row-between" }, [
+              el("strong", { text: `${schema.icon} ${schema.menuLabel}` }),
+              Pill.red("미제출"),
+            ]),
+            el("div", { class: "small muted mt6", text: `${periodText} · ${schema.items.length}개 항목 · 사진 필수(최대 ${MAX_INSPECTION_PHOTOS}장)` }),
+            el("div", { class: "mt6" }, [button(`${schema.label} 점검하기`, () => {
+              modal.close();
+              state.tab = `inspect_${type}`; state.message = null; state.info = null;
+              openInspectionForm(type);
+              render(); window.scrollTo({ top: 0 });
+            }, "primary", { class: "btn btn-primary btn-block" })]),
+          ]);
+        }),
       ]),
-      actions: [],
+      actions: [
+        { label: "오늘 그만 보기", kind: "outline", onClick: () => { setInspPopupDismissed(now); } },
+        { label: "닫기", kind: "outline" },
+      ],
+      onClose: () => { inspPopupOpen = false; },
     });
   }
 
@@ -552,9 +579,6 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const hasPreviousIssue = allType.some((i) => inspectionIssues(i).length > 0);
     const canCreate = !isExt || open || hasPreviousIssue;
     const periodText = isExt ? quarterLabel(period) : monthLabel(`${period}-01`);
-
-    // 팝업은 기간 중 미제출 차량에게만 자동 표시 (탭 진입 시에도 재확인)
-    maybeShowExtinguisherPopup();
 
     bodyEl.appendChild(el("div", { class: "title", text: `${schema.icon} ${schema.menuLabel}` }));
     bodyEl.appendChild(el("div", { class: "small muted mb6", text: isExt

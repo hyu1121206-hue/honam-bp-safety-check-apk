@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>호남안전ON 안전뉴스 영상</title>
+<!--
+  v1.2.13: 호남안전ON 공식 뉴스 영상 플레이어 (Android WebView 전용 임베드 페이지)
+  - 실제 https origin(https://honam-safety-on.web.app)에서 로드 → 올바른 Referer/Origin 으로 YouTube IFrame API 재생
+  - 로딩 안내 → 재생 준비되면 숨김
+  - YouTube IFrame 오류 코드(2/5/100/101/150/153) · API 로드 실패 · 10초 타임아웃 → 방송사 정책 제한 안내 + 썸네일 + 유튜브 바로 열기 폴백
+  - Android WebView 브리지(window.AndroidPlayer.onState) 로 상태를 네이티브에 알려 줌
+-->
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Noto Sans KR", Roboto, sans-serif; }
+  #wrap { position: relative; width: 100%; height: 100%; background: #000; }
+  #player, #player iframe { width: 100%; height: 100%; border: 0; display: block; }
+  .ov { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 12px; box-sizing: border-box; text-align: center; color: #fff; }
+  #loading { background: radial-gradient(circle at center, rgba(11,18,32,0.72), rgba(11,18,32,0.94)); }
+  .spinner { width: 28px; height: 28px; border: 3px solid rgba(255,255,255,0.28); border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .ov-text { font-size: 13px; font-weight: 700; color: #fff; }
+  #fallback { display: none; background: rgba(11,18,32,0.55); }
+  #fallback.show { display: flex; }
+  #fallback img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.42; z-index: 0; }
+  #fallback .fb-inner { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
+  .fb-title { font-size: 13.5px; font-weight: 800; line-height: 1.35; color: #fff; }
+  .fb-hint { font-size: 12px; color: #ffd7d2; }
+  .fb-btn { display: inline-block; width: 100%; max-width: 260px; padding: 12px 14px; border-radius: 10px; background: #2563eb; color: #fff !important; font-weight: 800; font-size: 14px; text-decoration: none; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="player"></div>
+  <div id="loading" class="ov" role="status" aria-live="polite">
+    <div class="spinner" aria-hidden="true"></div>
+    <div class="ov-text">영상 불러오는 중…</div>
+  </div>
+  <div id="fallback" class="ov">
+    <img id="thumb" alt="영상 썸네일" src="">
+    <div class="fb-inner">
+      <div class="fb-title">방송사 정책으로 앱 내 재생이 제한된 영상입니다</div>
+      <div class="fb-hint">아래 버튼을 누르면 유튜브 앱에서 바로 재생됩니다.</div>
+      <a id="openBtn" class="fb-btn" href="#" target="_blank" rel="noopener noreferrer">▶ 유튜브 앱에서 바로 재생</a>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var qs = new URLSearchParams(location.search);
+  var videoId = String(qs.get("id") || qs.get("v") || "").trim();
+  var loadingEl = document.getElementById("loading");
+  var fallbackEl = document.getElementById("fallback");
+  var thumbEl = document.getElementById("thumb");
+  var openBtn = document.getElementById("openBtn");
+  var player = null;
+  var settled = false;   // 플레이어 준비 완료 여부
+  var failed = false;
+  var timers = [];
+
+  function notify(state, detail) {
+    try { if (window.AndroidPlayer && window.AndroidPlayer.onState) window.AndroidPlayer.onState(state, detail || ""); } catch (e) {}
+  }
+  function clearTimers() { for (var i = 0; i < timers.length; i++) { try { clearTimeout(timers[i]); } catch (e) {} } timers = []; }
+
+  function fail(code, detail) {
+    if (failed) return;
+    failed = true;
+    clearTimers();
+    try { if (player && player.destroy) player.destroy(); } catch (e) {}
+    try { loadingEl.classList.add("hidden"); } catch (e) {}
+    var watchUrl = "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId);
+    try { openBtn.setAttribute("href", watchUrl); } catch (e) {}
+    try { thumbEl.setAttribute("src", "https://i.ytimg.com/vi/" + encodeURIComponent(videoId) + "/hqdefault.jpg"); } catch (e) {}
+    try { fallbackEl.classList.add("show"); } catch (e) {}
+    try { document.body.setAttribute("data-state", "fallback"); document.body.setAttribute("data-reason", code || "error"); } catch (e) {}
+    notify("fallback", String(code || "error") + (detail ? ":" + detail : ""));
+  }
+
+  function ready() {
+    if (settled || failed) return;
+    settled = true;
+    clearTimers();
+    // 준비 후에도 재생 시작 신호(state 1/3)가 오지 않고 오류가 나면 onError 가 잡습니다. 여기서는 로딩 안내만 숨깁니다.
+    try { loadingEl.classList.add("hidden"); } catch (e) {}
+    try { document.body.setAttribute("data-state", "ready"); } catch (e) {}
+    notify("ready", "");
+  }
+
+  if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
+    fail("invalid", "videoId");
+    return;
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    try {
+      player = new YT.Player("player", {
+        width: "100%",
+        height: "100%",
+        videoId: videoId,
+        playerVars: {
+          autoplay: 1,
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+          enablejsapi: 1,
+          iv_load_policy: 3,
+          fs: 0,
+          origin: location.origin
+        },
+        events: {
+          onReady: function (e) {
+            ready();
+            try { e.target.playVideo(); } catch (err) {}
+          },
+          onStateChange: function (e) {
+            var st = e.data;
+            if (st === 1 || st === 3) {
+              ready();
+              try { document.body.setAttribute("data-state", "playing"); } catch (err) {}
+              notify("playing", String(st));
+            } else if (st === 2 || st === 5 || st === -1) {
+              // 정지·큐 상태도 플레이어는 정상 로드된 것 → 로딩 안내 숨김(사용자가 재생 버튼을 누를 수 있음)
+              ready();
+            } else if (st === 0) {
+              notify("ended", "");
+            }
+          },
+          onError: function (e) {
+            // 2: 잘못된 요청 · 5: HTML5 오류 · 100: 비공개/삭제 · 101/150: 임베드 금지 · 153: 클라이언트 식별 실패
+            fail("youtube-" + e.data, "error");
+          }
+        }
+      });
+    } catch (err) {
+      fail("init", String(err));
+    }
+  };
+
+  // 1차 타임아웃: IFrame API 스크립트/플레이어 준비가 10초 안에 끝나지 않으면 폴백
+  timers.push(setTimeout(function () { if (!settled && !failed) fail("timeout", "ready"); }, 10000));
+
+  var tag = document.createElement("script");
+  tag.src = "https://www.youtube.com/iframe_api";
+  tag.async = true;
+  tag.onerror = function () { fail("api-load", "script"); };
+  document.head.appendChild(tag);
+
+  // 2차 안전 타임아웃: API 는 로드됐지만 onReady 가 오지 않는 경우 15초에 폴백
+  timers.push(setTimeout(function () { if (!settled && !failed) fail("timeout", "noready"); }, 15000));
+})();
+</script>
+</body>
+</html>

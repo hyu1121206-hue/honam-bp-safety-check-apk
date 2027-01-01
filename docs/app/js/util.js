@@ -586,6 +586,24 @@ export function isExtinguisherPopupDay(d = new Date()) {
 }
 /** (이전 이름 호환) isExtinguisherActive = 미제출 자동 팝업 기간 (1·4·7·10월 1~2일) */
 export function isExtinguisherActive(d = new Date()) { return isExtinguisherPopupDay(d); }
+/** v1.2.13: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(KST) */
+export function isMonthlyInspectionPopupDay(d = new Date()) {
+  const p = kstParts(d);
+  return p.d === 1 || p.d === 2;
+}
+/** v1.2.13: 이번 달 통합 팝업 대상 — 블랙박스·사다리(매월 미제출) + 소화기(1·4·7·10월만 · 해당 분기 미제출) */
+export function pendingMonthlyInspectionTypes(inspections, d = new Date()) {
+  const list = Array.isArray(inspections) ? inspections : [];
+  const p = kstParts(d);
+  const month = kstDateStr(d).slice(0, 7);
+  const q = currentQuarter(d);
+  const has = (type) => list.some((i) => i && i.type === type && (type === "extinguisher" ? i.quarter === q : i.month === month));
+  const out = [];
+  if (!has("blackbox")) out.push("blackbox");
+  if (!has("ladder")) out.push("ladder");
+  if (EXTINGUISHER_MONTHS.includes(p.m) && !has("extinguisher")) out.push("extinguisher");
+  return out;
+}
 /** 날짜 문자열("YYYY-MM-DD") → 분기 키 "YYYY-Q1" */
 export function quarterOfDateStr(dateStr) {
   const m = /^(\d{4})-(\d{2})/.exec(String(dateStr || ""));
