@@ -246,9 +246,12 @@ def main() -> int:
         # B-13) 대상 아닌 차량(VEH2)이 VEH1 대상 문서에 ack DENY
         record("B-13) 대상 아닌 차량 · targets[타 차량] acked 시도(거부 기대)",
                ack(tok_v2, msg_id, VEH1_ID), False)
-        # B-14) 대상 차량이 ack + 추가 필드(sendCount) 변조 DENY
-        record("B-14) 차량 본인 · ack + sendCount 변조(거부 기대)",
-               ack(tok_v1, msg_id, VEH1_ID, extra={"sendCount": i(99)}), False)
+        # B-14) 차량 본인이 ack 하면서 문서의 다른 최상위 필드(deleted)까지 바꾸려는 시도 DENY
+        def ack_with_deleted():
+            url = f"{BASE}/urgent_messages/{msg_id}?updateMask.fieldPaths=deleted&updateMask.fieldPaths=targets.{VEH1_ID}.status"
+            fields = {"deleted": b(True), "targets": mp({VEH1_ID: mp({"status": s("acked")})})}
+            return http("PATCH", url, tok_v1, {"fields": fields})[0]
+        record("B-14) 차량 본인 · ack 와 함께 deleted=true 변조(거부 기대)", ack_with_deleted(), False)
         # B-15) 차량 본인 정상 ack ALLOW
         record("B-15) 차량 본인 · targets[내 차량] pending → acked(ackedAt·ackText)(허용 기대)",
                ack(tok_v1, msg_id, VEH1_ID), True)
