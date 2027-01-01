@@ -1309,6 +1309,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       try { await disableWebPush(); } catch {}
       try { await core.forceLogoutVehicle(msg); } catch {}
       try { await onLogout(); } catch {}
+      // v1.2.20: 강제 로그아웃 직전에 열려 있던 모달(정기점검 안내 팝업 등)이 로그인 화면을 가리지 않도록 정리
+      try { const mr = document.getElementById("modalRoot"); if (mr) clear(mr); } catch {}
       // 로그인 화면이 그려진 뒤 안내 팝업·토스트 표시 (모달은 body 에 붙어 화면 전환 후에도 유지됨)
       setTimeout(() => {
         try { toast(msg, "error"); } catch {}
