@@ -413,7 +413,9 @@ class DispatchHookTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["min_interval_ms"], umd.MAJOR_DISASTER_INTERVAL_MS)
         # --now 는 날짜를 바꾸지 않으므로 실행일(오늘 KST) 기준 21:00 이 그대로 전달된다
-        today_kst = __import__("datetime").datetime.now(__import__("zoneinfo").ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d")
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        today_kst = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d")
         self.assertEqual(calls[0]["now_kst"].strftime("%Y-%m-%d %H:%M"), f"{today_kst} 21:00")
 
     def test_dispatch_main_respects_no_major_disaster(self):
