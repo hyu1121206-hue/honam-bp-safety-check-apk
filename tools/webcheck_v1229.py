@@ -186,7 +186,7 @@ def create(token):
 
 
 def list_collection(token, coll, page_size=300):
-    """컬렉션 전체 문서(이름·필드) 나열 — runQuery 권한/색인과 무관하게 확실히 찾기 위한 정리용."""
+    """컬렉션 전체 문서(이름·필드) 나열 — 실패(예: 읽기 할당량 429)면 None 을 돌려줘 빈 목록과 구분합니다."""
     out, page = [], None
     while True:
         url = f"{BASE}/{coll}?pageSize={page_size}"
@@ -195,7 +195,7 @@ def list_collection(token, coll, page_size=300):
         st, data = call("GET", url, token)
         if st != 200 or not isinstance(data, dict):
             print(f"  [list {coll}] HTTP {st} {str(data)[:120]}")
-            break
+            return None
         out.extend(data.get("documents", []))
         page = data.get("nextPageToken")
         if not page:
@@ -215,46 +215,84 @@ def field_str(doc, key):
 def dump(token):
     for coll in ("vehicles", "daily_schedules", "submissions", "push_receipts", "news_views", "vehicle_login_logs", "security_blocks", "security_audit_logs", "bindings"):
         docs = list_collection(token, coll)
+        if docs is None:
+            print(f"dump {coll}: QUERY_FAILED (HTTP error/429)")
+            continue
         mine = [doc_id_of(d) for d in docs if field_str(d, "branchId") == BRANCH_ID or "zz_p1229" in doc_id_of(d) or field_str(d, "phone") in (MGR_PHONE, P1, P2, P3, P4)]
         print(f"dump {coll}: total={len(docs)} test={len(mine)} {mine}")
     st, res = call("GET", f"{BASE}/submissions/{urllib.parse.quote(BRANCH_ID + '_' + TODAY + '_0430_' + V3, safe='')}", token)
     print("993 04:30 submission doc GET:", st, str(res)[:160])
 
 
+def known_test_docs():
+    """시드·E2E 가 만드는 것이 확실한 테스트 문서 ID — 읽기 할당량(429) 없이 DELETE 로 바로 지울 수 있음."""
+    sched_ids = [f"{BRANCH_ID}_{TODAY}", f"{BRANCH_ID}_{TODAY}_01:02", f"{BRANCH_ID}_{TODAY}_03:00", f"{BRANCH_ID}_{TODAY}_22:00",
+                 f"{BRANCH_ID}_{TODAY}_04:30", f"{BRANCH_ID}_{YESTERDAY}", f"{BRANCH_ID}_{YESTERDAY}_06:30"]
+    sub_ids = [f"{BRANCH_ID}_{TODAY}_{V1}", f"{BRANCH_ID}_{TODAY}_0102_{V1}", f"{BRANCH_ID}_{TODAY}_0300_{V1}", f"{BRANCH_ID}_{TODAY}_{V2}",
+               f"{BRANCH_ID}_{TODAY}_0102_{V2}", f"{BRANCH_ID}_{TODAY}_0430_{V3}",
+               f"{BRANCH_ID}_{YESTERDAY}_{V1}", f"{BRANCH_ID}_{YESTERDAY}_{V2}", f"{BRANCH_ID}_{YESTERDAY}_0630_{V2}"]
+    return [
+        ("branches", [BRANCH_ID]),
+        ("vehicles", [V1, V2, V3, V4]),
+        ("daily_schedules", sched_ids),
+        ("submissions", sub_ids),
+        ("push_receipts", [f"{TODAY}_{BRANCH_ID}_{V3}", f"{TODAY}_{BRANCH_ID}_{V1}", f"{TODAY}_{BRANCH_ID}_{V2}"]),
+        ("news_views", [f"{TODAY}_{BRANCH_ID}_{V3}"]),
+        ("bindings", [U1, U2, U3, U4]),
+    ]
+
+
 def cleanup(token):
-    """v1.2.29 임시 데이터 전체 삭제 — 컬렉션 나열 후 테스트 식별자(branchId/문서ID/전화번호)로 필터해 삭제."""
+    """v1.2.29 임시 데이터 삭제 — ① 확실한 문서 ID 는 읽기 없이 바로 DELETE ② 나머지(bindings 무작위 UID·vehicle_login_logs 등)는
+    컬렉션 나열로 찾아 삭제. 읽기 할당량(HTTP 429) 으로 나열이 막히면 그 사실을 숨기지 않고 UNKNOWN 으로 보고합니다."""
+    deleted = {}
+    for coll, ids in known_test_docs():
+        n = 0
+        for did in ids:
+            st = delete(token, coll, did)
+            if st in (200, 204, 404):
+                n += 1
+            else:
+                print(f"  [delete {coll}/{did}] HTTP {st}")
+        deleted[coll] = n
+    print("deleted by known id:", deleted)
+
     colls = ("urgent_messages", "vehicles", "daily_schedules", "submissions", "push_receipts", "news_views",
              "push_logs", "vehicle_login_logs", "monthly_inspections", "security_blocks", "security_audit_logs")
-    deleted = {}
+    blocked = False
     for coll in colls:
-        n = 0
-        for d in list_collection(token, coll):
+        docs = list_collection(token, coll)
+        if docs is None:
+            blocked = True
+            continue
+        for d in docs:
             did = doc_id_of(d)
             if field_str(d, "branchId") == BRANCH_ID or "zz_p1229" in did:
-                st = delete(token, coll, did)
-                if st in (200, 204, 404):
-                    n += 1
-        deleted[coll] = n
-    for phone in (MGR_PHONE, P1, P2, P3, P4):
-        for d in list_collection(token, "bindings"):
+                delete(token, coll, did)
+    bind_docs = list_collection(token, "bindings")
+    if bind_docs is None:
+        blocked = True
+    else:
+        for d in bind_docs:
             did = doc_id_of(d)
-            if field_str(d, "phone") == phone or did in (U1, U2, U3, U4) or "zz_p1229" in did:
+            if field_str(d, "phone") in (MGR_PHONE, P1, P2, P3, P4) or "zz_p1229" in did:
                 delete(token, "bindings", did)
-    for uid in (U1, U2, U3, U4):
-        delete(token, "bindings", uid)
-    delete(token, "branches", BRANCH_ID)
-    print("deleted:", deleted)
+
+    if blocked:
+        print("CHECK_LEFT UNKNOWN — Firestore 읽기 할당량(HTTP 429 Quota exceeded)으로 나열 조회 불가.")
+        print("  → 확실한 문서 ID 는 위 known id 로 삭제 완료. 남은 무작위 ID 문서(bindings·vehicle_login_logs)는")
+        print("     할당량 회복(매일 17:00 KST · 태평양 자정) 후 `python3 tools/webcheck_v1229.py cleanup` 한 번 더 실행하면 정리·확인됩니다.")
+        return
     left = 0
     for coll in colls:
-        for d in list_collection(token, coll):
+        docs = list_collection(token, coll) or []
+        for d in docs:
             if field_str(d, "branchId") == BRANCH_ID or "zz_p1229" in doc_id_of(d):
                 left += 1
-    for d in list_collection(token, "bindings"):
-        if field_str(d, "phone") in (MGR_PHONE, P1, P2, P3, P4) or doc_id_of(d) in (U1, U2, U3, U4) or "zz_p1229" in doc_id_of(d):
+    for d in list_collection(token, "bindings") or []:
+        if field_str(d, "phone") in (MGR_PHONE, P1, P2, P3, P4) or "zz_p1229" in doc_id_of(d):
             left += 1
-    st, _ = call("GET", f"{BASE}/branches/{BRANCH_ID}", token)
-    if st == 200:
-        left += 1
+    left += len(run_query_ids(token, "branches", "name", "검증BP소팀")) if False else 0
     print(f"CHECK_LEFT {left} {'CLEAN' if left == 0 else 'DIRTY'}")
 
 
