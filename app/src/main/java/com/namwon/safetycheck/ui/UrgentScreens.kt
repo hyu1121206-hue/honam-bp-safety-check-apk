@@ -79,14 +79,14 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
 
     LaunchedEffect(onlyBranchId) {
         if (!isManagerOnly) {
-            runCatching { repo.listBranches() }.onSuccess { branches = it.filter { b -> b.active } }
+            runCatchingCancellable { repo.listBranches() }.onSuccess { branches = it.filter { b -> b.active } }
         } else {
-            runCatching { repo.getBranch(onlyBranchId ?: "") }.onSuccess { b -> if (b != null) branches = listOf(b) }
+            runCatchingCancellable { repo.getBranch(onlyBranchId ?: "") }.onSuccess { b -> if (b != null) branches = listOf(b) }
         }
     }
     LaunchedEffect(onlyBranchId) {
         val flow = if (isManagerOnly && onlyBranchId != null) repo.observeVehicles(onlyBranchId) else repo.observeAllVehicles()
-        runCatching {
+        runCatchingCancellable {
             flow.collect { list ->
                 val vs = list.filter { it.active && (onlyBranchId == null || it.branchId == onlyBranchId) }
                     .sortedWith(compareBy({ it.branchId }, { it.callsign }))
@@ -330,13 +330,16 @@ fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: Str
 
     LaunchedEffect(onlyBranchId) {
         val flow = if (isManagerOnly && onlyBranchId != null) repo.observeVehicles(onlyBranchId) else repo.observeAllVehicles()
-        runCatching { flow.collect { vehicles = it } }
+        runCatchingCancellable { flow.collect { vehicles = it } }
     }
+    // v1.2.28: 탭 전환·날짜 변경으로 구독이 정상 취소(CancellationException)될 때 그 메시지가
+    //   빨간 에러 배너("The coroutine scope left the composition")로 뜨지 않도록 CancellationException 은 다시 던집니다.
     LaunchedEffect(date) {
         loading = true
+        message = null
         val flow = if (isManagerOnly && onlyBranchId != null) repo.observeUrgentMessagesForManager(date, onlyBranchId)
         else repo.observeUrgentMessagesOnDate(date)
-        runCatching {
+        runCatchingCancellable {
             flow.collect { list -> messages = list; loading = false }
         }.onFailure { loading = false; message = it.message ?: "긴급 메시지를 불러오지 못했습니다." }
     }
@@ -467,10 +470,10 @@ fun AdminScheduleFormTab(repo: SafetyRepository, session: Session, embedded: Boo
     var info by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        runCatching { repo.listBranches() }.onSuccess { branches = it.filter { b -> b.active } }
+        runCatchingCancellable { repo.listBranches() }.onSuccess { branches = it.filter { b -> b.active } }
     }
     LaunchedEffect(Unit) {
-        runCatching {
+        runCatchingCancellable {
             repo.observeAllVehicles().collect { list ->
                 val vs = list.filter { it.active }.sortedWith(compareBy({ it.branchId }, { it.callsign }))
                 vehicles = vs

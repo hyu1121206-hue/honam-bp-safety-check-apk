@@ -72,6 +72,7 @@ import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.data.VehicleLoginLog
 import com.namwon.safetycheck.util.PhotoUtils
+import kotlinx.coroutines.CancellationException
 
 // ===== 상태 배지 색상 =====
 val PillGreenBg = Color(0xFFE3F6E8)
@@ -220,7 +221,7 @@ fun VehicleLoginLogDialog(repo: SafetyRepository, vehicle: Vehicle, onDismiss: (
     var logs by remember { mutableStateOf<List<VehicleLoginLog>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(vehicle.id) {
-        runCatching { repo.listVehicleLoginLogs(vehicle.id, vehicle.branchId) }
+        runCatchingCancellable { repo.listVehicleLoginLogs(vehicle.id, vehicle.branchId) }
             .onSuccess { logs = it }
             .onFailure { error = it.message ?: "기록을 불러오지 못했습니다." }
     }
@@ -701,5 +702,21 @@ fun AppSubTabRow(subs: List<SubTabItem>, selectedKey: String, onSelect: (String)
                 unselectedContentColor = NavInactive,
             )
         }
+    }
+}
+
+/**
+ * v1.2.28: 코루틴 정상 취소(CancellationException)는 삼키지 않고 다시 던지는 runCatching.
+ *  · 탭 전환·화면 이탈·날짜 변경으로 LaunchedEffect 구독/조회가 취소될 때 그 예외를 onFailure 가 받아
+ *    "The coroutine scope left the composition" 메시지가 빨간 에러 배너로 뜨던 문제를 막습니다.
+ *  · 사용: runCatchingCancellable { repo.xxx() }.onSuccess { … }.onFailure { message = it.message ?: "실패" }
+ */
+suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> {
+    return try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }

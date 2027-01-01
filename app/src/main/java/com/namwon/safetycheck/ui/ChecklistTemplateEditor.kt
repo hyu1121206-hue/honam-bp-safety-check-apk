@@ -67,7 +67,7 @@ fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null
 
     LaunchedEffect(reloadKey) {
         loading = true
-        runCatching { repo.listTemplates() }
+        runCatchingCancellable { repo.listTemplates() }
             .onSuccess { items = it; message = null }
             .onFailure { message = it.message ?: "불러오기 실패" }
         loading = false

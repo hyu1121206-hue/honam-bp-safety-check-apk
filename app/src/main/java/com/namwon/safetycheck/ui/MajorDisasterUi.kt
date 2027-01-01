@@ -71,7 +71,7 @@ fun MajorDisasterTab(repo: SafetyRepository, modifier: Modifier = Modifier) {
     LaunchedEffect(reloadKey) {
         busy = true
         message = null
-        val res = runCatching { repo.getMajorDisasterAlerts() }.getOrNull()
+        val res = runCatchingCancellable { repo.getMajorDisasterAlerts() }.getOrNull()
         if (res != null) {
             feed = res
         } else if (feed == null) {

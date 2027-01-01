@@ -69,19 +69,19 @@ fun SecurityAdminTab(repo: SafetyRepository, session: Session) {
     var cleanupResult by remember { mutableStateOf<DbCleanupResult?>(null) }
 
     LaunchedEffect(Unit) {
-        runCatching { repo.observeSecurityPolicy().collect { policy = it } }
+        runCatchingCancellable { repo.observeSecurityPolicy().collect { policy = it } }
     }
     LaunchedEffect(Unit) {
-        runCatching { repo.observeSecurityAuditLogs(50).collect { logs = it } }
+        runCatchingCancellable { repo.observeSecurityAuditLogs(50).collect { logs = it } }
     }
     LaunchedEffect(reloadKey) {
-        runCatching { repo.listSecurityBlocks(session) }
+        runCatchingCancellable { repo.listSecurityBlocks(session) }
             .onSuccess { blocks = it }
             .onFailure { message = it.message ?: "차단 목록을 불러오지 못했습니다." }
     }
     LaunchedEffect(reloadKey) {
         reportLoading = true
-        runCatching { repo.getDbHealthReport() }
+        runCatchingCancellable { repo.getDbHealthReport() }
             .onSuccess { report = it }
         reportLoading = false
     }
@@ -434,7 +434,7 @@ fun SecurityBlocksTab(repo: SafetyRepository, session: Session) {
     var busy by remember { mutableStateOf(false) }
 
     LaunchedEffect(reloadKey) {
-        runCatching { repo.listSecurityBlocks(session) }
+        runCatchingCancellable { repo.listSecurityBlocks(session) }
             .onSuccess { blocks = it }
             .onFailure { message = it.message ?: "차단 목록을 불러오지 못했습니다." }
     }

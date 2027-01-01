@@ -922,10 +922,11 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 
     LaunchedEffect(reloadKey) {
         loading = true
-        runCatching { repo.listSchedules(branchId) }
+        // v1.2.28: 화면 이탈·재조회로 인한 코루틴 정상 취소(CancellationException)는 에러 배너로 표시하지 않음
+        runCatchingCancellable { repo.listSchedules(branchId) }
             .onSuccess { schedules = it }
             .onFailure { message = it.message ?: "불러오기 실패" }
-        runCatching { repo.listVehicles(branchId) }
+        runCatchingCancellable { repo.listVehicles(branchId) }
             .onSuccess { list ->
                 branchVehicles = list.filter { it.active }.sortedBy { it.callsign }
                 // 삭제·비활성된 차량은 선택에서 자동 제외 (기본은 미선택 0대 유지)
@@ -1364,7 +1365,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String) {
     val isExpanded: (DailySchedule) -> Boolean = { s -> expandedById[s.id] ?: (s.status == "scheduled") }
 
     LaunchedEffect(branchId) {
-        runCatching { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
+        runCatchingCancellable { repo.observeVehicles(branchId).collect { list -> vehicles = list.filter { it.active } } }
     }
 
     // v1.2.6 · v1.2.15: 선택한 날짜의 daily_schedules만 실시간 구독 — 다른 기기·다른 화면에서 등록·취소·삭제해도 새로고침 없이 즉시 반영
@@ -1874,7 +1875,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
 
     LaunchedEffect(reloadKey) {
         loading = true
-        runCatching {
+        runCatchingCancellable {
             Triple(repo.listVehicles(branchId), repo.getBranch(branchId), repo.getApkDownloadUrl())
         }.onSuccess { (v, b, url) ->
             vehicles = v
@@ -1887,7 +1888,7 @@ private fun BranchVehiclesTab(repo: SafetyRepository, branchId: String) {
 
     // v1.2.2: 차량 목록 실시간 구독(onSnapshot) — 차량 로그인/로그아웃 즉시 배지 자동 전환
     LaunchedEffect(Unit) {
-        runCatching { repo.observeVehicles(branchId).collect { vehicles = it } }
+        runCatchingCancellable { repo.observeVehicles(branchId).collect { vehicles = it } }
     }
 
     Column(

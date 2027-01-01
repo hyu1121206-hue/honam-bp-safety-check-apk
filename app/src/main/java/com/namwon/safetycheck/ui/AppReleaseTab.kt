@@ -66,7 +66,7 @@ fun AppReleaseTab(repo: SafetyRepository) {
     var reloadKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(reloadKey) {
-        runCatching { repo.getAppRelease() }
+        runCatchingCancellable { repo.getAppRelease() }
             .onSuccess { rel ->
                 loadError = null
                 loaded = rel

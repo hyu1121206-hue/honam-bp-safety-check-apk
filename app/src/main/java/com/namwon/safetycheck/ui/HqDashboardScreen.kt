@@ -230,7 +230,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
     LaunchedEffect(date, reloadKey) {
         loading = true
         message = null
-        runCatching {
+        // v1.2.28: 날짜 변경·탭 전환으로 인한 코루틴 정상 취소(CancellationException)는 에러 배너로 표시하지 않음
+        runCatchingCancellable {
             val bs = repo.listBranches()
             val vMap = bs.associate { b -> b.id to repo.listVehicles(b.id) }
             val subs = repo.listSubmissionsOnDate(date)

@@ -266,7 +266,8 @@ fun VehicleChecklistScreen(
             return@LaunchedEffect
         }
         loading = true
-        runCatching {
+        // v1.2.28: 화면 이탈·재조회로 인한 코루틴 정상 취소(CancellationException)는 에러 배너로 표시하지 않음
+        runCatchingCancellable {
             val v = repo.getVehicle(vehicleId)
             val t = repo.listTemplates().filter { it.active }.sortedBy { it.order }
             // v1.2.4: 지사 전체 알림 회차 + 내 제출 전체를 불러와 오늘/최근 24시간/날짜별 화면에 쓴다

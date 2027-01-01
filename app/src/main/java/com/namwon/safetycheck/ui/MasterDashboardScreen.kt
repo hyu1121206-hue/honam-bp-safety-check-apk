@@ -425,7 +425,7 @@ private fun PushLogsTab(repo: SafetyRepository) {
 
     LaunchedEffect(reloadKey) {
         loading = true
-        runCatching { repo.listPushLogs(30) to repo.listBranches() }
+        runCatchingCancellable { repo.listPushLogs(30) to repo.listBranches() }
             .onSuccess { (l, b) -> logs = l; branches = b; message = null }
             .onFailure { message = it.message ?: "발송 로그를 불러오지 못했습니다." }
         loading = false
@@ -494,7 +494,7 @@ private fun MasterPreviewTab(
     var reloadKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(reloadKey) {
-        runCatching { repo.listBranches() }
+        runCatchingCancellable { repo.listBranches() }
             .onSuccess { list ->
                 branches = list
                 if (selectedBranchId == null || list.none { it.id == selectedBranchId }) {
@@ -510,7 +510,7 @@ private fun MasterPreviewTab(
             selectedVehicleId = null
             return@LaunchedEffect
         }
-        runCatching { repo.listVehicles(bid).filter { it.active } }
+        runCatchingCancellable { repo.listVehicles(bid).filter { it.active } }
             .onSuccess { list ->
                 vehicles = list
                 if (selectedVehicleId == null || list.none { it.id == selectedVehicleId }) {
