@@ -20,11 +20,11 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "9536ae6fa2372ed8cc3dcce63bf2bae4a8f39512e7688ea16044d6fee0f878bc"
+APK_SHA256 = "11f34f1681aed21156f3d106cb294f396e9c3f039aa0da1d9d38cb43a72863d0"
 RELEASE_NOTES = (
     "🚨 긴급 발송 확인 방식 2종 선택 — [긴급 발송] 폼 하단(즉시 발송 버튼 위)에 간편 확인(버튼만 눌러 확인) / 문구 입력 확인(\"확인했습니다 안전하게 근무하겠습니다\" 입력 · 기본값) 라디오 추가 · "
     "차량 긴급 팝업: 간편 확인은 입력창 없이 [확인 완료] 버튼만 누르면 확인(ackText \"버튼 확인\"), 문구 입력 확인은 기존처럼 문구 입력 후 활성화 · "
-    "urgent_messages.ackMode 저장 · 즉시발송처리 결과 카드에 발송 방식 배지(버튼 확인/문구 입력) · 발송 화면 로그아웃 차량 안내 1줄 · 푸시 안내 문구 분기(확인 완료 버튼을 눌러 주세요 / 확인했습니다 안전하게 근무하겠습니다 입력 필요)"
+    "urgent_messages.ackMode 저장 · 즉시발송처리 결과 카드에 발송 방식 배지(버튼 확인/문구 입력) · 발송 화면 로그아웃 차량 안내 1줄 · 푸시 안내 문구 분기(확인 완료 버튼을 눌러 주세요 / 확인했습니다 안전하게 근무하겠습니다 입력 필요) · 현황 차량 카드 접힘에 알림 허용 초록 칩(● 알림 켜짐 — 소팀장·본부·마스터 공용)"
 )
 
 

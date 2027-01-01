@@ -251,6 +251,11 @@ export function buildVehicleCardSections(vehicle, {
     class: `pill v-chip v-login-chip ${vehicle.isLoggedIn ? "pill-online" : "pill-offline"}`,
     text: vehicle.isLoggedIn ? "● 로그인됨" : "로그아웃됨",
   }));
+  // v1.2.24: 알림 허용 상태 — granted 면 ● 로그인됨과 같은 초록 톤의 '● 알림 켜짐' 칩 표시
+  //  · denied/default → 아래 빨강 '⚠ 알림 꺼짐' 유지 · 권한 미보고(구버전) → 표시 안 함
+  if (String(vehicle.notificationPermission || "") === "granted") {
+    row2.appendChild(el("span", { class: "pill v-chip pill-online v-noti-chip", text: "● 알림 켜짐" }));
+  }
   // v1.2.22: 안전뉴스는 시청 기록이 있을 때만(뉴스 X/4) — '뉴스 미시청' 칩은 숨김
   if (summary.newsCount > 0) {
     const newsCls = summary.newsDistinct >= summary.newsTarget ? "pill-green" : "pill-blue";

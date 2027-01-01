@@ -334,6 +334,11 @@ fun VehicleCardSections(
             // v1.2.22: 로그인 상태 배지 — 접힘 상태에서 바로 확인 (● 로그인됨 / 로그아웃됨)
             if (vehicle.isLoggedIn) CompactChip("● 로그인됨", Color(0xFFDCFCE7), Color(0xFF16A34A))
             else CompactChip("로그아웃됨", Color(0xFFFEE2E2), Color(0xFFDC2626))
+            // v1.2.24: 알림 허용 상태 — granted 면 ● 로그인됨과 같은 초록 톤의 '● 알림 켜짐' 칩 표시
+            //  · denied/default → 아래 빨강 '⚠ 알림 꺼짐' 유지 · 권한 미보고(구버전) → 표시 안 함
+            if (vehicle.notificationPermission == "granted") {
+                CompactChip("● 알림 켜짐", Color(0xFFDCFCE7), Color(0xFF16A34A))
+            }
             // v1.2.22: 안전뉴스는 시청 기록이 있을 때만(뉴스 X/4) — '뉴스 미시청' 칩은 숨김
             if (summary.newsCount > 0) {
                 val (newsBg, newsFg) = if (summary.newsDistinct >= summary.newsTarget) PillGreenBg to PillGreenFg else PillBlueBg to PillBlueFg
