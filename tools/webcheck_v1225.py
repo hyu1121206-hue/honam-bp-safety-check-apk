@@ -89,14 +89,14 @@ def create(token):
         "active": b(True), "contactPhone": nullv(), "createdAt": ts(), "updatedAt": ts(),
         "appVersion": s("1.2.25"), "appVersionUpdatedAt": i(now_ms - 3600000),
         "notificationPermission": s("granted"), "locationPermission": s("granted"),
-        "isLoggedIn": b(True), "fcmToken": s("fake-token-v1225-v1"),
+        "isLoggedIn": b(True), "fcmToken": s("fake-token-v1225-v1"), "boundDeviceId": nullv(),
     })
     put(token, "vehicles", V2, {
         "branchId": s(BRANCH_ID), "callsign": s("992호"), "area": s("검증2"), "phone": s(P2),
         "active": b(True), "contactPhone": nullv(), "createdAt": ts(), "updatedAt": ts(),
         "appVersion": s("1.2.25"), "appVersionUpdatedAt": i(now_ms),
         "notificationPermission": s("granted"), "locationPermission": s("granted"),
-        "isLoggedIn": b(True), "fcmToken": s("fake-token-v1225-v2"),
+        "isLoggedIn": b(True), "fcmToken": s("fake-token-v1225-v2"), "boundDeviceId": nullv(),
     })
     print("vehicles seeded")
 

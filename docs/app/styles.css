@@ -416,9 +416,11 @@ select.input { padding-right: 30px; }
   background: var(--blue-bg); border-radius: 999px; padding: 5px 10px;
 }
 .disaster-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
-.disaster-card { border-left: 5px solid var(--red); }
-.disaster-card[data-type="끼임"], .disaster-card[data-type="감전"] { border-left-color: #D97706; }
-.disaster-card[data-type="질식"] { border-left-color: var(--royal); }
+.disaster-card { border-left: 5px solid #B42318; }
+.disaster-card[data-type="끼임"] { border-left-color: #D97706; }
+.disaster-card[data-type="감전"] { border-left-color: #5B21B6; }
+.disaster-card[data-type="질식"] { border-left-color: #003594; }
+.disaster-card[data-type="화재·폭발"] { border-left-color: #C2410C; }
 .disaster-card[data-type="기타"] { border-left-color: #667085; }
 .disaster-top { align-items: center; gap: 6px; margin-bottom: 6px; }
 .disaster-type-pill { font-weight: 800; }

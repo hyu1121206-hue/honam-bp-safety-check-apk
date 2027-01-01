@@ -5,20 +5,23 @@
 import { el, card, Pill, button, fullDateTime } from "./util.js";
 import * as core from "./core.js";
 
-// 사고 유형별 배지 색상 (추락·화재·폭발=빨강 / 끼임·감전=주황 / 질식=파랑 / 기타=회색)
+// 사고 유형별 배지 색상 — 6개 유형 모두 서로 다른 색 (추락=빨강 / 끼임=주황 / 감전=보라 / 질식=파랑 / 화재·폭발=주황빨강 / 기타=회색)
 export const DISASTER_TYPE_STYLE = {
-  "추락": { cls: "pill-red", emoji: "⬇️" },
-  "끼임": { cls: "pill-amber", emoji: "⚙️" },
-  "감전": { cls: "pill-amber", emoji: "⚡" },
-  "질식": { cls: "pill-blue", emoji: "🌫️" },
-  "화재·폭발": { cls: "pill-red", emoji: "🔥" },
-  "기타": { cls: "pill-gray", emoji: "⚠️" },
+  "추락": { emoji: "⬇️", bg: "#FDE7E7", fg: "#B42318" },
+  "끼임": { emoji: "⚙️", bg: "#FFF1D6", fg: "#8A5A00" },
+  "감전": { emoji: "⚡", bg: "#EDE9FE", fg: "#5B21B6" },
+  "질식": { emoji: "🌫️", bg: "#E1ECFF", fg: "#003594" },
+  "화재·폭발": { emoji: "🔥", bg: "#FFE4D6", fg: "#C2410C" },
+  "기타": { emoji: "⚠️", bg: "#E9EDF3", fg: "#475467" },
 };
 
 export function accidentTypePill(type) {
   const t = String(type || "기타").trim() || "기타";
   const st = DISASTER_TYPE_STYLE[t] || DISASTER_TYPE_STYLE["기타"];
-  return el("span", { class: `pill ${st.cls} disaster-type-pill`, text: `${st.emoji} ${t}` });
+  return el("span", {
+    class: "pill disaster-type-pill", text: `${st.emoji} ${t}`,
+    style: { backgroundColor: st.bg, color: st.fg },
+  });
 }
 
 /* ---------------- 중대재해 카드 1건 ---------------- */
