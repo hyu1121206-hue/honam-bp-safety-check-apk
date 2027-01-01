@@ -146,6 +146,22 @@ def main() -> int:
         print("recreate schedule (same id, new time):", sched_id, new_time, st, "" if st == 200 else res)
         return 0
 
+    if mode == "submit_current":
+        # v1.2.18 양성 테스트: recreate 로 만든 현재 회차(같은 legacy ID)에 submittedAt=지금 제출 1건 → 정상으로 ✅ 완료 붙어야 함
+        date, time_str = sys.argv[2], sys.argv[3]
+        sched_id = f"{BRANCH_ID}_{date}"
+        sub_id = f"{BRANCH_ID}_{date}_{VEHICLE_ID}"
+        now_ms = int(time.time() * 1000)
+        st, res = call("PATCH", f"{BASE}/submissions/{urllib.parse.quote(sub_id, safe='')}", token, {"fields": {
+            "branchId": s(BRANCH_ID), "vehicleId": s(VEHICLE_ID), "callsign": s("999호"), "driverName": s("홍길동"),
+            "date": s(date), "safetyMessages": s_arr(MESSAGES), "checkedMessageIndices": i_arr(list(range(len(MESSAGES)))),
+            "checkedItemIds": s_arr(["item1"]), "checkedItems": s_arr(["음주·숙취 없음 확인", "차량 외관·타이어·등화·브레이크 점검"]),
+            "safetyMessageChecked": b(True), "confirmText": s("확인완료"), "scheduledTime": s(time_str),
+            "scheduleId": s(sched_id), "submittedAt": i(now_ms), "weather": s("흐림"), "workerName": s("김철수"), "memo": s("새 회차 제출"),
+        }})
+        print("seed current-round submission:", sub_id, time_str, st, "" if st == 200 else res)
+        return 0
+
     if mode == "show":
         st, doc = call("GET", f"{BASE}/vehicles/{VEHICLE_ID}", token)
         f = doc.get("fields", {}) if isinstance(doc, dict) else {}
