@@ -10,7 +10,7 @@ import {
 import * as core from "./core.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { branchRoundSummary, branchStatusBadge, roundStatusSummary, roundsOfVehicle } from "./rounds.js";
-import { buildVehicleCardSections } from "./vehiclecard.js";
+import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclecard.js";
 import { renderChecklistEditor } from "./checklist.js";
 import { renderSecurityBlocksTab, renderSecurityAdminTab } from "./security.js";
 import { openSendLinkModal, buildManagerMessage, buildHqMessage } from "./messages.js";
@@ -315,6 +315,17 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
     );
     sum.appendChild(el("div", { class: "mt10" }, [csvBlock(activeBranches, activeVehicles)]));
     rootEl.appendChild(sum);
+
+    // v1.2.21: 차량 카드 컴팩트 아코디언 — 기본 접힘 요약 · [전체 펼치기]/[전체 접기]
+    if (activeVehicles.length) {
+      rootEl.appendChild(el("div", { class: "row row-between", style: { marginBottom: "8px" } }, [
+        el("span", { class: "small muted", text: "차량 카드 ▼ 상세" }),
+        el("div", { class: "row" }, [
+          button("전체 펼치기", () => { setAllVehicleCardsExpanded(activeVehicles.map((v) => v.id), true); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
+          button("전체 접기", () => { setAllVehicleCardsExpanded(activeVehicles.map((v) => v.id), false); render(); }, "outline", { class: "btn btn-outline btn-sm" }),
+        ]),
+      ]));
+    }
 
     if (!activeBranches.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 지사가 없습니다. [지사·소팀장] 탭에서 먼저 등록하세요." }));
 

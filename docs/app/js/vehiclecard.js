@@ -1,14 +1,71 @@
 // v1.2.8: 관리자 현황(마스터·본부) · 소팀장 오늘 현황 공용 — 차량 카드 항목별 구역 분리
 //  ① 헤더(호출부호 + 가입·로그인 배지 + 우측 [로그인 기록]/[전화]) ② 안전메시지 체크(별도 박스 · MM-DD HH:mm 칩 · 초까지 제출 시각)
 //  ③ 정기점검 3종(3등분 그리드 · 클릭 시 상세 모달) ④ 안전뉴스(배지 + 최근 시청 한 줄 말줄임) ⑤ 마지막 제출 정보(제출 시각 초까지 + 날씨 태그)
+//
+// v1.2.21: 컴팩트 아코디언 — 기본은 접힘(요약 2줄)이라 1화면에 차량 여러 대가 한눈에 들어옵니다.
+//  · 1줄: 호출부호(굵게) + 핵심 상태 배지(제출 완료/미제출 N회/발송 전/발송 알림 없음 …) + [🔔 재로그인](미로그인 차량) + 📞 + ▼/▲
+//  · 2줄: 요약 칩 2개 — 정기점검 X/3(불량 있으면 강조) · 뉴스 X/4(미시청이면 '뉴스 미시청')  + 권한 경고 칩(알림 꺼짐 / GPS 꺼짐 — 문제 있을 때만)
+//  · ▼(▲) 를 누르면 기존 상세(가입·로그인·기기 배지, 최근 접속, 통화번호, 회차별 체크, 정기점검 3종, 안전뉴스, 마지막 제출,
+//    [로그인 기록]·[기기 초기화]·[재로그인 알림], 권한 상태)가 전부 펼쳐집니다.
+//  · 펼침 상태는 모듈 메모리(expandedVehicleIds)에 기억되어 실시간 갱신·재렌더에도 유지됩니다.
+//  · [전체 펼치기]/[전체 접기] 는 manager.js · admin.js 에서 setAllVehicleCardsExpanded() 로 제어합니다.
 import {
   el, Pill, showModal, formatClock, formatStampSec, photoSrc, vehicleTitle, prettyPhone, callPhoneOf,
-  newsViewBadge, newsViewRecentLine,
+  newsViewBadge, newsViewRecentLine, newsViewDistinct, toast, copyText,
 } from "./util.js";
+import { NEWS_VIEW_TARGET } from "./config.js";
 import * as core from "./core.js";
 import { buildRoundBadges, vehicleStatusBadge, roundsOfVehicle } from "./rounds.js";
-import { buildVehicleInspectionBadges } from "./inspection.js";
+import { buildVehicleInspectionBadges, vehicleInspectionStatuses } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
+
+/* ======================= v1.2.21: 펼침 상태(아코디언) ======================= */
+const expandedVehicleIds = new Set();
+
+/** 해당 차량 카드가 펼쳐져 있는지 */
+export function isVehicleCardExpanded(vehicleId) {
+  return expandedVehicleIds.has(vehicleId);
+}
+/** 차량 카드 하나만 펼치기/접기 */
+export function setVehicleCardExpanded(vehicleId, expanded) {
+  if (!vehicleId) return;
+  if (expanded) expandedVehicleIds.add(vehicleId);
+  else expandedVehicleIds.delete(vehicleId);
+}
+/** 여러 차량 카드 전체 펼치기(true) / 전체 접기(false) — [전체 펼치기]/[전체 접기] 버튼용 */
+export function setAllVehicleCardsExpanded(vehicleIds, expanded) {
+  for (const id of vehicleIds || []) {
+    if (!id) continue;
+    if (expanded) expandedVehicleIds.add(id);
+    else expandedVehicleIds.delete(id);
+  }
+}
+
+/* ======================= v1.2.21: 권한 상태(알림·GPS) ======================= */
+/** 켜져 있지 않은 권한만 경고 칩으로 — 기록이 없는(구버전) 차량은 표시하지 않습니다. */
+export function permissionWarnings(vehicle) {
+  const out = [];
+  const np = String((vehicle && vehicle.notificationPermission) || "");
+  const lp = String((vehicle && vehicle.locationPermission) || "");
+  if (np === "denied" || np === "default") out.push({ key: "noti", text: "알림 꺼짐" });
+  if (lp === "prompt" || lp === "denied") out.push({ key: "gps", text: "GPS 꺼짐" });
+  return out;
+}
+/** 펼침 상태 '권한 상태' 줄 — 알림: 허용 ✅ / 꺼짐 ❌ / 미설정 · GPS: 허용 ✅ / 꺼짐 ❌ / 미설정 */
+export function permissionStateText(vehicle) {
+  const np = String((vehicle && vehicle.notificationPermission) || "");
+  const lp = String((vehicle && vehicle.locationPermission) || "");
+  const nTxt = np === "granted" ? "허용 ✅" : np === "denied" ? "꺼짐 ❌" : "미설정";
+  const lTxt = lp === "granted" ? "허용 ✅" : lp === "denied" || lp === "prompt" ? "꺼짐 ❌" : "미설정";
+  return `알림: ${nTxt} · GPS: ${lTxt}`;
+}
+export const PERMISSION_GUIDE_TEXT = [
+  "[호남안전ON] 알림·위치 허용 방법",
+  "· 알림: 브라우저 주소창 왼쪽 자물쇠(또는 ⋮ 메뉴) → 사이트 설정 → 알림 → 허용",
+  "  (아이폰은 설정 앱 → 알림 → 호남안전ON → 알림 허용)",
+  "· 위치(GPS): 설정 앱 → 위치 → 이 브라우저(호남안전ON) → 허용",
+  "두 항목을 모두 허용해야 안전 알림과 현재 위치 날씨를 받을 수 있습니다.",
+].join("\n");
 
 /** 예정/발송/확인(앱 열기) 시각 — 안전메시지 체크 구역 한 줄 서브 정보 */
 export function buildScheduleSubInfo(schedules, vehicle, receipt) {
@@ -31,51 +88,145 @@ export function buildScheduleSubInfo(schedules, vehicle, receipt) {
 }
 
 /**
- * 차량 카드 본문(헤더 + ②~⑤ 구역)을 만들어 반환합니다.
- * opts: { branchId, date, branchName, schedules, submissions(이 차량 제출 전체), receipt, newsView, inspections }
+ * v1.2.21: 접힘(요약) 상태에 쓰는 값 계산 — 상태 배지 · 정기점검 X/3 · 뉴스 X/4 · 권한 경고.
+ * opts: { branchId, date, schedules, submissions, receipt, newsView, inspections }
+ */
+export function vehicleCardSummary(vehicle, opts = {}) {
+  const { branchId, date, schedules = [], submissions = [], receipt = null, newsView = null, inspections = [] } = opts;
+  const subs = submissions || [];
+  const status = vehicleStatusBadge(vehicle, { branchId, date, schedules, submissions: subs, receipt });
+  const sts = vehicleInspectionStatuses(inspections || []);
+  const inspDone = sts.filter((s) => s.status === "done").length;
+  const inspIssue = sts.some((s) => s.status === "issue");
+  const newsCount = newsView && newsView.viewCount > 0 ? newsView.viewCount : 0;
+  const newsDistinct = newsCount ? newsViewDistinct(newsView) : 0;
+  return {
+    status, inspDone, inspIssue, inspTotal: sts.length,
+    newsCount, newsDistinct, newsTarget: NEWS_VIEW_TARGET,
+    permWarnings: permissionWarnings(vehicle),
+  };
+}
+
+/**
+ * 차량 카드 (v1.2.21 컴팩트 아코디언).
+ * opts: { branchId, date, branchName, schedules, submissions(이 차량 제출 전체), receipt, newsView, inspections, onResetDevice }
  */
 export function buildVehicleCardSections(vehicle, {
   branchId, date, branchName = "", schedules = [], submissions = [], receipt = null, newsView = null, inspections = [],
   // v1.2.20: 소팀장/본부/마스터 [기기 초기화] — 함수를 넘길 때만 버튼 표시
   onResetDevice = null,
 }) {
-  const wrap = el("div", { class: "v-card" });
   const subs = submissions || [];
-  const status = vehicleStatusBadge(vehicle, { branchId, date, schedules, submissions: subs, receipt });
+  const summary = vehicleCardSummary(vehicle, { branchId, date, schedules, submissions: subs, receipt, newsView, inspections });
+  const wrap = el("div", { class: "v-card" });
   // v1.2.11: 삭제된 스케줄에 연결된 제출 흔적은 '마지막 제출'에도 표시하지 않습니다 — 현재 살아 있는 회차의 제출만 사용.
   const liveRounds = roundsOfVehicle(branchId, date, vehicle.id, schedules, subs);
   const liveSubs = liveRounds.map((r) => r.submission).filter(Boolean);
   // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 마지막 제출 구역도 '미제출' 대신 '발송 알림 없음'으로 안내
   const hasScheduleToday = liveRounds.length > 0;
 
-  // ---- ① 헤더 줄: [호출부호] + 가입·로그인 배지 + 우측 상태 배지 · [로그인 기록] · [전화] ----
-  const main = el("div", { class: "v-head-main" }, [
-    el("strong", { class: "v-title", text: vehicleTitle(vehicle) }),
-    el("div", { class: "v-pills" }, [vehicleJoinPill(vehicle), vehicleLoginPill(vehicle), vehicleDevicePill(vehicle)]),
-  ]);
-  const loginMeta = vehicleLoginMeta(vehicle);
-  if (loginMeta) main.appendChild(el("div", { class: "v-meta", text: loginMeta }));
-  // v1.2.18: 통화 가능 번호(contactPhone)가 등록돼 있으면 한눈에 구분 표시 + 📞 전화 버튼은 그 번호로 연결
-  if (vehicle.contactPhone) main.appendChild(el("div", { class: "v-meta v-call", text: "통화: " + prettyPhone(vehicle.contactPhone) }));
-  const side = el("div", { class: "v-head-side" }, [
-    el("span", { class: `pill ${status.cls}`, text: status.text }),
-    el("div", { class: "v-actions" }, [
-      loginLogButton(vehicle, branchId, { class: "btn btn-outline btn-sm" }),
-      // v1.2.20: 1차량 = 1기기 잠금 — 본부/마스터도 현황 카드에서 기기 고정을 초기화할 수 있습니다.
-      onResetDevice ? el("button", {
-        type: "button", class: "btn btn-outline btn-sm", text: "기기 초기화", disabled: !vehicle.boundDeviceId,
-        on: { click: () => onResetDevice(vehicle) },
-      }) : null,
-      el("a", {
-        class: "icon-btn", href: `tel:${callPhoneOf(vehicle)}`, text: "📞",
-        "aria-label": `${vehicleTitle(vehicle)} 전화`, title: vehicle.contactPhone ? "전화 (통화 가능 번호)" : "전화",
-      }),
+  /* ---- [재로그인 알림] — 로그아웃된 차량에 재로그인 안내 푸시 1회 예약 ---- */
+  const sendReloginNotice = async () => {
+    if (!vehicle.fcmToken) { toast("푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.", "info"); return; }
+    const r = await core.requestReloginNotice(vehicle.id);
+    if (r.ok) toast("재로그인 푸시 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.", "ok");
+    else toast(r.message || "재로그인 알림을 예약하지 못했습니다.", "error");
+  };
+
+  /* ======================= 접힘(요약) 2줄 ======================= */
+  let expanded = isVehicleCardExpanded(vehicle.id);
+  const detail = el("div", { class: "v-detail", hidden: !expanded });
+  const arrow = el("span", { class: "v-toggle-arrow", text: expanded ? "▲" : "▼", "aria-hidden": "true" });
+  const toggleBtn = el("button", {
+    type: "button", class: "v-toggle", "aria-expanded": expanded ? "true" : "false",
+    "aria-label": `${vehicleTitle(vehicle)} ${expanded ? "상세 접기" : "상세 펼치기"}`,
+    on: { click: (e) => {
+      e.stopPropagation();
+      expanded = !expanded;
+      setVehicleCardExpanded(vehicle.id, expanded);
+      detail.hidden = !expanded;
+      wrap.classList.toggle("expanded", expanded);
+      toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", `${vehicleTitle(vehicle)} ${expanded ? "상세 접기" : "상세 펼치기"}`);
+      arrow.textContent = expanded ? "▲" : "▼";
+    } },
+  }, [arrow]);
+
+  const actions = el("div", { class: "v-c-actions" });
+  // v1.2.21: 로그아웃된 차량(isLoggedIn=false)만 [재로그인 알림] 표시 — fcmToken 이 없으면 버튼 대신 펼침 상태에서 안내
+  if (!vehicle.isLoggedIn && vehicle.fcmToken) {
+    actions.appendChild(el("button", {
+      type: "button", class: "v-relogin-mini", text: "🔔 재로그인", title: "재로그인 알림 보내기",
+      "aria-label": `${vehicleTitle(vehicle)} 재로그인 알림 보내기`,
+      on: { click: (e) => { e.stopPropagation(); sendReloginNotice(); } },
+    }));
+  }
+  actions.appendChild(el("a", {
+    class: "icon-btn", href: `tel:${callPhoneOf(vehicle)}`, text: "📞",
+    "aria-label": `${vehicleTitle(vehicle)} 전화`, title: vehicle.contactPhone ? "전화 (통화 가능 번호)" : "전화",
+  }));
+  actions.appendChild(toggleBtn);
+
+  const row1 = el("div", { class: "v-c-row" }, [
+    el("div", { class: "v-c-main" }, [
+      el("strong", { class: "v-c-title v-ellipsis", text: vehicleTitle(vehicle) }),
+      el("span", { class: `pill ${summary.status.cls} v-c-badge`, text: summary.status.text }),
     ]),
+    actions,
   ]);
-  wrap.appendChild(el("div", { class: "v-head" }, [main, side]));
+  wrap.appendChild(row1);
+
+  // ---- 2줄: 요약 칩 (정기점검 X/3 · 뉴스 X/4 · 권한 경고) ----
+  const row2 = el("div", { class: "v-c-chips" });
+  const inspCls = summary.inspIssue ? "pill-red" : (summary.inspTotal > 0 && summary.inspDone >= summary.inspTotal ? "pill-green" : "pill-gray");
+  row2.appendChild(el("span", {
+    class: `pill v-chip ${inspCls}`,
+    text: summary.inspIssue ? `정기점검 불량 ⚠ (${summary.inspDone}/${summary.inspTotal})` : `정기점검 ${summary.inspDone}/${summary.inspTotal}`,
+  }));
+  const newsCls = !summary.newsCount ? "pill-gray" : (summary.newsDistinct >= summary.newsTarget ? "pill-green" : "pill-blue");
+  row2.appendChild(el("span", {
+    class: `pill v-chip ${newsCls}`,
+    text: !summary.newsCount ? "뉴스 미시청" : `뉴스 ${summary.newsDistinct}/${summary.newsTarget}`,
+  }));
+  for (const w of summary.permWarnings) {
+    row2.appendChild(el("span", { class: "pill v-chip pill-red v-perm-warn", text: `⚠ ${w.text}` }));
+  }
+  wrap.appendChild(row2);
+
+  /* ======================= 펼침(상세) ======================= */
+  // ---- ① 상세 헤더: 가입·로그인·기기 배지 · 최근 접속 · 통화번호 · [로그인 기록]/[기기 초기화] ----
+  detail.appendChild(el("div", { class: "v-d-head" }, [
+    el("div", { class: "v-pills" }, [vehicleJoinPill(vehicle), vehicleLoginPill(vehicle), vehicleDevicePill(vehicle)]),
+  ]));
+  const loginMeta = vehicleLoginMeta(vehicle);
+  if (loginMeta) detail.appendChild(el("div", { class: "v-meta v-d-meta", text: loginMeta }));
+  // v1.2.18: 통화 가능 번호(contactPhone)가 등록돼 있으면 한눈에 구분 표시 + 📞 전화 버튼은 그 번호로 연결
+  if (vehicle.contactPhone) detail.appendChild(el("div", { class: "v-meta v-call v-d-meta", text: "통화: " + prettyPhone(vehicle.contactPhone) }));
+
+  // ---- v1.2.21: 권한 상태 줄 (알림 · GPS) ----
+  const permBox = el("div", { class: "v-section v-perm-section" });
+  permBox.appendChild(el("div", { class: "v-section-head" }, [
+    el("span", { class: "v-section-label", text: "권한 상태" }),
+    el("span", { class: `small ${summary.permWarnings.length ? "" : "muted"}`, style: summary.permWarnings.length ? { color: "var(--red)", fontWeight: "800" } : {}, text: permissionStateText(vehicle) }),
+  ]));
+  if (vehicle.permissionsUpdatedAt) {
+    permBox.appendChild(el("div", { class: "small muted", text: "차량 기기 확인 " + formatStampSec(vehicle.permissionsUpdatedAt) }));
+  } else {
+    permBox.appendChild(el("div", { class: "small muted", text: "아직 차량 기기에서 권한 정보를 보내지 않았습니다(구버전 앱이거나 로그인 전)." }));
+  }
+  const notiOff = summary.permWarnings.some((w) => w.key === "noti");
+  if (summary.permWarnings.length) {
+    permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" },
+      text: notiOff ? "알림이 꺼져 있으면 안전 알림 푸시를 받을 수 없습니다. 아래 안내를 복사해 보내거나 📞 전화로 켜 달라고 요청하세요." : "위치(GPS)가 꺼져 있으면 현재 위치 날씨를 받을 수 없습니다. 아래 안내를 복사해 보내 주세요." }));
+    permBox.appendChild(el("div", { class: "row row-wrap mt6" }, [
+      el("button", { type: "button", class: "btn btn-outline btn-sm", text: "권한 켜기 안내 복사", on: { click: () => copyText("권한 켜기 안내", PERMISSION_GUIDE_TEXT) } }),
+      el("a", { class: "btn btn-outline btn-sm", href: `tel:${callPhoneOf(vehicle)}`, text: "📞 전화" }),
+    ]));
+  }
+  detail.appendChild(permBox);
 
   // ---- ② 안전메시지 체크 구역 (별도 박스 · MM-DD HH:mm 칩 · 제출 시각 초까지) ----
-  wrap.appendChild(buildRoundBadges(vehicle, {
+  detail.appendChild(buildRoundBadges(vehicle, {
     branchId, date, schedules, submissions: subs, branchName,
     subInfo: buildScheduleSubInfo(schedules, vehicle, receipt),
   }));
@@ -88,7 +239,7 @@ export function buildVehicleCardSections(vehicle, {
   const inspRow = buildVehicleInspectionBadges(vehicle, inspections || [], { branchName });
   inspRow.classList.add("v-grid3");
   inspSec.appendChild(inspRow);
-  wrap.appendChild(inspSec);
+  detail.appendChild(inspSec);
 
   // ---- ④ 안전뉴스 구역 (별도 라벨 · 배지 + 최근 시청 한 줄 말줄임) ----
   const newsSec = el("div", { class: "v-section" });
@@ -98,7 +249,7 @@ export function buildVehicleCardSections(vehicle, {
   ]));
   const recent = newsViewRecentLine(newsView);
   if (recent) newsSec.appendChild(el("div", { class: "v-subline v-ellipsis", text: recent }));
-  wrap.appendChild(newsSec);
+  detail.appendChild(newsSec);
 
   // ---- ⑤ 마지막 제출 정보 (제출 시각 초까지 + 날씨 태그) ----
   const lastSec = el("div", { class: "v-section v-last" });
@@ -126,7 +277,29 @@ export function buildVehicleCardSections(vehicle, {
   } else {
     lastSec.appendChild(el("div", { class: "v-last-empty", text: `${hasScheduleToday ? "미제출" : "발송 알림 없음"} · ${prettyPhone(vehicle.phone || "")}` }));
   }
-  wrap.appendChild(lastSec);
+  detail.appendChild(lastSec);
 
+  // ---- ⑥ 관리 버튼 줄: [로그인 기록] · [기기 초기화] · [재로그인 알림] ----
+  const manageRow = el("div", { class: "row row-wrap mt6" }, [loginLogButton(vehicle, branchId, { class: "btn btn-outline btn-sm" })]);
+  // v1.2.20: 1차량 = 1기기 잠금 — 본부/마스터도 현황 카드에서 기기 고정을 초기화할 수 있습니다.
+  if (onResetDevice) {
+    manageRow.appendChild(el("button", {
+      type: "button", class: "btn btn-outline btn-sm", text: "기기 초기화", disabled: !vehicle.boundDeviceId,
+      on: { click: () => onResetDevice(vehicle) },
+    }));
+  }
+  if (!vehicle.isLoggedIn) {
+    if (vehicle.fcmToken) {
+      manageRow.appendChild(el("button", {
+        type: "button", class: "btn btn-tonal btn-sm", text: "🔔 재로그인 알림",
+        on: { click: () => sendReloginNotice() },
+      }));
+    } else {
+      manageRow.appendChild(el("span", { class: "small", style: { color: "var(--red)", fontWeight: "700" }, text: "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요." }));
+    }
+  }
+  detail.appendChild(manageRow);
+
+  wrap.appendChild(detail);
   return wrap;
 }

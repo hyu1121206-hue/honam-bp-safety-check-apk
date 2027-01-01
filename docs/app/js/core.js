@@ -154,6 +154,15 @@ export function parseVehicle(id, d) {
     // v1.2.20: 1차량 = 1기기 잠금 — 최초 로그인한 기기의 deviceId (비어 있으면 아직 미연결)
     boundDeviceId: safeStr(d.boundDeviceId) || "",
     boundAt: safeLong(d.boundAt),
+    // v1.2.21: 차량 권한 상태(알림·위치) — 차량 앱이 기록, 관리자 현황 카드에 경고 칩/권한 상태로 표시. 없으면 ""(미기록)
+    notificationPermission: safeStr(d.notificationPermission) || "",
+    locationPermission: safeStr(d.locationPermission) || "",
+    permissionsUpdatedAt: safeLong(d.permissionsUpdatedAt),
+    // v1.2.21: 재로그인 안내 푸시 요청 큐 — 로그아웃/[기기 초기화]/관리자 [재로그인 알림] 시 기록, 푸시 워커가 1회 발송 후 해제
+    reloginNoticePending: safeBool(d.reloginNoticePending) === true,
+    reloginNoticeReason: safeStr(d.reloginNoticeReason) || "",
+    reloginNoticeAt: safeLong(d.reloginNoticeAt),
+    reloginNoticeDeviceId: safeStr(d.reloginNoticeDeviceId) || "",
   };
   v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
   // v1.2.2: 호출부호와 대상자 이름이 같은 경우(예: 590호 [남원] · 590호) 중복 표기 제거 → 한 번만 표시
@@ -792,12 +801,27 @@ function addVehicleLoginLog({ branchId, vehicleId, callsign, action, platform, a
   });
 }
 
+/**
+ * v1.2.21: 재로그인 안내 푸시 요청 필드 — 로그아웃/[기기 초기화]/관리자 [재로그인 알림] 때 기록.
+ *  · fcmToken 이 있는 차량에만 기록합니다(토큰이 없으면 보낼 곳이 없음).
+ *  · reloginNoticeDeviceId = 요청 당시 고정 기기(boundDeviceId) — 새 기기로 바뀐 뒤에는 잘못 쏘지 않도록 워커가 비교합니다.
+ */
+export function reloginNoticePatch(reason, vehicleData) {
+  const d = vehicleData || {};
+  if (!safeStr(d.fcmToken)) return {};
+  return {
+    reloginNoticePending: true, reloginNoticeReason: reason === "reset" || reason === "logout" ? reason : "manual",
+    reloginNoticeAt: Date.now(), reloginNoticeDeviceId: safeStr(d.boundDeviceId) || "",
+  };
+}
 /** 차량 로그아웃 처리 — vehicles/{id}.isLoggedIn=false · lastLogoutAtMs + vehicle_login_logs(logout) */
 async function recordVehicleLogout({ branchId, vehicleId, callsign, platform }) {
   const now = Date.now();
   try {
+    const snap = await getDoc(doc(db, "vehicles", vehicleId)).catch(() => null);
+    const pending = snap && snap.exists() ? reloginNoticePatch("logout", snap.data()) : {};
     await updateDoc(doc(db, "vehicles", vehicleId), {
-      isLoggedIn: false, lastLogoutAtMs: now, updatedAt: serverTimestamp(),
+      isLoggedIn: false, lastLogoutAtMs: now, updatedAt: serverTimestamp(), ...pending,
     });
   } catch {}
   try { await addVehicleLoginLog({ branchId, vehicleId, callsign, action: "logout", platform, atMs: now }); } catch {}
@@ -818,8 +842,10 @@ export async function markVehicleLoggedIn(session) {
     const d = snap.data();
     const now = Date.now();
     const last = safeLong(d.lastLoginAtMs) || 0;
-    if (safeBool(d.isLoggedIn) === true && now - last < 60000) return;
-    const patch = { isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp() };
+    // v1.2.21: 다시 로그인했으면 재로그인 안내 요청을 즉시 해제(대기 중이면 1분 이내라도 해제해야 푸시가 안 나감)
+    const hadPending = safeBool(d.reloginNoticePending) === true;
+    if (safeBool(d.isLoggedIn) === true && now - last < 60000 && !hadPending) return;
+    const patch = { isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp(), reloginNoticePending: false };
     if (!(safeLong(d.joinedAtMs) > 0)) patch.joinedAtMs = now;
     if (!safeStr(d.linkedUid)) patch.linkedUid = session.uid || (auth.currentUser && auth.currentUser.uid) || "";
     if (safeBool(d.registered) !== true) {
@@ -975,6 +1001,8 @@ async function joinVehicleInternal(callSignInput, phoneInput, pinInput, teamInpu
       registered: true, registeredAt: matched.registeredAt || now,
       joinedAtMs: matched.joinedAtMs || now, linkedUid: uid,
       isLoggedIn: true, lastLoginAtMs: now, updatedAt: serverTimestamp(),
+      // v1.2.21: 로그인 성공 → 재로그인 안내 요청 해제
+      reloginNoticePending: false,
     };
     if (bindNow) { patch.boundDeviceId = deviceId; patch.boundAt = now; }
     try {
@@ -1364,9 +1392,46 @@ export async function deleteVehicle(vehicleId) {
 export async function resetVehicleDevice(vehicleId) {
   try {
     if (!vehicleId) throw new Error("차량 정보가 없습니다.");
+    // v1.2.21: [기기 초기화]로 로그인이 해제되면 기존 fcmToken(기존 기기)으로 재로그인 안내 푸시를 1회 예약합니다.
+    const snap = await getDoc(doc(db, "vehicles", vehicleId)).catch(() => null);
+    const pending = snap && snap.exists() ? reloginNoticePatch("reset", snap.data()) : {};
     await updateDoc(doc(db, "vehicles", vehicleId), {
-      boundDeviceId: null, boundAt: null, isLoggedIn: false, lastLogoutAtMs: Date.now(), updatedAt: serverTimestamp(),
+      boundDeviceId: null, boundAt: null, isLoggedIn: false, lastLogoutAtMs: Date.now(), updatedAt: serverTimestamp(), ...pending,
     });
+    return { ok: true, reloginQueued: !!pending.reloginNoticePending };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/**
+ * v1.2.21: 관리자 [재로그인 알림] — 로그아웃된 차량에 재로그인 안내 푸시를 1회 예약합니다.
+ *  · fcmToken 이 없으면 예약하지 않고 noToken=true 를 돌려줍니다(직접 전화/안내 문자 안내용).
+ */
+export async function requestReloginNotice(vehicleId) {
+  try {
+    if (!vehicleId) throw new Error("차량 정보가 없습니다.");
+    const snap = await getDoc(doc(db, "vehicles", vehicleId));
+    if (!snap.exists()) throw new Error("차량 정보를 찾을 수 없습니다.");
+    const d = snap.data();
+    if (!safeStr(d.fcmToken)) return { ok: false, noToken: true, message: "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요." };
+    if (safeBool(d.isLoggedIn) === true) return { ok: false, alreadyLoggedIn: true, message: "이 차량은 지금 로그인 상태입니다." };
+    await updateDoc(doc(db, "vehicles", vehicleId), {
+      ...reloginNoticePatch("manual", d), updatedAt: serverTimestamp(),
+    });
+    return { ok: true, queued: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/**
+ * v1.2.21: 차량 권한 상태(알림·위치) 기록 — 차량 앱(웹)이 로그인·홈 진입·권한 변경 시 호출합니다.
+ *  notificationPermission: "granted" | "denied" | "default"  ·  locationPermission: "granted" | "denied" | "prompt"
+ */
+export async function updateVehiclePermissions(vehicleId, { notificationPermission, locationPermission } = {}) {
+  try {
+    if (!vehicleId) return { ok: false };
+    const patch = { permissionsUpdatedAt: Date.now(), updatedAt: serverTimestamp() };
+    if (notificationPermission) patch.notificationPermission = String(notificationPermission);
+    if (locationPermission) patch.locationPermission = String(locationPermission);
+    await updateDoc(doc(db, "vehicles", vehicleId), patch);
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -1385,6 +1450,13 @@ export async function saveTemplate(itemId, textInput, order, active) {
     const data = { text, order: Number(order) || 0, active: !!active, updatedAt: serverTimestamp() };
     if (isNew) data.createdAt = serverTimestamp();
     await setDoc(ref, data, { merge: true });
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+export async function deleteTemplate(itemId) {
+  try {
+    if (!itemId) throw new Error("삭제할 항목이 없습니다.");
+    await deleteDoc(doc(db, "checklist_templates", itemId));
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }

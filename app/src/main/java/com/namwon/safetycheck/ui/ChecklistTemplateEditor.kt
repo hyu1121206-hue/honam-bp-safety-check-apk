@@ -60,6 +60,8 @@ fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null
     var info by remember { mutableStateOf<String?>(null) }
     var showNew by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ChecklistItem?>(null) }
+    // v1.2.21: 점검 관리 항목 [삭제] — 확인 다이얼로그 대상
+    var deleteTarget by remember { mutableStateOf<ChecklistItem?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
@@ -84,7 +86,7 @@ fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "차량이 매일 체크하는 체크리스트 문항을 추가·수정·비활성화(숨김)합니다. 모든 지사·차량에 공통 적용됩니다.",
+                    "차량이 매일 체크하는 체크리스트 문항을 추가·수정·삭제·비활성화(숨김)합니다. 모든 지사·차량에 공통 적용됩니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -147,10 +149,33 @@ fun ChecklistTemplateEditor(repo: SafetyRepository, onlyBranchId: String? = null
                                 .onFailure { message = it.message ?: "변경 실패" }
                         }
                     }) { Text(if (item.active) "비활성화" else "다시 사용") }
+                    // v1.2.21: 점검 관리 항목 [삭제] — 확인 다이얼로그 후 완전 삭제(과거 제출 기록은 스냅샷이라 영향 없음)
+                    TextButton(onClick = { deleteTarget = item }) { Text("삭제", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    // v1.2.21: 점검 항목 삭제 확인 팝업
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("점검 항목 삭제") },
+            text = { Text("'${target.order}. ${target.text}' 항목을 삭제할까요?\n삭제해도 이미 제출된 과거 점검 기록은 그대로 남습니다.") },
+            confirmButton = {
+                Button(onClick = {
+                    val t = target
+                    deleteTarget = null
+                    scope.launch {
+                        repo.deleteTemplate(t.id)
+                            .onSuccess { message = null; info = "점검 항목을 삭제했습니다."; reloadKey++ }
+                            .onFailure { message = it.message ?: "삭제 실패"; info = null }
+                    }
+                }) { Text("삭제", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("취소") } },
+        )
     }
 
     if (showNew) {

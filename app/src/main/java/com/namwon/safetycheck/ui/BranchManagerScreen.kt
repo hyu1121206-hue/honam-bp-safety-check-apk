@@ -516,6 +516,9 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
+    // v1.2.21: 컴팩트 아코디언 — 펼친 차량 ID 집합(기본 모두 접힘) + 안내 배너(재로그인 알림 예약 등)
+    var expandedVehicleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var info by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
     // v1.2.2: [로그인 기록] 팝업 대상 차량
@@ -617,6 +620,7 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             IconButton(onClick = { reloadKey++ }) { Icon(Icons.Default.Refresh, contentDescription = "새로고침") }
         }
         MessageBanner(message)
+        MessageBanner(info, isError = false)
         if (loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
@@ -767,10 +771,27 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             EmptyHint("등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요.")
         }
 
+        // v1.2.21: 컴팩트 아코디언 — 기본 접힘(요약 2줄) · [전체 펼치기]/[전체 접기]
+        if (sortedVehicles.isNotEmpty()) {
+            val allExpanded = sortedVehicles.all { it.id in expandedVehicleIds }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text(
+                    "차량 카드 — 접힌 요약 · ▼ 누르면 상세",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = {
+                    expandedVehicleIds = if (allExpanded) emptySet() else sortedVehicles.map { it.id }.toSet()
+                }) { Text(if (allExpanded) "전체 접기" else "전체 펼치기") }
+            }
+        }
+
         sortedVehicles.forEach { v ->
             Spacer(Modifier.height(8.dp))
             SectionCard {
                 // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
+                // v1.2.21: 기본 접힘(컴팩트) · ▼/▲ 토글로 상세 펼침
                 VehicleCardSections(
                     repo = repo,
                     branchId = branchId,
@@ -784,6 +805,11 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                     inspections = inspections.filter { it.vehicleId == v.id },
                     onLoginLog = { logTarget = v },
                     onPhotoZoom = { zoomPhoto = it },
+                    expanded = v.id in expandedVehicleIds,
+                    onToggle = {
+                        expandedVehicleIds = if (v.id in expandedVehicleIds) expandedVehicleIds - v.id else expandedVehicleIds + v.id
+                    },
+                    onReloginNotice = { ok, text -> info = text; message = null },
                 )
             }
         }

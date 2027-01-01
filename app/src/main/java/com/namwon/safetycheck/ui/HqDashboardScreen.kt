@@ -173,6 +173,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var accordionInit by remember { mutableStateOf(false) }
     // v1.2.9: 실시간 조회 절약 모드 (system_config/security_policy.economyMode · 없으면 기본 ON)
     var economyMode by remember { mutableStateOf(true) }
+    // v1.2.21: 컴팩트 아코디언 — 펼친 차량 ID 집합 (기본 모두 접힘 · 요약 2줄)
+    var expandedVehicleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(Unit) {
         runCatching {
@@ -316,6 +318,22 @@ fun HqOverviewTab(repo: SafetyRepository) {
                 OutlinedButton(onClick = {
                     collapsedBranches = if (allCollapsed) emptySet() else allActiveBranches.map { it.id }.toSet()
                 }) { Text(if (allCollapsed) "전체 펼치기" else "전체 접기") }
+            }
+        }
+        // v1.2.21: 차량 카드 컴팩트 아코디언 — 기본 접힘 요약 · [전체 펼치기]/[전체 접기]
+        if (activeVehicles.isNotEmpty()) {
+            val allVehiclesExpanded = activeVehicles.all { it.id in expandedVehicleIds }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "차량 카드 — 접힌 요약 · ▼ 누르면 상세",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = {
+                    expandedVehicleIds = if (allVehiclesExpanded) emptySet() else activeVehicles.map { it.id }.toSet()
+                }) { Text(if (allVehiclesExpanded) "전체 접기" else "전체 펼치기") }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -542,6 +560,12 @@ fun HqOverviewTab(repo: SafetyRepository) {
                             onPhotoZoom = { zoomPhoto = it },
                             // v1.2.20: 현황 차량 카드에서 본부/마스터도 [기기 초기화] 가능
                             onResetDevice = { resetTarget = v },
+                            // v1.2.21: 컴팩트 아코디언(기본 접힘) · [재로그인 알림] 결과 안내
+                            expanded = v.id in expandedVehicleIds,
+                            onToggle = {
+                                expandedVehicleIds = if (v.id in expandedVehicleIds) expandedVehicleIds - v.id else expandedVehicleIds + v.id
+                            },
+                            onReloginNotice = { ok, text -> if (ok) { info = text; message = null } else { message = text; info = null } },
                         )
                     }
                 }

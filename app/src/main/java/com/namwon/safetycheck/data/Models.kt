@@ -300,7 +300,25 @@ data class Vehicle(
     /** v1.2.20: 1차량 = 1기기 잠금 — 최초 로그인한 기기의 deviceId(비어 있으면 아직 미연결) */
     val boundDeviceId: String = "",
     val boundAt: Long? = null,
+    /** v1.2.21: 차량 권한 상태 — 알림("granted"|"denied"|"default") · 위치("granted"|"denied"|"prompt") · 빈 문자열이면 아직 기록 전 */
+    val notificationPermission: String = "",
+    val locationPermission: String = "",
+    val permissionsUpdatedAt: Long? = null,
+    /** v1.2.21: 재로그인 안내 푸시 요청 큐 — 로그아웃/[기기 초기화]/관리자 [재로그인 알림] 시 기록 */
+    val reloginNoticePending: Boolean = false,
+    val reloginNoticeReason: String = "",
+    val reloginNoticeAt: Long? = null,
+    val reloginNoticeDeviceId: String = "",
 ) {
+    /** v1.2.21: 푸시 토큰 보유 여부 — 재로그인 알림을 예약할 수 있는지 */
+    val hasFcmToken: Boolean get() = !fcmToken.isNullOrBlank()
+
+    /** v1.2.21: 접힘 카드에 표시할 권한 경고 칩 — 기록 전(빈 값)은 표시하지 않음 */
+    val permissionWarnings: List<String>
+        get() = buildList {
+            if (notificationPermission == "denied" || notificationPermission == "default") add("알림 꺼짐")
+            if (locationPermission == "denied" || locationPermission == "prompt") add("GPS 꺼짐")
+        }
     /** v1.2.20: 다른 기기에 고정되어 이 기기로는 로그인·사용할 수 없는 상태인지 (웹 isVehicleDeviceLocked 와 동일) */
     fun isDeviceLockedBy(currentDeviceId: String): Boolean {
         val bound = boundDeviceId.trim()
@@ -368,6 +386,14 @@ data class Vehicle(
                 // v1.2.20: 1차량 = 1기기 잠금
                 boundDeviceId = doc.safeString("boundDeviceId") ?: "",
                 boundAt = doc.safeLong("boundAt"),
+                // v1.2.21: 권한 상태(알림·GPS) + 재로그인 안내 요청 큐
+                notificationPermission = doc.safeString("notificationPermission") ?: "",
+                locationPermission = doc.safeString("locationPermission") ?: "",
+                permissionsUpdatedAt = doc.safeLong("permissionsUpdatedAt"),
+                reloginNoticePending = doc.safeBool("reloginNoticePending") ?: false,
+                reloginNoticeReason = doc.safeString("reloginNoticeReason") ?: "",
+                reloginNoticeAt = doc.safeLong("reloginNoticeAt"),
+                reloginNoticeDeviceId = doc.safeString("reloginNoticeDeviceId") ?: "",
             )
         }
     }

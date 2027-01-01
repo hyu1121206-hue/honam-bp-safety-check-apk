@@ -521,6 +521,8 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "isLoggedIn" to true,
                 "lastLoginAtMs" to now,
                 "updatedAt" to FieldValue.serverTimestamp(),
+                // v1.2.21: 로그인 성공 → 재로그인 안내 요청 해제
+                "reloginNoticePending" to false,
             )
             if (!token.isNullOrBlank()) updates["fcmToken"] = token
             // v1.2.20: 처음 로그인하는 기기 1대를 이 차량에 고정(boundDeviceId · boundAt) — 이후 다른 기기 로그인은 차단
@@ -704,11 +706,19 @@ class SafetyRepository(private val appContext: Context? = null) {
     private suspend fun recordVehicleLogout(branchId: String, vehicleId: String, callsign: String, platform: String) {
         val now = System.currentTimeMillis()
         runCatching {
-            col("vehicles").document(vehicleId).update(
-                mapOf(
-                    "isLoggedIn" to false, "lastLogoutAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+            // v1.2.21: fcmToken 이 남아 있는 차량은 재로그인 안내 푸시를 1회 예약합니다(기존 기기 토큰으로 발송)
+            val doc = runCatching { col("vehicles").document(vehicleId).get().await() }.getOrNull()
+            val d: Map<String, Any> = if (doc != null && doc.exists()) (doc.data ?: emptyMap()) else emptyMap()
+            val patch = mutableMapOf<String, Any>(
+                "isLoggedIn" to false, "lastLogoutAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!(d["fcmToken"] as? String).isNullOrBlank()) {
+                patch["reloginNoticePending"] = true
+                patch["reloginNoticeReason"] = "logout"
+                patch["reloginNoticeAt"] = now
+                patch["reloginNoticeDeviceId"] = (d["boundDeviceId"] as? String) ?: ""
+            }
+            col("vehicles").document(vehicleId).update(patch).await()
         }
         runCatching {
             col("vehicle_login_logs").add(
@@ -735,9 +745,12 @@ class SafetyRepository(private val appContext: Context? = null) {
             if (!d.exists()) return
             val now = System.currentTimeMillis()
             val last = d.safeLong("lastLoginAtMs") ?: 0L
-            if (d.safeBool("isLoggedIn") == true && now - last < 60_000L) return
+            // v1.2.21: 재로그인 안내 요청이 남아 있으면 1분 이내라도 즉시 해제(요청이 대기 중이면 푸시가 나가면 안 됨)
+            val hadPending = d.safeBool("reloginNoticePending") == true
+            if (d.safeBool("isLoggedIn") == true && now - last < 60_000L && !hadPending) return
             val patch = mutableMapOf<String, Any>(
                 "isLoggedIn" to true, "lastLoginAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
+                "reloginNoticePending" to false,
             )
             if ((d.safeLong("joinedAtMs") ?: 0L) <= 0L) patch["joinedAtMs"] = now
             if (d.safeString("linkedUid").isNullOrBlank()) patch["linkedUid"] = session.uid
@@ -1291,17 +1304,64 @@ class SafetyRepository(private val appContext: Context? = null) {
      */
     suspend fun resetVehicleDevice(vehicleId: String): Result<Unit> = runCatching {
         if (vehicleId.isBlank()) error("차량 정보가 없습니다.")
+        // v1.2.21: [기기 초기화]로 로그인이 해제되면 기존 fcmToken(기존 기기)으로 재로그인 안내 푸시를 1회 예약합니다.
+        val before = runCatching { col("vehicles").document(vehicleId).get().await() }.getOrNull()
+        val d: Map<String, Any> = if (before != null && before.exists()) (before.data ?: emptyMap()) else emptyMap()
+        val patch = mutableMapOf<String, Any?>(
+            "boundDeviceId" to null,
+            "boundAt" to null,
+            "isLoggedIn" to false,
+            "lastLogoutAtMs" to System.currentTimeMillis(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (!(d["fcmToken"] as? String).isNullOrBlank()) {
+            patch["reloginNoticePending"] = true
+            patch["reloginNoticeReason"] = "reset"
+            patch["reloginNoticeAt"] = System.currentTimeMillis()
+            patch["reloginNoticeDeviceId"] = (d["boundDeviceId"] as? String) ?: ""
+        }
         // update() 는 null 값을 받지 않으므로 set(merge) 로 기록합니다(웹 updateDoc 과 같은 결과: null 로 초기화).
-        col("vehicles").document(vehicleId).set(
-            hashMapOf(
-                "boundDeviceId" to null,
-                "boundAt" to null,
-                "isLoggedIn" to false,
-                "lastLogoutAtMs" to System.currentTimeMillis(),
+        col("vehicles").document(vehicleId).set(patch, SetOptions.merge()).await()
+    }
+
+    /**
+     * v1.2.21: 관리자 [재로그인 알림] — 로그아웃된 차량에 재로그인 안내 푸시를 1회 예약합니다.
+     *  @return true = 예약 완료 · false = fcmToken 없음(직접 전화/안내 문자 필요)
+     */
+    suspend fun requestReloginNotice(vehicleId: String): Result<Boolean> = runCatching {
+        if (vehicleId.isBlank()) error("차량 정보가 없습니다.")
+        val doc = col("vehicles").document(vehicleId).get().await()
+        if (!doc.exists()) error("차량 정보를 찾을 수 없습니다.")
+        val d = doc.data ?: emptyMap()
+        if ((d["fcmToken"] as? String).isNullOrBlank()) return@runCatching false
+        if (doc.safeBool("isLoggedIn") == true) error("이 차량은 지금 로그인 상태입니다.")
+        val now = System.currentTimeMillis()
+        col("vehicles").document(vehicleId).update(
+            mapOf(
+                "reloginNoticePending" to true,
+                "reloginNoticeReason" to "manual",
+                "reloginNoticeAt" to now,
+                "reloginNoticeDeviceId" to ((d["boundDeviceId"] as? String) ?: ""),
                 "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-            SetOptions.merge(),
+            )
         ).await()
+        true
+    }
+
+    /**
+     * v1.2.21: 차량 권한 상태(알림·GPS) 기록 — 차량 앱이 로그인·홈 진입·권한 변경 시 호출합니다.
+     *  notificationPermission: "granted" | "denied" | "default"(웹) / Android 는 granted|denied
+     *  locationPermission: "granted" | "denied" | "prompt"(웹) / Android 는 granted|denied
+     */
+    suspend fun updateVehiclePermissions(vehicleId: String, notificationPermission: String, locationPermission: String): Result<Unit> = runCatching {
+        if (vehicleId.isBlank()) return@runCatching
+        val patch = mutableMapOf<String, Any>(
+            "permissionsUpdatedAt" to System.currentTimeMillis(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (notificationPermission.isNotBlank()) patch["notificationPermission"] = notificationPermission
+        if (locationPermission.isNotBlank()) patch["locationPermission"] = locationPermission
+        col("vehicles").document(vehicleId).update(patch).await()
     }
 
     /** 지사 문서 삭제 (마스터·본부만 가능 · firestore.rules 의 branches delete 권한과 대응) */
@@ -1338,6 +1398,23 @@ class SafetyRepository(private val appContext: Context? = null) {
         )
         if (itemId.isNullOrBlank()) data["createdAt"] = FieldValue.serverTimestamp()
         ref.set(data, SetOptions.merge()).await()
+    }
+
+    /**
+     * v1.2.21: 점검 관리 항목 [삭제] — 항목 문서를 완전히 삭제합니다(마스터·본부·소팀장).
+     *  이미 제출된 과거 기록(submissions.checkedItems 등)은 텍스트 스냅샷이라 영향받지 않습니다.
+     */
+    suspend fun deleteTemplate(itemId: String): Result<Unit> = runCatching {
+        if (itemId.isBlank()) error("삭제할 항목이 없습니다.")
+        try {
+            col("checklist_templates").document(itemId).delete().await()
+        } catch (e: Exception) {
+            val raw = e.message ?: ""
+            error(
+                if (raw.contains("PERMISSION_DENIED", ignoreCase = true)) "권한이 없어 항목을 삭제할 수 없습니다."
+                else raw.ifBlank { "항목을 삭제하지 못했습니다." }
+            )
+        }
     }
 
     suspend fun seedDefaultTemplates(): Result<Unit> = runCatching {

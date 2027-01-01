@@ -458,12 +458,18 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName',
                            'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs',
-                           'boundDeviceId', 'boundAt'])
+                           'boundDeviceId', 'boundAt',
+                           // v1.2.21: 재로그인 안내 요청(로그아웃 시 기록·로그인 시 해제) + 차량 권한 상태(알림·GPS)
+                           'reloginNoticePending', 'reloginNoticeReason', 'reloginNoticeAt', 'reloginNoticeDeviceId',
+                           'notificationPermission', 'locationPermission', 'permissionsUpdatedAt'])
             && (
               // ① 기기 고정 필드를 건드리지 않는 일반 업데이트
               request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['fcmToken', 'updatedAt', 'registered', 'registeredAt', 'workerName',
-                           'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs'])
+                           'joinedAtMs', 'linkedUid', 'isLoggedIn', 'lastLoginAtMs', 'lastLogoutAtMs',
+                           // v1.2.21
+                           'reloginNoticePending', 'reloginNoticeReason', 'reloginNoticeAt', 'reloginNoticeDeviceId',
+                           'notificationPermission', 'locationPermission', 'permissionsUpdatedAt'])
               ||
               // ② 최초 1회 기기 고정 — 기존 boundDeviceId 가 없거나 빈 값일 때만
               ((resource.data.get('boundDeviceId', null) == null || resource.data.get('boundDeviceId', null) == '')
@@ -472,7 +478,20 @@ service cloud.firestore {
                 && request.resource.data.get('boundDeviceId', '').matches('^[A-Za-z0-9._-]{8,64}$')
                 && request.resource.data.get('boundAt', null) is int
                 && request.resource.data.get('boundAt', 0) > 0)
-            ));
+            )
+            // v1.2.21: 차량이 기록하는 권한 상태·재로그인 안내 필드 값 검증
+            && (request.resource.data.get('notificationPermission', null) == null
+                || request.resource.data.notificationPermission in ['granted', 'denied', 'default'])
+            && (request.resource.data.get('locationPermission', null) == null
+                || request.resource.data.locationPermission in ['granted', 'denied', 'prompt'])
+            && (request.resource.data.get('permissionsUpdatedAt', null) == null
+                || (request.resource.data.permissionsUpdatedAt is int && request.resource.data.permissionsUpdatedAt > 0))
+            && (request.resource.data.get('reloginNoticePending', null) == null
+                || request.resource.data.reloginNoticePending is bool)
+            && (request.resource.data.get('reloginNoticeReason', null) == null
+                || request.resource.data.reloginNoticeReason in ['reset', 'logout', 'manual'])
+            && (request.resource.data.get('reloginNoticeAt', null) == null
+                || (request.resource.data.reloginNoticeAt is int && request.resource.data.reloginNoticeAt > 0)));
 
       allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
     }
@@ -506,7 +525,9 @@ service cloud.firestore {
     match /checklist_templates/{itemId} {
       allow get, list: if dataAccessAllowed();
       allow create, update: if dataAccessAllowed() && (isActiveMaster() || isActiveHq() || isActiveManager());
-      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq());
+      // v1.2.21: 점검 관리 항목 [삭제] — 소팀장도 자기 화면에서 추가·수정한 항목을 삭제할 수 있게 허용(수정 권한과 동일 범위).
+      //  과거 제출 문서(submissions.checkedItems 등)는 텍스트 스냅샷이라 항목을 삭제해도 깨지지 않음.
+      allow delete: if dataAccessAllowed() && (isActiveMaster() || isActiveHq() || isActiveManager());
     }
 
     // ---------------- 날짜별 알림 일정 + 안전 문구 ----------------

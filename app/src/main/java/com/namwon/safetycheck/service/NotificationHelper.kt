@@ -82,6 +82,41 @@ object NotificationHelper {
         }
     }
 
+    /**
+     * v1.2.21: 재로그인 안내 알림(포그라운드 수신용) — 일반 채널(safety_daily_check) · 탭하면 앱만 열림(로그인 화면).
+     *  스케줄러(dispatch_pushes.py)의 재로그인 안내 푸시와 같은 제목·본문을 띄웁니다.
+     */
+    fun showReloginNotification(context: Context, title: String, body: String) {
+        if (!canPostNotifications(context)) return
+        createChannel(context)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("type", "relogin")
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID + 1,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setColor(ContextCompat.getColor(context, R.color.brand_navy))
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        val manager = NotificationManagerCompat.from(context)
+        try {
+            manager.notify(NOTIFICATION_ID + 1, notification)
+        } catch (_: SecurityException) {
+            // 알림 권한이 없으면 조용히 무시
+        }
+    }
+
     fun showDailyCheckNotification(
         context: Context,
         date: String?,

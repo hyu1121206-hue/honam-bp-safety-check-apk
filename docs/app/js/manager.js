@@ -16,7 +16,7 @@ import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { roundsOfVehicle, roundStatusSummary } from "./rounds.js";
-import { buildVehicleCardSections } from "./vehiclecard.js";
+import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclecard.js";
 import { renderAdminNewsTab } from "./news.js";
 
 export async function renderManager(root, { session, onLogout }) {
@@ -326,6 +326,14 @@ export async function renderManager(root, { session, onLogout }) {
 
     // v1.2.2: 차량 카드 목록 — vehicles 실시간 구독(onSnapshot)으로 로그인 상태 배지가 새로고침 없이 바로 바뀜
     // v1.2.6: submissions 실시간 구독으로 오늘 현황이 새로고침 없이 즉시 갱신
+    // v1.2.21: 컴팩트 아코디언 — 기본 접힘 요약 · [전체 펼치기]/[전체 접기]
+    host.appendChild(el("div", { class: "row row-between", style: { marginBottom: "8px" } }, [
+      el("span", { class: "small muted", text: "차량 카드 ▼ 상세" }),
+      el("div", { class: "row" }, [
+        button("전체 펼치기", () => { setAllVehicleCardsExpanded(vehicles.map((v) => v.id), true); drawCards(); }, "outline", { class: "btn btn-outline btn-sm" }),
+        button("전체 접기", () => { setAllVehicleCardsExpanded(vehicles.map((v) => v.id), false); drawCards(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      ]),
+    ]));
     const cardsHost = el("div", {});
     host.appendChild(cardsHost);
 

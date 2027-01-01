@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.CancellationSignal
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -84,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.namwon.safetycheck.data.CONFIRM_TEXT
@@ -294,6 +296,18 @@ fun VehicleChecklistScreen(
     //          즉시 강제 로그아웃 + '이미 다른 기기에 연결된 차량입니다...' 안내
     var vehicleRevoked by remember { mutableStateOf(false) }
     val myDeviceId = remember { runCatching { repo.getOrCreateDeviceId() }.getOrDefault("") }
+    // v1.2.21: 차량 권한 상태(알림·GPS) 보고 — 화면을 열 때마다(재조회 포함) 현재 권한을 vehicles 문서에 기록
+    //  관리자 현황 카드의 '알림 꺼짐 / GPS 꺼짐' 경고 칩과 '권한 상태' 줄에 표시됩니다.
+    LaunchedEffect(vehicleId, reloadKey) {
+        val vid = vehicleId ?: return@LaunchedEffect
+        runCatching {
+            repo.updateVehiclePermissions(
+                vehicleId = vid,
+                notificationPermission = currentNotificationPermissionState(context),
+                locationPermission = currentLocationPermissionState(context),
+            )
+        }
+    }
     LaunchedEffect(vehicleId) {
         val vid = vehicleId ?: return@LaunchedEffect
         runCatching {
@@ -1912,4 +1926,22 @@ private fun StationaryConfirmDialog(onPlay: () -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/* ======================= v1.2.21: 차량 권한 상태(알림·GPS) 판정 ======================= */
+
+/** Android 알림 권한 상태 — Android 13+ POST_NOTIFICATIONS 허용 + 시스템 알림 켜짐 → "granted", 아니면 "denied" */
+private fun currentNotificationPermissionState(context: Context): String {
+    val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+    val enabled = runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(false)
+    return if (runtimeGranted && enabled) "granted" else "denied"
+}
+
+/** Android 위치 권한 상태 — 정확/대략 위치 중 하나라도 허용이면 "granted", 아니면 "denied" */
+private fun currentLocationPermissionState(context: Context): String {
+    val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    return if (fine || coarse) "granted" else "denied"
 }

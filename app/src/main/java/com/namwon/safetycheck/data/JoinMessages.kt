@@ -131,6 +131,10 @@ object JoinMessages {
             appendLine("  ※ 장비 이상 시 추가 등록할 수 있으며, 이상 유무를 바로 확인·조치하기 위함입니다.")
             appendLine("· 제출기록: 내가 올린 안전체크·점검 내역 확인 및 수정")
             appendLine()
+            // v1.2.21: 최초 로그인 시 알림·위치 권한 허용 필수 안내 (웹 messages.js 와 동일 문구)
+            appendLine("※ 최초 로그인 시 뜨는 [알림 허용]과 [위치(GPS) 허용]을 반드시 눌러 주세요!")
+            appendLine("(거부 시 안전 알림·현재 위치 날씨를 받을 수 없습니다)")
+            appendLine()
             appendLine("가입 후 알림 허용까지 눌러 주시면 정해진 시간에 $target 안전 문구 알림이 울립니다.")
         }.trim()
     }

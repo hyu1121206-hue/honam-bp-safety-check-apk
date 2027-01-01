@@ -31,6 +31,11 @@ class SafetyMessagingService : FirebaseMessagingService() {
         val time = data["time"]
         val title = message.notification?.title ?: defaultTitle(time)
         val body = message.notification?.body ?: defaultBody()
+        // v1.2.21: 재로그인 안내 푸시 — 안전체크 알림이 아니라 일반 채널의 재로그인 안내로 표시
+        if (data["type"] == "relogin") {
+            NotificationHelper.showReloginNotification(this, title, body)
+            return
+        }
         NotificationHelper.showDailyCheckNotification(this, date, time, title, body)
         // 포그라운드에서 실제로 FCM 을 받은 순간을 push_receipts 에 기록 (실패해도 알림에는 영향 없음)
         if (data["type"] == "daily_check" || data["type"] == null) {

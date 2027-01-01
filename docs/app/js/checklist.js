@@ -151,7 +151,8 @@ export async function renderChecklistEditor(container, { session, onlyBranchId =
       el("div", { class: "section-title", style: { margin: 0 }, text: "📋 " + title }),
       button("＋ 항목 추가", () => openItemDialog(null), "primary", { class: "btn btn-primary btn-sm" }),
     ]));
-    container.appendChild(el("div", { class: "small muted mb6", text: "차량이 매일 체크하는 체크리스트 문항을 추가·수정·숨김합니다. 모든 지사·차량에 공통 적용됩니다." }));
+    container.appendChild(el("div", { class: "small muted mb6", text: "차량이 매일 체크하는 체크리스트 문항을 추가·수정·삭제·숨김합니다. 모든 지사·차량에 공통 적용됩니다." }));
+    container.appendChild(el("div", { class: "small muted mb6", text: "v1.2.21: [삭제]는 항목을 목록에서 완전히 지웁니다. 이미 제출된 과거 점검 기록에는 그 시점의 문항 내용이 그대로 남아 있어 깨지지 않습니다." }));
     if (note) container.appendChild(el("div", { class: "small muted mb6", text: note }));
 
     const sorted = [...st.items].sort((a, b) => a.order - b.order);
@@ -171,6 +172,18 @@ export async function renderChecklistEditor(container, { session, onlyBranchId =
           el("div", { class: "mt6" }, [!item.active ? Pill.gray("사용 안 함") : Pill.green("사용 중")]),
         ]),
         button("수정", () => openItemDialog(item), "outline", { class: "btn btn-outline btn-sm" }),
+        // v1.2.21: 점검 관리 항목 [삭제] — 확인 팝업 후 완전 삭제 (과거 제출 기록은 스냅샷이라 영향 없음)
+        button("삭제", async () => {
+          const ok = await confirmDialog(
+            "점검 항목 삭제",
+            `'${item.order}. ${item.text}' 항목을 삭제할까요?\n삭제해도 이미 제출된 과거 점검 기록은 그대로 남습니다.`,
+            { okLabel: "삭제", danger: true },
+          );
+          if (!ok) return;
+          const r = await core.deleteTemplate(item.id);
+          if (r.ok) { toast("점검 항목을 삭제했습니다.", "ok"); await load(); }
+          else toast(r.message || "삭제하지 못했습니다.", "error");
+        }, "ghost", { class: "btn btn-ghost btn-sm", style: { color: "var(--red)" } }),
       ])));
     }
   }

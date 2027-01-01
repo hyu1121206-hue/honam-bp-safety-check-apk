@@ -152,8 +152,8 @@ class _BaseTest(unittest.TestCase):
     def _fake_vehicles(self, db, branch_id):
         return [dict(v, _id=k) for k, v in db.coll("vehicles").items() if v.get("branchId") == branch_id and v.get("active")]
 
-    def _fake_send(self, messaging, tokens, title, body, data):
-        self.sent.append({"tokens": list(tokens), "title": title, "body": body, "data": dict(data)})
+    def _fake_send(self, messaging, tokens, title, body, data, channel_id=None):
+        self.sent.append({"tokens": list(tokens), "title": title, "body": body, "data": dict(data), "channel": channel_id})
         return len(tokens), 0, []
 
     def _fake_log(self, db, firestore, payload, suffix=""):
@@ -340,6 +340,97 @@ class TargetVehicleSelectionTest(_BaseTest):
         self.assertEqual([v["_id"] for v in dp.filter_target_vehicles(vehicles, {})], ["v1", "v2", "v3"])
         self.assertEqual([v["_id"] for v in dp.filter_target_vehicles(vehicles, {"targetVehicleIds": []})], ["v1", "v2", "v3"])
         self.assertEqual([v["_id"] for v in dp.filter_target_vehicles(vehicles, {"targetVehicleIds": ["v2"]})], ["v2"])
+
+
+class ReloginNoticeTest(_BaseTest):
+    """v1.2.21: 재로그인 안내 푸시 (reloginNoticePending 대기열 → 1회 발송 → 해제)."""
+
+    def setUp(self):
+        super().setUp()
+        # 이 테스트는 정기 스케줄과 무관 — 예약 제거
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.store.get("vehicles", {}).pop("v1", None)
+
+    def _seed_pending(self, **over):
+        v = {
+            "branchId": "zz_branch", "callsign": "592호", "area": "무주", "active": True,
+            "fcmToken": "tok-9", "isLoggedIn": False,
+            "reloginNoticePending": True, "reloginNoticeReason": "reset",
+            "reloginNoticeAt": 1000, "reloginNoticeDeviceId": "dev-old",
+        }
+        v.update(over)
+        self.db.put("vehicles", "v9", v)
+        return v
+
+    def relogin_sends(self):
+        return [s for s in self.sent if s["data"].get("type") == "relogin"]
+
+    def test_decide_relogin_action_variants(self):
+        self.assertEqual(dp.decide_relogin_action({"isLoggedIn": False, "fcmToken": "t", "reloginNoticeDeviceId": "d", "boundDeviceId": "d"}), "send")
+        self.assertEqual(dp.decide_relogin_action({"isLoggedIn": False, "fcmToken": "t", "reloginNoticeDeviceId": "", "boundDeviceId": ""}), "send")
+        self.assertEqual(dp.decide_relogin_action({"isLoggedIn": True, "fcmToken": "t"}), "clear")
+        self.assertEqual(dp.decide_relogin_action({"isLoggedIn": False, "fcmToken": None}), "clear")
+        self.assertEqual(dp.decide_relogin_action({"isLoggedIn": False, "fcmToken": "t", "reloginNoticeDeviceId": "old", "boundDeviceId": "new"}), "clear")
+        self.assertEqual(dp.decide_relogin_action({"isLoggedIn": False, "fcmToken": "t", "reloginNoticeDeviceId": "old", "boundDeviceId": "", "reloginNoticeAttempts": 3}), "clear")
+
+    def test_pending_vehicle_gets_exactly_one_relogin_push_and_is_cleared(self):
+        self._seed_pending()
+        self.run_at("18:07")
+        sends = self.relogin_sends()
+        self.assertEqual(len(sends), 1)
+        s = sends[0]
+        self.assertEqual(s["title"], "호남안전ON · 재로그인 필요")
+        self.assertEqual(s["body"], "로그인이 해제되었습니다. 안전 알림 수신을 위해 다시 로그인해 주세요.")
+        self.assertEqual(s["data"].get("go"), "login")
+        self.assertEqual(s["data"].get("url"), "https://honam-safety-on.web.app/app/?mode=vehicle")
+        self.assertEqual([vid for vid, _ in s["tokens"]], ["v9"])
+        self.assertEqual(s["channel"], "safety_daily_check")
+        v = self.db.get("vehicles", "v9")
+        self.assertIs(v["reloginNoticePending"], False)
+        self.assertEqual(v["reloginNoticeSentAt"], self.now_ms or v["reloginNoticeSentAt"])
+        self.assertIn("2026-12-31_relogin_v9", self.db.coll("push_logs"))
+        self.assertEqual(self.db.get("push_logs", "2026-12-31_relogin_v9")["status"], "relogin")
+        # 두 번째 실행에서는 다시 쏘지 않는다
+        self.sent.clear()
+        self.run_at("18:12")
+        self.assertEqual(len(self.relogin_sends()), 0)
+
+    def test_already_logged_in_is_cleared_without_sending(self):
+        self._seed_pending(isLoggedIn=True)
+        self.run_at("18:07")
+        self.assertEqual(len(self.relogin_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], False)
+
+    def test_new_device_bound_is_not_sent_and_cleared(self):
+        self._seed_pending(boundDeviceId="dev-new")
+        self.run_at("18:07")
+        self.assertEqual(len(self.relogin_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], False)
+
+    def test_reset_after_clearing_device_still_sends(self):
+        # [기기 초기화] 직후: boundDeviceId 는 비었고 reloginNoticeDeviceId 에 옛 기기 id 가 남아 있음
+        self._seed_pending(boundDeviceId="")
+        self.run_at("18:07")
+        self.assertEqual(len(self.relogin_sends()), 1)
+        self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], False)
+
+    def test_no_fcm_token_is_cleared_without_sending(self):
+        self._seed_pending(fcmToken=None)
+        self.run_at("18:07")
+        self.assertEqual(len(self.relogin_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], False)
+
+    def test_dry_run_does_not_send_or_clear(self):
+        self._seed_pending()
+        self.run_at("18:07", "--dry-run")
+        self.assertEqual(len(self.relogin_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], True)
+
+    def test_no_relogin_flag_skips(self):
+        self._seed_pending()
+        self.run_at("18:07", "--no-relogin")
+        self.assertEqual(len(self.relogin_sends()), 0)
+        self.assertIs(self.db.get("vehicles", "v9")["reloginNoticePending"], True)
 
 
 if __name__ == "__main__":

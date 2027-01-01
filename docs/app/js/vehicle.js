@@ -140,13 +140,42 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
     state.loading = false;
     render();
+    reportPermissions(false);
     if (pendingOpenCheck) runOpenCheck();
     if (!pushPromptChecked) {
       pushPromptChecked = true;
-      showPushOnboardingPrompt(session, { onEnabled: () => { render(); } }).catch(() => {});
+      showPushOnboardingPrompt(session, { onEnabled: () => { render(); reportPermissions(true); } }).catch(() => {});
     }
     if (state.tab === "home") maybeShowMonthlyInspectionPopup();
   }
+
+  /* ---------------- v1.2.21: 차량 권한 상태(알림·GPS) Firestore 보고 ----------------
+     · notificationPermission: Notification.permission ("granted" | "denied" | "default")
+     · locationPermission: navigator.permissions geolocation ("granted" | "denied" | "prompt")
+     · 관리자 현황 카드에서 '알림 꺼짐 / GPS 꺼짐' 경고 칩과 '권한 상태' 줄로 보입니다. */
+  let lastPermSig = "";
+  async function reportPermissions(force = false) {
+    try {
+      const rawN = (typeof Notification !== "undefined" && Notification.permission) ? String(Notification.permission) : "default";
+      const np = rawN === "granted" || rawN === "denied" ? rawN : "default";
+      let lp = "prompt";
+      if (navigator.permissions && typeof navigator.permissions.query === "function") {
+        try {
+          const st = await navigator.permissions.query({ name: "geolocation" });
+          lp = st.state === "granted" ? "granted" : st.state === "denied" ? "denied" : "prompt";
+        } catch { lp = "prompt"; }
+      }
+      const sig = `${np}|${lp}`;
+      if (!force && sig === lastPermSig) return;
+      lastPermSig = sig;
+      await core.updateVehiclePermissions(vehicleId, { notificationPermission: np, locationPermission: lp });
+    } catch {}
+  }
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === "function") {
+      navigator.permissions.query({ name: "geolocation" }).then((st) => { st.onchange = () => reportPermissions(true); }).catch(() => {});
+    }
+  } catch {}
 
   /* ---------------- v1.2.3: 알림 클릭 → 안전체크 탭 직행 ----------------
      · ?go=check · ?push=1 주소, 또는 서비스워커의 OPEN_SAFETY_CHECK 메시지로 호출
@@ -281,13 +310,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
     bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
 
-    // ---- v1.2.16: 오늘의 안전 뉴스 5건 (공식 방송사 영상 4건 + 5번째 🌤️ 날씨·기상 안전뉴스) ----
-    //   1~4번째(영상)를 누르면 안전뉴스 탭으로 이동, 5번째(날씨)를 누르면 오늘의 날씨 안전뉴스 상세 팝업
+    // ---- v1.2.16: 오늘의 안전 뉴스 4건 (공식 방송사 영상) — v1.2.21: 중복이던 5번째 🌤️ 날씨·기상 안전뉴스 줄 제거 ----
+    //   1~4번째(영상)를 누르면 안전뉴스 탭으로 이동 (홈 맨 위 GPS 날씨 카드는 그대로)
     bodyEl.appendChild(buildHomeNewsCard({
       items: (state.news && state.news.items) || [],
       newsView: state.newsView,
       onGoNews: () => { state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); },
-      onOpenDetail: openWeatherDetailModal,
     }));
 
     if (!hasSchedule) return; // v1.2.10: 스케줄이 없으면 오늘의 안전 메시지 카드·회차 요약을 표시하지 않습니다
@@ -799,7 +827,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     draw();
   }
 
-  /* ---------------- 탭: 안전뉴스 (v1.2.16: 영상 4건 + 5번째 🌤️ 날씨·기상 안전뉴스 = 5건) ---------------- */
+  /* ---------------- 탭: 안전뉴스 (v1.2.21: 공식 방송사 영상 4건만 1/4~4/4 · 맨 위 GPS 날씨 카드는 유지) ---------------- */
   function renderNews() {
     const news = state.news;
     const items = (news && news.items) || [];
@@ -811,7 +839,6 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       newsView: state.newsView,
       vehicleMode: true,
       onPlayVideo: requestNewsPlay,
-      onOpenDetail: openWeatherDetailModal,
     });
   }
 

@@ -238,59 +238,7 @@ private fun InfoLine(k: String, v: String) {
     }
 }
 
-/* ---------------- 마지막 카드: 🌤️ 날씨·기상 안전뉴스 (v1.2.16: 5번째) ---------------- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun WeatherNewsCard(state: WeatherUiState, index: Int, total: Int, onOpenDetail: () -> Unit, modifier: Modifier = Modifier) {
-    val w = state.snapshot
-    Surface(
-        color = Color(0xFFFFF9E8),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(14.dp),
-        tonalElevation = 1.dp,
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenDetail),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                    StatusPill("날씨·기상", PillAmberBg, PillAmberFg)
-                    if (w != null) {
-                        if (w.isFallback) StatusPill("남원(기본)", PillGrayBg, PillGrayFg) else StatusPill("현재 위치 · GPS", PillBlueBg, PillBlueFg)
-                    }
-                }
-                Text("${index + 1}/$total", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(6.dp))
-            Text("🌤️ 날씨·기상 안전뉴스", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            if (w != null) {
-                val desc = WeatherRepo.info(w.code)
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(desc.emoji, fontSize = 20.sp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("${desc.label} ${WeatherRepo.fmtTemp(w.tempC)}", fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(6.dp))
-                    Text("최저 ${WeatherRepo.fmtTemp(w.minC)} / 최고 ${WeatherRepo.fmtTemp(w.maxC)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(WeatherRepo.tipShort(w), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color(0xFF3D2E00))
-                val bits = ArrayList<String>()
-                w.feelsC?.let { bits.add("체감 ${WeatherRepo.fmtTemp(it)}") }
-                w.precipProb?.let { bits.add("강수확률 $it%") }
-                bits.add(w.locationDisplay)
-                Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (state.error != null) {
-                Spacer(Modifier.height(4.dp))
-                Text("날씨 정보를 불러오지 못했습니다. 눌러서 기상청 날씨누리에서 확인하세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Spacer(Modifier.height(4.dp))
-                Text("위치를 확인하고 오늘의 날씨를 불러오는 중입니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(6.dp))
-            Text("눌러서 오늘의 날씨 안전뉴스 자세히 보기 ▸", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = PillBlueFg)
-        }
-    }
-}
+// v1.2.21: 마지막 5/5 🌤️ 날씨·기상 안전뉴스 카드(WeatherNewsCard) 제거 — 맨 위 GPS 날씨 카드와 중복이라 안전뉴스 목록은 공식 방송사 영상만 표시
 
 /* ---------------- 안전뉴스 목록 (차량 안전뉴스 탭 · 관리자 미리보기 탭 공용) ---------------- */
 @Composable
@@ -304,15 +252,16 @@ fun SafetyNewsList(
 ) {
     val context = LocalContext.current
     val items = news?.items ?: emptyList()
-    val total = items.size + 1
+    // v1.2.21: 안전뉴스 목록은 공식 방송사 영상만(1/4~4/4) — 중복이던 마지막 5/5 🌤️ 날씨·기상 안전뉴스 카드 제거(맨 위 GPS 날씨 카드는 유지)
+    val total = items.size
     // 헤더
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("오늘의 안전 뉴스", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    if (items.isNotEmpty()) "공식 방송사 뉴스 영상 ${items.size}건 + 🌤️ 날씨·기상 안전뉴스 1건 = ${total}건 · ${news?.date ?: ""}"
-                    else "오늘의 공식 방송사 교통·안전사고 뉴스 영상을 불러오는 중입니다. (🌤️ 날씨·기상 안전뉴스는 바로 볼 수 있습니다)",
+                    if (items.isNotEmpty()) "공식 방송사 뉴스 영상 ${items.size}건 · ${news?.date ?: ""}"
+                    else "오늘의 공식 방송사 교통·안전사고 뉴스를 불러오는 중입니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -344,7 +293,7 @@ fun SafetyNewsList(
     }
     Spacer(Modifier.height(10.dp))
     if (items.isEmpty() && !vehicleMode) {
-        EmptyHint("오늘의 공식 방송사 뉴스 영상이 아직 없습니다. 날씨·기상 안전뉴스는 아래에서 볼 수 있습니다.")
+        EmptyHint("오늘의 공식 방송사 뉴스 영상이 아직 없습니다.")
     }
     items.forEachIndexed { idx, item ->
         SectionCard {
@@ -376,12 +325,10 @@ fun SafetyNewsList(
         }
         Spacer(Modifier.height(10.dp))
     }
-    // 마지막 카드: 🌤️ 날씨·기상 안전뉴스 (v1.2.16: 영상 4건 다음 5번째)
-    WeatherNewsCard(state = weather, index = items.size, total = total, onOpenDetail = onOpenWeatherDetail)
-    Spacer(Modifier.height(10.dp))
+    // v1.2.21: 마지막 5/5 🌤️ 날씨·기상 안전뉴스 카드는 제거 (맨 위 GPS 날씨 카드와 중복)
 }
 
-/* ---------------- 차량 홈: 오늘의 안전 뉴스 5건 카드 (영상 4 + 날씨 1) ---------------- */
+/* ---------------- 차량 홈: 오늘의 안전 뉴스 4건 카드 (공식 방송사 영상) ---------------- */
 @Composable
 fun HomeNewsCard(
     news: SafetyNews?,
@@ -391,7 +338,8 @@ fun HomeNewsCard(
     onOpenWeather: () -> Unit,
 ) {
     val items = news?.items ?: emptyList()
-    val total = items.size + 1
+    // v1.2.21: 홈 하단 뉴스 카드도 영상 4건만 — 중복 5/5 날씨·기상 안전뉴스 줄 제거 (홈 맨 위 GPS 날씨 카드는 그대로)
+    val total = items.size
     val done = if (newsView != null && newsView.viewCount > 0) newsView.distinctCount else 0
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -400,7 +348,7 @@ fun HomeNewsCard(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "공식 방송사 뉴스 영상 ${items.size}건 + 🌤️ 날씨·기상 안전뉴스 1건 = ${total}건",
+            "공식 방송사 뉴스 영상 ${items.size}건",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
@@ -408,12 +356,8 @@ fun HomeNewsCard(
             NewsHomeRow(idx = idx + 1, title = "[${item.source.ifBlank { "뉴스" }}] ${item.title}", highlight = false, onClick = onOpenNews)
             Spacer(Modifier.height(6.dp))
         }
-        val w = weather.snapshot
-        val weatherRowTitle = if (w != null) "🌤️ 날씨·기상 안전뉴스 — ${WeatherRepo.summaryShort(w)}" else "🌤️ 날씨·기상 안전뉴스 — 오늘의 날씨·안전 수칙"
-        NewsHomeRow(idx = items.size + 1, title = weatherRowTitle, highlight = true, onClick = onOpenWeather)
-        Spacer(Modifier.height(6.dp))
         Text(
-            "영상 뉴스를 누르면 안전뉴스 탭으로, ${items.size + 1}번째 날씨 뉴스를 누르면 오늘의 날씨 안전뉴스가 열립니다.",
+            "영상을 누르면 안전뉴스 탭으로 이동합니다.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -463,7 +407,7 @@ fun NewsPreviewTab(repo: SafetyRepository) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("📰 안전뉴스 (대원 화면 미리보기)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-            "대원(차량) 앱의 [안전뉴스] 탭에 보이는 것과 같은 화면입니다. GPS 날씨 카드 + 오늘의 안전뉴스 5건(영상 4 + 🌤️ 날씨·기상 안전뉴스 1).",
+            "대원(차량) 앱의 [안전뉴스] 탭에 보이는 것과 같은 화면입니다. GPS 날씨 카드 + 오늘의 안전뉴스 4건(공식 방송사 영상).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
