@@ -33,6 +33,14 @@
           for (var j = 0; j < ks.length; j++) await caches.delete(ks[j]);
         }
       } catch (e) {}
+      // 이전 배포본이 브라우저 HTTP 캐시(max-age 3600)에 남아 있을 수 있어 주요 파일을 cache:'reload'로 새로 받아 둡니다.
+      try {
+        var urls = ['/app/', '/app/index.html', '/app/styles.css', '/app/manifest.json', '/app/sw.js',
+          '/app/js/app.js', '/app/js/config.js', '/app/js/util.js', '/app/js/core.js', '/app/js/messages.js',
+          '/app/js/webpush.js', '/app/js/vehicle.js', '/app/js/weather.js', '/app/js/news.js', '/app/js/inspection.js',
+          '/app/js/loginlog.js', '/app/js/manager.js', '/app/js/admin.js', '/app/js/rounds.js', '/app/js/vehiclecard.js', '/app/js/checklist.js', '/app/js/security.js'];
+        for (var k = 0; k < urls.length; k++) { try { await fetch(urls[k], { cache: 'reload' }); } catch (e2) {} }
+      } catch (e3) {}
       var p = new URLSearchParams(location.search);
       var f = document.getElementById('fv');
       var target = p.get('p') || '/app/?mode=vehicle&v=1212';
