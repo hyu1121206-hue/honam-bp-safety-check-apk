@@ -660,7 +660,10 @@ service cloud.firestore {
           && request.resource.data.targets[vehicleOf()].ackedAt is int && request.resource.data.targets[vehicleOf()].ackedAt > 0
           && request.resource.data.targets[vehicleOf()].ackText is string
           && request.resource.data.targets[vehicleOf()].ackText.size() > 0
-          && request.resource.data.targets[vehicleOf()].ackText.size() <= 60));
+          && request.resource.data.targets[vehicleOf()].ackText.size() <= 60
+          // 발송 횟수·마지막 발송 시각은 차량이 바꿀 수 없음(워커 전용)
+          && request.resource.data.targets[vehicleOf()].get('sendCount', 0) == resource.data.targets[vehicleOf()].get('sendCount', 0)
+          && request.resource.data.targets[vehicleOf()].get('lastSentAt', 0) == resource.data.targets[vehicleOf()].get('lastSentAt', 0)));
       allow delete: if dataAccessAllowed() && canManageUrgentBranch(resource.data);
     }
 
