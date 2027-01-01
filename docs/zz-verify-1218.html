@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>호남안전ON v1.2.18 · 390px 모바일 폭 검증</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #1d2635; color: #fff; font-family: -apple-system, "Malgun Gothic", sans-serif; }
+  .wrap { display: flex; justify-content: center; align-items: flex-start; gap: 28px; padding: 14px 16px; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .label { font-size: 14px; font-weight: 800; letter-spacing: -0.2px; }
+  .sub { font-size: 12px; color: #b8c4d9; }
+  iframe { width: 390px; height: 900px; border: 0; border-radius: 20px; background: #F2F6FC; box-shadow: 0 6px 24px rgba(0,0,0,0.45); }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="col">
+      <div class="label">호남안전ON 웹앱 v1.2.18 · 모바일 폭 390px (임시 검증 페이지)</div>
+      <div class="sub">검증 후 이 페이지는 삭제됩니다</div>
+      <iframe id="fv" title="호남안전ON 390px"></iframe>
+    </div>
+  </div>
+  <script>
+    (async function () {
+      // 검증용 임시 페이지: 이전 세션의 서비스워커·캐시를 비워 항상 최신 배포본(v1.2.18)을 불러오게 합니다.
+      try {
+        if (navigator.serviceWorker) {
+          var regs = await navigator.serviceWorker.getRegistrations();
+          for (var i = 0; i < regs.length; i++) await regs[i].unregister();
+        }
+        if (window.caches) {
+          var ks = await caches.keys();
+          for (var j = 0; j < ks.length; j++) await caches.delete(ks[j]);
+        }
+      } catch (e) {}
+      try {
+        var urls = ['/app/', '/app/index.html', '/app/styles.css', '/app/manifest.json', '/app/sw.js',
+          '/app/js/app.js', '/app/js/config.js', '/app/js/util.js', '/app/js/core.js', '/app/js/messages.js',
+          '/app/js/webpush.js', '/app/js/vehicle.js', '/app/js/weather.js', '/app/js/news.js', '/app/js/inspection.js',
+          '/app/js/loginlog.js', '/app/js/manager.js', '/app/js/admin.js', '/app/js/rounds.js', '/app/js/vehiclecard.js', '/app/js/checklist.js', '/app/js/security.js'];
+        for (var k = 0; k < urls.length; k++) { try { await fetch(urls[k], { cache: 'reload' }); } catch (e2) {} }
+      } catch (e3) {}
+      var p = new URLSearchParams(location.search);
+      var f = document.getElementById('fv');
+      var target = p.get('p') || '/app/?v=1218';
+      if (target.indexOf('/app/') !== 0) target = '/app/?v=1218';
+      var w = parseInt(p.get('w') || '390', 10);
+      if (w >= 300 && w <= 480) f.style.width = w + 'px';
+      var h = parseInt(p.get('h') || '900', 10);
+      if (h >= 400 && h <= 1400) f.style.height = h + 'px';
+      f.src = target;
+    })();
+  </script>
+</body>
+</html>
