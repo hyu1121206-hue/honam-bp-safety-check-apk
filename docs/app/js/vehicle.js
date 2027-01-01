@@ -6,7 +6,7 @@ import {
   APP_VERSION, URGENT_ACK_TEXT,
 } from "./config.js";
 import {
-  el, clear, card, banner, button, Pill, toast, dayLabel, today, plusDays, minusDay, formatClock, formatStamp,
+  el, clear, card, banner, button, Pill, toast, dayLabel, today, plusDays, minusDay, formatClock, formatStamp, formatStampSec,
   isConfirmValid, isConfirmTextValid, photoSrc, compressImage, compressInspectionImage, routeError, showModal,
   managerRoleLabel, josaIga, newsViewSummary, newsViewDistinct,
   inspectionType, inspectionLabel, inspectionIssues, inspectionItemLines, inspectionBadge, inspectionPhotoFileName,
