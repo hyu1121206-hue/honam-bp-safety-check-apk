@@ -68,43 +68,86 @@ let swUpdatePrompted = false;   // 이번 화면에서 업데이트 팝업을 �
 let applyingUpdate = false;      // 사용자가 [업데이트 적용]을 눌렀을 때만 새로고침
 let reloading = false;           // controllerchange → 새로고침 1회만(무한 리로드 방지)
 let lastUpdateCheckAt = 0;
+let waitingVersion = "";         // v1.2.28: 대기 중인 새 버전 번호(예: "1.2.28")
 
 function reloadForUpdate() {
   if (reloading) return;
   reloading = true;
+  hideUpdateBanner();
   window.location.reload();
+}
+
+/* v1.2.28: 대기 중인 새 서비스워커의 버전 번호 — 새 껍데기의 js/config.js 를 캐시 없이 읽어 APP_VERSION 추출 */
+async function resolveWaitingVersion() {
+  if (waitingVersion) return waitingVersion;
+  try {
+    const res = await fetch("./js/config.js?ts=" + Date.now(), { cache: "no-store" });
+    const text = await res.text();
+    const m = text.match(/APP_VERSION\s*=\s*["']([^"']+)["']/);
+    if (m && m[1]) waitingVersion = m[1];
+  } catch {}
+  return waitingVersion;
+}
+
+/* 원터치 업데이트 적용 — 대기 중인 새 서비스워커를 활성화(SKIP_WAITING) → controllerchange 가 새로고침 */
+function applyUpdate(waitingWorker) {
+  if (applyingUpdate) return;
+  applyingUpdate = true;
+  hideUpdateBanner();
+  const worker = (swRegistration && swRegistration.waiting) || waitingWorker;
+  if (worker) {
+    try { worker.postMessage({ type: "SKIP_WAITING" }); } catch {}
+    // 서비스워커가 바로 활성화되지 않을 때를 대비한 안전장치(한 번만 새로고침)
+    setTimeout(() => { if (!reloading) reloadForUpdate(); }, 4000);
+  } else {
+    reloadForUpdate();
+  }
+}
+
+/* v1.2.28: 상단 새 버전 배너 — 팝업에서 [나중에]를 눌러도 언제든 원터치로 적용할 수 있게 */
+function showUpdateBanner(waitingWorker) {
+  const host = document.getElementById("updateBannerHost");
+  if (!host || applyingUpdate) return;
+  resolveWaitingVersion().then((ver) => {
+    if (applyingUpdate) return;
+    const label = ver ? `v${ver}` : "새 버전";
+    clear(host);
+    host.appendChild(el("div", { class: "update-banner" }, [
+      el("span", { class: "grow", text: `🔄 새 버전(${label}) 업데이트가 준비되었습니다.` }),
+      el("button", { type: "button", class: "btn btn-primary btn-sm", text: "지금 적용", on: { click: () => applyUpdate(waitingWorker) } }),
+    ]));
+  });
+}
+
+function hideUpdateBanner() {
+  const host = document.getElementById("updateBannerHost");
+  if (host) clear(host);
 }
 
 function showUpdatePrompt(waitingWorker) {
   if (swUpdatePrompted || swUpdateModal) return;
   swUpdatePrompted = true;
-  swUpdateModal = showModal({
-    title: "🔄 새 버전이 업데이트되었습니다",
-    body: "아래 [업데이트 적용] 버튼을 누르면 다시 로그인하지 않고 최신 화면으로 바뀝니다.",
-    dismissable: false,
-    onClose: () => { swUpdateModal = null; },
-    actions: [
-      {
-        label: "업데이트 적용",
-        kind: "primary",
-        onClick: () => {
-          if (applyingUpdate) return true;
-          applyingUpdate = true;
-          const dialog = swUpdateModal && swUpdateModal.dialog;
-          if (dialog) dialog.querySelectorAll("button").forEach((b) => { if (b.textContent === "업데이트 적용") b.textContent = "적용 중…"; });
-          const worker = (swRegistration && swRegistration.waiting) || waitingWorker;
-          if (worker) {
-            try { worker.postMessage({ type: "SKIP_WAITING" }); } catch {}
-            // 서비스워커가 바로 활성화되지 않을 때를 대비한 안전장치(한 번만 새로고침)
-            setTimeout(() => { if (!reloading) reloadForUpdate(); }, 4000);
-          } else {
-            reloadForUpdate();
-          }
-          return true; // 새 버전으로 새로고침될 때까지 팝업 유지
+  resolveWaitingVersion().then((ver) => {
+    swUpdateModal = showModal({
+      title: ver ? `🔄 새 버전(v${ver}) 업데이트` : "🔄 새 버전이 업데이트되었습니다",
+      body: "아래 [업데이트 적용] 버튼을 누르면 다시 로그인하지 않고 최신 화면으로 바뀝니다.",
+      dismissable: false,
+      onClose: () => { swUpdateModal = null; },
+      actions: [
+        {
+          label: "업데이트 적용",
+          kind: "primary",
+          onClick: () => {
+            if (applyingUpdate) return true;
+            const dialog = swUpdateModal && swUpdateModal.dialog;
+            if (dialog) dialog.querySelectorAll("button").forEach((b) => { if (b.textContent === "업데이트 적용") b.textContent = "적용 중…"; });
+            applyUpdate(waitingWorker);
+            return true; // 새 버전으로 새로고침될 때까지 팝업 유지
+          },
         },
-      },
-      { label: "나중에", kind: "outline" },
-    ],
+        { label: "나중에", kind: "outline", onClick: () => { showUpdateBanner(waitingWorker); } },
+      ],
+    });
   });
 }
 

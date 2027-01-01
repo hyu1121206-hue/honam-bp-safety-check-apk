@@ -256,6 +256,13 @@ select.input { padding-right: 30px; }
 }
 .ios-banner button { border: 0; background: transparent; color: var(--royal); font-weight: 800; font-size: 13px; flex: none; }
 
+/* v1.2.28: 상단 새 버전 업데이트 배너 (팝업 [나중에] 뒤에도 원터치 적용) */
+.update-banner {
+  background: #FFF7E6; border-bottom: 1px solid #F5D08A; color: #6B3F00; padding: 10px 14px; font-size: 13px;
+  display: flex; align-items: center; gap: 8px; font-weight: 800; line-height: 1.35; word-break: keep-all;
+}
+.update-banner .btn-sm { flex: none; white-space: nowrap; }
+
 /* 로딩 */
 .spinner {
   width: 22px; height: 22px; border: 3px solid var(--line); border-top-color: var(--royal); border-radius: 50%;

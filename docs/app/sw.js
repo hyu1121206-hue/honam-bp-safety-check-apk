@@ -81,11 +81,15 @@
    v1224-1: 긴급 발송 확인 방식 2종 선택(간편 확인: 버튼만 눌러 확인 / 문구 입력 확인: 기본값) ·
            ackMode 저장(urgent_messages.ackMode: "button"|"text") · 차량 긴급 팝업 버튼 모드(입력창 없이 [확인 완료]) ·
            즉시발송처리 결과 발송 방식 배지(버튼 확인/문구 입력) · 발송 화면 로그아웃 차량 안내 1줄.
+   v1228-1: v1.2.28 — 웹 푸시(web_push_subscriptions) 전면 연결: 긴급 안전 메시지·구버전 업데이트 안내·재로그인 안내·
+           GPS 켜기 알림을 FCM(Android) 없이 웹앱(PWA) 구독만 있어도 발송 · 상단 새 버전(vX.X.X) 업데이트 배너 +
+           원터치 [지금 적용] 버튼(팝업 [나중에] 뒤에도 유지) · 팝업 제목에 새 버전 번호 표시 · Android [즉시발송처리 결과]
+           탭 CancellationException 에러 배너 제거(코루틴 정상 취소는 다시 던짐).
    v1227-1: v1.2.27 — 하단 내비 5탭 고정(현황·알림·점검·뉴스·관리) + 상단 세부 탭(소팀장·본부·마스터 공통) ·
            폰 기종별 시스템 내비바 겹침 방지(viewport-fit=cover · env(safe-area-inset-bottom) · 본문 하단 패딩) ·
            마스터·본부 보안 잠금/감사 로그에 소팀명·호출부호 [지역] 표시(기존 기록 linkedUid 보조 매칭) ·
            595호 가입/입장 권한 오류 단계 표시(list/binding/update) + 바인딩 정리 1회 재시도. */
-const CACHE = 'honam-safety-on-pwa-v1227-1';
+const CACHE = 'honam-safety-on-pwa-v1228-1';
 const SHELL = [
   './',
   './index.html',
