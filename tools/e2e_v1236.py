@@ -128,7 +128,8 @@ async def main():
         await mpage.locator('[data-check-filter="all"]').click(); await mpage.wait_for_timeout(800)
         log("전체 필터 → 2대", await cards.count() == 2, str(await cards.count()))
         # 펼치면 보조 칩 표시
-        await cards.first.locator(".v-c-toggle").click() if await cards.first.locator(".v-c-toggle").count() else None
+        if await cards.first.locator(".v-toggle").count():
+            await cards.first.locator(".v-toggle").click()
         await mpage.wait_for_timeout(700)
         if await mpage.locator(".v-card .v-c-chips").count():
             hidden_attr = await mpage.locator(".v-card .v-c-chips").first.get_attribute("hidden")
@@ -216,6 +217,14 @@ async def main():
         log("대원 홈 오늘의 안전문화 — 안전의식 문구", "오늘의 안전확인은 꼼꼼히!" in vsc and "규칙적으로 수시로 안전앱을 확인하고 안전의식을 기억해 주세요." in vsc, vsc[:120])
         log("대원 홈 안전의식 문구 박스(.sc-awareness)", await vpage.locator(".sc-awareness").count() >= 1 and "오늘의 안전확인은 꼼꼼히!" in norm(await vpage.locator(".sc-awareness").first.inner_text()))
         log("대원 홈 오늘의 안전문화 — 확정 기준 문구", "분기 점검 (1·4·7·10월)" in vsc or "월 1회" in vsc, vsc[:160])
+
+        # 시드 긴급 메시지 팝업이 뜨면 확인 문구 입력 후 [확인 완료] (닫기 불가 팝업)
+        if await vpage.locator(".urgent-ack-input").count():
+            await vpage.locator(".urgent-ack-input").fill("확인했습니다 안전하게 근무하겠습니다")
+            await vpage.wait_for_timeout(300)
+            await vpage.locator(".modal button", has_text="확인 완료").click()
+            await vpage.wait_for_timeout(2500)
+        log("대원 긴급 메시지 팝업 확인 완료(닫힘)", await vpage.locator(".urgent-ack-input").count() == 0)
 
         # 대원 정기점검 > 사다리 탭 — 답변 없음 확인 (실시간 반영 검증 시작)
         await vpage.locator(".bottom-nav-btn", has_text="정기점검").click(); await vpage.wait_for_timeout(2000)

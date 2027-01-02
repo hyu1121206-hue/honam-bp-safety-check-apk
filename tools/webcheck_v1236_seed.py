@@ -178,7 +178,10 @@ def create(token):
         "branchId": s(BRANCH_ID), "branchIds": {"arrayValue": {"values": [s(BRANCH_ID)]}},
         "dateKey": s(TODAY), "title": s("폭설 대비 긴급 안전 안내"), "body": s("폭설·결빙 구간 서행 운행하세요."),
         "targetVehicleIds": {"arrayValue": {"values": [s(V1), s(V2)]}},
-        "targets": {"mapValue": {"fields": {}}},
+        "targets": {"mapValue": {"fields": {
+            V1: {"mapValue": {"fields": {"status": s("pending"), "ackText": s(""), "sendCount": i(0)}}},
+            V2: {"mapValue": {"fields": {"status": s("pending"), "ackText": s(""), "sendCount": i(0)}}},
+        }}},
         "createdByName": s("검증소팀장"), "createdByRole": s("branch_manager"), "createdByBranchId": s(BRANCH_ID),
         "createdAt": i(now_ms - 600000), "deleted": b(False), "maxSends": i(10), "intervalMs": i(180000),
         "ackMode": s("text"),
