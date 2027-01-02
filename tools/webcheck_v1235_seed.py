@@ -129,6 +129,7 @@ def create(token):
     # 오늘 스케줄 — V1: 01:00 발송·제출완료 + 22:00 예약 예정 / V2: 01:00·02:00 제출완료 + 03:00 미제출 / V3: 22:00 예약 예정만 / V4: 없음
     for time_, status, targets, sent_ms in (
         ("01:00", "sent", [V1, V2], kst_ms(TODAY, 1, 0)),
+        ("09:00", "sent", [V1], kst_ms(TODAY, 9, 0)),
         ("02:00", "sent", [V2], kst_ms(TODAY, 2, 0)),
         ("03:00", "sent", [V2], kst_ms(TODAY, 3, 0)),
         ("22:00", "scheduled", [V1, V3], None),
@@ -138,6 +139,7 @@ def create(token):
 
     for vid, call_, time_, hh, mm, worker in (
         (V1, "991호", "01:00", 1, 5, "김정상"),
+        (V1, "991호", "09:00", 9, 5, "김주간"),
         (V2, "992호", "01:00", 1, 6, "박정상"),
         (V2, "992호", "02:00", 2, 4, "박정상"),
     ):
@@ -195,8 +197,8 @@ def known_test_docs():
     return [
         ("branches", [BRANCH_ID]),
         ("vehicles", [V1, V2, V3, V4]),
-        ("daily_schedules", [f"{BRANCH_ID}_{TODAY}_01:00", f"{BRANCH_ID}_{TODAY}_02:00", f"{BRANCH_ID}_{TODAY}_03:00", f"{BRANCH_ID}_{TODAY}_22:00"]),
-        ("submissions", [f"{BRANCH_ID}_{TODAY}_01:00_{V1}", f"{BRANCH_ID}_{TODAY}_01:00_{V2}", f"{BRANCH_ID}_{TODAY}_02:00_{V2}"]),
+        ("daily_schedules", [f"{BRANCH_ID}_{TODAY}_01:00", f"{BRANCH_ID}_{TODAY}_09:00", f"{BRANCH_ID}_{TODAY}_02:00", f"{BRANCH_ID}_{TODAY}_03:00", f"{BRANCH_ID}_{TODAY}_22:00"]),
+        ("submissions", [f"{BRANCH_ID}_{TODAY}_01:00_{V1}", f"{BRANCH_ID}_{TODAY}_09:00_{V1}", f"{BRANCH_ID}_{TODAY}_01:00_{V2}", f"{BRANCH_ID}_{TODAY}_02:00_{V2}"]),
         ("safety_pledges", [f"{BRANCH_ID}_{V1}_{TODAY}_day", f"{BRANCH_ID}_{V2}_{TODAY}_day",
                             f"{BRANCH_ID}_{V3}_{TODAY}_day", f"{BRANCH_ID}_{V3}_{TODAY}_night"]),
         ("bindings", [U1, U2, U3, U4]),

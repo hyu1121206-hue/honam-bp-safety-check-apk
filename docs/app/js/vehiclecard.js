@@ -199,8 +199,10 @@ export function collapsedRoundMarks(rounds) {
 }
 
 /** v1.2.35: 접힘 카드 색깔 점 — 초록 완료 · 주황 예정/지각 · 빨강 미제출 · 회색 알림 없음 */
-export function vehicleCardDotTone(statusCls) {
+export function vehicleCardDotTone(statusCls, statusText = "") {
   const c = String(statusCls || "");
+  const t = String(statusText || "");
+  if (t.includes("미제출") || t.includes("놓침")) return "red";
   if (c.includes("pill-green") || c.includes("pill-online")) return "green";
   if (c.includes("pill-red")) return "red";
   if (c.includes("pill-gray") || c.includes("pill-offline")) return "gray";
@@ -287,7 +289,7 @@ export function buildVehicleCardSections(vehicle, {
   }));
   actions.appendChild(toggleBtn);
 
-  const dotTone = vehicleCardDotTone(summary.status.cls);
+  const dotTone = vehicleCardDotTone(summary.status.cls, summary.status.text);
   const row1 = el("div", { class: "v-c-row" }, [
     el("div", { class: "v-c-main" }, [
       el("span", { class: `v-dot v-dot-${dotTone}`, "aria-hidden": "true" }),
