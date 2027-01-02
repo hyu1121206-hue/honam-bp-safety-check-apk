@@ -1997,7 +1997,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   // v1.2.26: 내 정기점검 기록 실시간 구독 — 관리자가 [삭제]하거나 다른 기기에서 수정하면
   //  홈 미제출 팝업·정기점검 탭(미제출 복귀)·제출기록 목록이 새로고침 없이 즉시 갱신됩니다.
-  const inspSigOf = (list) => (list || []).map((i) => `${i.id}|${i.createdAtMs || 0}|${i.hasIssue ? 1 : 0}|${i.notes || ""}`).join("\n");
+  // v1.2.36: 관리자 답변(adminReply*) 변경도 실시간 반영 시그니처에 포함 — 답변 작성·수정·삭제 즉시 대원 화면 갱신
+  const inspSigOf = (list) => (list || []).map((i) => `${i.id}|${i.createdAtMs || 0}|${i.hasIssue ? 1 : 0}|${i.notes || ""}|${i.adminReply || ""}|${i.adminReplyBy || ""}|${i.adminReplyAtMs || 0}`).join("\n");
   let lastInspSig = inspSigOf(state.inspections);
   const unsubInspections = core.observeVehicleInspections(branchId, vehicleId, (list) => {
     if (forceLoggedOut) return;
