@@ -79,6 +79,8 @@ MSGS = ["심야 지연출발 금지 — 출발 전 충분히 휴식하세요.", 
 
 
 def sched_fields(branch, date, time, status, targets, sent_ms):
+    # createdAt 을 오늘 00:10(KST) 으로 두어 제출 시각(01:05 등)이 항상 createdAt 이후가 되게 한다(제출-회차 매칭 규칙)
+    created = {"timestampValue": datetime(int(date[:4]), int(date[5:7]), int(date[8:10]), 0, 10, tzinfo=KST).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     return {
         "branchId": s(branch), "date": s(date), "time": s(time), "mode": s("manual"),
         "rangeStart": nullv(), "rangeEnd": nullv(), "safetyMessages": {"arrayValue": {"values": [s(m) for m in MSGS]}},
@@ -86,7 +88,7 @@ def sched_fields(branch, date, time, status, targets, sent_ms):
         "repeatIntervalMinutes": i(5), "maxRepeatCount": i(6), "repeatCount": i(0),
         "status": s(status), "sentAt": i(sent_ms) if sent_ms else nullv(),
         "sentCount": i(len(targets)) if sent_ms else nullv(),
-        "createdAt": ts(), "updatedAt": ts(),
+        "createdAt": created, "updatedAt": ts(),
     }
 
 
