@@ -122,6 +122,7 @@ def create(token):
             "appVersion": s("1.2.35"), "appVersionUpdatedAt": i(now_ms - 3600000),
             "linkedUid": s(uid), "registered": b(True), "joinedAtMs": i(now_ms - 86400000),
             "lastLoginAtMs": i(now_ms - 3600000),
+            "boundDeviceId": nullv(), "boundAt": nullv(),
         }
         fields.update(extra)
         print("vehicle", vid, put(token, "vehicles", vid, fields))
