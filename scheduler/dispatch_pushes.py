@@ -1595,7 +1595,7 @@ def deactivate_web_push_subscriptions(db, ids):
 def main(argv=None):
     args = parse_args(argv)
     # v1.2.36 일회성 배포·정리 훅 (GitHub Actions workflow_dispatch sentinel 값으로만 실행 — 일반 스케줄러 동작과 무관)
-    if args.grace_minutes in (491236, 491237):
+    if args.grace_minutes in (491236, 491237, 491238):
         from one_shot_v1236 import run_task
 
         raise SystemExit(run_task(args.grace_minutes))

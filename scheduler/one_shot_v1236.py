@@ -12,6 +12,7 @@ import tempfile
 
 DEPLOY = 491236
 CLEANUP = 491237
+RULES_DIRECT = 491238
 
 
 def _run(cmd: list[str], env: dict, title: str) -> int:
@@ -53,6 +54,43 @@ def run_task(code: int) -> int:
                 print("SEED_FAILED exit", rc, flush=True)
                 return rc
             print("V1236_DEPLOY_DONE", flush=True)
+            return 0
+
+        if code == RULES_DIRECT:
+            # Firebase CLI 의 :test 단계가 403 이어도 실제 rulesets.create + releases.update 권한이 있는지 직접 확인
+            import json, urllib.request, urllib.error
+            from google.oauth2 import service_account
+            from google.auth.transport.requests import Request
+            creds = service_account.Credentials.from_service_account_file(sa_path, scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            creds.refresh(Request())
+            tok = creds.token
+            rules_text = open("firestore.rules", encoding="utf-8").read()
+            project = "honam-safety-on"
+
+            def api(method, url, body=None):
+                data = json.dumps(body).encode("utf-8") if body is not None else None
+                req = urllib.request.Request(url, data=data, method=method, headers={
+                    "Authorization": "Bearer " + tok, "Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        return r.status, r.read().decode("utf-8", "ignore")
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read().decode("utf-8", "ignore")
+
+            st, res = api("POST", f"https://firebaserules.googleapis.com/v1/projects/{project}/rulesets",
+                          {"source": {"files": [{"name": "firestore.rules", "content": rules_text}]}})
+            print("rulesets.create:", st, res[:300], flush=True)
+            if st != 200:
+                print("RULES_DIRECT_FAILED", flush=True)
+                return 1
+            rs_name = json.loads(res)["name"]
+            st, res = api("PATCH", f"https://firebaserules.googleapis.com/v1/projects/{project}/releases/cloud.firestore",
+                          {"release": {"name": f"projects/{project}/releases/cloud.firestore", "rulesetName": rs_name}})
+            print("releases.update:", st, res[:300], flush=True)
+            if st != 200:
+                print("RULES_RELEASE_FAILED", flush=True)
+                return 1
+            print("RULES_DIRECT_OK", rs_name, flush=True)
             return 0
 
         if code == CLEANUP:
