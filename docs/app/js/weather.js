@@ -306,6 +306,51 @@ export function weatherCardEl({ onDetail = null } = {}) {
   return node;
 }
 
+/* ---------------- v1.2.35: 대원 홈 오늘 날씨 1줄 카드 (기존 GPS 날씨 상태 재사용 · 추가 비용 0원) ---------------- */
+export function weatherRiskBadge(d) {
+  if (!d) return null;
+  const g = weatherInfo(d.code).group;
+  if (g === "snow" || g === "fog" || g === "rain" || g === "drizzle" || g === "shower" || g === "thunder") {
+    return { text: g === "thunder" ? "⛈️ 뇌우 주의" : g === "fog" ? "🌫️ 안개 주의" : g === "snow" ? "❄️ 결빙·눈 주의" : "🌧️ 강수 주의", cls: "pill-blue" };
+  }
+  if (d.minC != null && d.minC <= -5) return { text: "🥶 한파 주의", cls: "pill-amber" };
+  if (d.maxC != null && d.maxC >= 33) return { text: "🥵 폭염 주의", cls: "pill-amber" };
+  if (d.precipProb != null && d.precipProb >= 50) return { text: "☔ 강수 주의", cls: "pill-blue" };
+  return null;
+}
+
+export function weatherOneLineEl({ onDetail = null } = {}) {
+  const s = getWeatherState();
+  const d = s.data;
+  const info = d ? weatherInfo(d.code) : null;
+  const node = el("section", {
+    class: "card weather-line-card" + (typeof onDetail === "function" ? " card-clickable" : ""),
+    "data-weather-oneline": "1",
+    role: typeof onDetail === "function" ? "button" : null,
+    tabindex: typeof onDetail === "function" ? "0" : null,
+    "aria-label": "오늘 날씨 — 눌러서 자세히 보기",
+  });
+  if (typeof onDetail === "function") {
+    node.addEventListener("click", onDetail);
+    node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onDetail(); } });
+  }
+  const left = el("div", { class: "wl-main" });
+  if (d) {
+    left.appendChild(el("span", { class: "wl-emoji", text: info.emoji, "aria-hidden": "true" }));
+    left.appendChild(el("strong", { class: "wl-temp", text: fmtTemp(d.tempC) }));
+    left.appendChild(el("span", { class: "wl-state", text: info.label }));
+    left.appendChild(el("span", { class: "wl-range", text: `최저 ${fmtTemp(d.minC)} / 최고 ${fmtTemp(d.maxC)}` }));
+  } else if (s.status === "error") {
+    left.appendChild(el("span", { class: "wl-state", text: "⚠️ 날씨 정보를 불러오지 못했어요" }));
+  } else {
+    left.appendChild(el("span", { class: "wl-state", text: "🌤️ 오늘 날씨 불러오는 중…" }));
+  }
+  node.appendChild(left);
+  const badge = weatherRiskBadge(d);
+  if (badge) node.appendChild(el("span", { class: `pill ${badge.cls} wl-badge`, text: badge.text }));
+  return node;
+}
+
 /* ---------------- UI: 오늘의 날씨 안전뉴스 상세 팝업 ---------------- */
 export function openWeatherDetailModal() {
   const s = getWeatherState();

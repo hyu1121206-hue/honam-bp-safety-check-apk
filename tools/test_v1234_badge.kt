@@ -34,8 +34,8 @@ fun main() {
     check("reconcile 활성 0건 → 0 (배지 해제)", BadgeRules.reconcileStored(5, 0) == 0)
     check("reconcile 활성 0 · 저장 0 → 0", BadgeRules.reconcileStored(0, 0) == 0)
     check("reconcile 저장 0 · 활성 3건 → 3 보정", BadgeRules.reconcileStored(0, 3) == 3)
-    check("reconcile 저장 4 · 활성 2건 → 4 유지", BadgeRules.reconcileStored(4, 2) == 4)
-    check("reconcile 저장 2 · 활성 5건 → 2 유지", BadgeRules.reconcileStored(2, 5) == 2)
+    check("reconcile 저장 4 · 활성 2건 → 2 (v1.2.35 활성 수 동기화)", BadgeRules.reconcileStored(4, 2) == 2)
+    check("reconcile 저장 2 · 활성 5건 → 5 (v1.2.35 활성 수 동기화)", BadgeRules.reconcileStored(2, 5) == 5)
     check("reconcile 음수 저장 · 활성 2 → 2", BadgeRules.reconcileStored(-1, 2) == 2)
     check("reconcile 활성 1500 상한 → 999", BadgeRules.reconcileStored(0, 1500) == 999)
 

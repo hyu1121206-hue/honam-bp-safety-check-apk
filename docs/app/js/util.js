@@ -407,10 +407,28 @@ export function compressInspectionImage(file) {
 /* ---------------- CSV (Android CsvExporter 와 동일 열 구성 · UTF-8 BOM) ---------------- */
 const CSV_HEADERS = [
   "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호",
-  "예정 발송 시각", "수신 시각", "수신 확인 방법", "제출 상태",
+  "예정 발송 시각", "근무구분", "수신 시각", "수신 확인 방법", "제출 상태",
   "제출시각", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
   "안전뉴스 시청(건/회)",
 ];
+/**
+ * v1.2.35: 근무구분(주간/야간) — 스케줄 문서의 shift 값이 있으면 사용(day→주간 · night→야간 · "주간"/"야간" 그대로),
+ * 없으면 발송 시각(스케줄 time) 기준 KST 07:00~18:59 = 주간, 19:00~06:59 = 야간. 시각이 없으면 제출 시각(submittedAt ms) 기준.
+ */
+export function dutyShiftLabel({ shift, time, submittedAt } = {}) {
+  const raw = String(shift == null ? "" : shift).trim().toLowerCase();
+  if (raw === "day" || raw === "주간" || raw === "daytime") return "주간";
+  if (raw === "night" || raw === "야간" || raw === "nighttime") return "야간";
+  let mins = null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(time == null ? "" : time).trim());
+  if (m) mins = Number(m[1]) * 60 + Number(m[2]);
+  if (mins == null && submittedAt) {
+    const k = new Date(Number(submittedAt) + 9 * 3600 * 1000);
+    if (!Number.isNaN(k.getTime())) mins = k.getUTCHours() * 60 + k.getUTCMinutes();
+  }
+  if (mins == null) return "";
+  return mins >= 7 * 60 && mins < 19 * 60 ? "주간" : "야간";
+}
 function csvRow(cols) { return cols.map((c) => `"${String(c == null ? "" : c).replace(/"/g, '""')}"`).join(",") + "\r\n"; }
 export function sanitizeFileName(raw) { return String(raw).replace(/[\\/:*?"<>|\s]/g, "_").replace(/^_+|_+$/g, ""); }
 export function periodFileName(branch, periodKey) {
@@ -479,16 +497,17 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
           const sent = !!(sc.isSent || sc.status === "sent");
           const missed = !!(sc.isMissed || sc.status === "missed");
           const status = sub ? "제출 완료" : sent ? (rec ? "수신 대기" : "미수신") : missed ? "발송 놓침" : "미발송";
+          const duty = dutyShiftLabel({ shift: sc.shift, time: sc.time || (sub && sub.scheduledTime) || "", submittedAt: sub && sub.submittedAt });
           if (!sub) {
             sb += csvRow([
               date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-              sc.time || "", receivedAt, sourceCell, status,
+              sc.time || "", duty, receivedAt, sourceCell, status,
               "", "", "", "", "", "", "없음", takeNews(),
             ]);
           } else {
             sb += csvRow([
               date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-              sc.time || sub.scheduledTime || "", receivedAt, sourceCell, status,
+              sc.time || sub.scheduledTime || "", duty, receivedAt, sourceCell, status,
               fullDateTime(sub.submittedAt), sub.workerName,
               `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}`,
               sub.confirmText, sub.weather, sub.memo,
@@ -499,7 +518,8 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
       } else if (!unmatchedSubs.length) {
         sb += csvRow([
           date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-          "", rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "", rec ? rec.sourceLabel : "", "미발송",
+          "", dutyShiftLabel({ shift: legacySched && legacySched.shift, submittedAt: rec && rec.receivedAtMs }),
+          rec && rec.receivedAtMs > 0 ? fullDateTime(rec.receivedAtMs) : "", rec ? rec.sourceLabel : "", "미발송",
           "", "", "", "", "", "", "없음", takeNews(),
         ]);
       }
@@ -510,7 +530,9 @@ export function buildPeriodCsv(dates, branches, vehicles, dataByDate) {
         if (!recUsed && rec) recUsed = true;
         sb += csvRow([
           date, branchName.get(v.branchId) || v.branchId, v.displayCallSign, prettyPhone(v.phone),
-          (sub.scheduledTime || "").trim() || (legacySched && legacySched.time) || "", receivedAt, sourceCell, "제출 완료",
+          (sub.scheduledTime || "").trim() || (legacySched && legacySched.time) || "",
+          dutyShiftLabel({ shift: legacySched && legacySched.shift, time: (sub.scheduledTime || "").trim() || (legacySched && legacySched.time) || "", submittedAt: sub.submittedAt }),
+          receivedAt, sourceCell, "제출 완료",
           fullDateTime(sub.submittedAt), sub.workerName,
           `${sub.checkedMessageIndices.length}/${sub.safetyMessages.length}`,
           sub.confirmText, sub.weather, sub.memo,

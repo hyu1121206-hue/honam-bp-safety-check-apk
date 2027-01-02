@@ -29,7 +29,7 @@ object CsvExporter {
 
     private val HEADERS = listOf(
         "날짜", "BP소팀", "호출부호 [담당지역]", "전화번호",
-        "예정 발송 시각", "수신 시각", "수신 확인 방법", "제출 상태",
+        "예정 발송 시각", "근무구분", "수신 시각", "수신 확인 방법", "제출 상태",
         "제출시각", "BP근무자", "안전문구 체크 수", "확인완료 입력", "날씨", "특이사항", "사진첨부",
         "안전뉴스 시청(건/회)",
     )
@@ -140,12 +140,17 @@ object CsvExporter {
                             sc.isMissed -> "발송 놓침"
                             else -> "미발송"
                         }
+                        val duty = com.namwon.safetycheck.data.SafetyCulture.dutyShiftLabel(
+                            shift = sc.shift,
+                            time = sc.time.ifBlank { sub?.scheduledTime ?: "" },
+                            submittedAtMs = sub?.submittedAt,
+                        )
                         if (sub == null) {
                             sb.append(
                                 csvRow(
                                     listOf(
                                         date, branchName[v.branchId] ?: v.branchId, v.displayCallSign, PhoneUtils.pretty(v.phone),
-                                        sc.time, receivedAt, sourceCell, status,
+                                        sc.time, duty, receivedAt, sourceCell, status,
                                         "", "", "", "", "", "", "없음", takeNews(),
                                     )
                                 )
@@ -159,6 +164,7 @@ object CsvExporter {
                                         v.displayCallSign,
                                         PhoneUtils.pretty(v.phone),
                                         sc.time.ifBlank { sub.scheduledTime ?: "" },
+                                        duty,
                                         receivedAt,
                                         sourceCell,
                                         status,
@@ -180,7 +186,7 @@ object CsvExporter {
                         csvRow(
                             listOf(
                                 date, branchName[v.branchId] ?: v.branchId, v.displayCallSign, PhoneUtils.pretty(v.phone),
-                                "", takeReceived(), takeSource(), "미발송",
+                                "", com.namwon.safetycheck.data.SafetyCulture.dutyShiftLabel(shift = legacySched?.shift, submittedAtMs = rec?.receivedAtMs), takeReceived(), takeSource(), "미발송",
                                 "", "", "", "", "", "", "없음", takeNews(),
                             )
                         )
@@ -198,6 +204,11 @@ object CsvExporter {
                                 v.displayCallSign,
                                 PhoneUtils.pretty(v.phone),
                                 (sub.scheduledTime ?: "").trim().ifBlank { legacySched?.time ?: "" },
+                                com.namwon.safetycheck.data.SafetyCulture.dutyShiftLabel(
+                                    shift = legacySched?.shift,
+                                    time = (sub.scheduledTime ?: "").trim().ifBlank { legacySched?.time ?: "" },
+                                    submittedAtMs = sub.submittedAt,
+                                ),
                                 receivedAt,
                                 sourceCell,
                                 "제출 완료",

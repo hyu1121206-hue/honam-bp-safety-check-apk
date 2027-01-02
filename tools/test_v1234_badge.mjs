@@ -238,7 +238,7 @@ ok("normalize: '4' 문자열 허용", B.normalizeBadgeCount("4") === 4);
 }
 
 /* ================= 9) sw.js — 소스 구조 ================= */
-ok("sw.js CACHE = honam-safety-on-pwa-v1234-1", /const CACHE = 'honam-safety-on-pwa-v1234-1';/.test(SW_SRC));
+ok("sw.js CACHE = honam-safety-on-pwa-v1235-1", /const CACHE = 'honam-safety-on-pwa-v1235-1';/.test(SW_SRC));
 ok("sw.js SHELL 에 ./js/badge.js 포함", /\.\/js\/badge\.js/.test(SW_SRC));
 ok("sw.js activate: BADGE_STORE 보존", /k !== CACHE && k !== BADGE_STORE/.test(SW_SRC));
 ok("sw.js push: nextBadgeCount → writeBadgeCount → applyBadge", /const next = await nextBadgeCount\(payload\);\s*await writeBadgeCount\(next\);\s*await applyBadge\(next\);/.test(SW_SRC));
@@ -317,11 +317,11 @@ function loadSW({ withBadgeApi = true } = {}) {
 
   // activate: 이전 캐시 삭제, CACHE·BADGE_STORE 보존
   await sw.caches.open("honam-safety-on-pwa-v1200-1");
-  await sw.caches.open("honam-safety-on-pwa-v1234-1");
+  await sw.caches.open("honam-safety-on-pwa-v1235-1");
   await sw.caches.open("honam-badge-store-v1");
   await sw.fireActivate();
   const keys = await sw.caches.keys();
-  ok("activate: 옛 캐시 삭제 · 새 CACHE 와 BADGE_STORE 보존", !keys.includes("honam-safety-on-pwa-v1200-1") && keys.includes("honam-safety-on-pwa-v1234-1") && keys.includes("honam-badge-store-v1"), JSON.stringify(keys));
+  ok("activate: 옛 캐시 삭제 · 새 CACHE 와 BADGE_STORE 보존", !keys.includes("honam-safety-on-pwa-v1200-1") && keys.includes("honam-safety-on-pwa-v1235-1") && keys.includes("honam-badge-store-v1"), JSON.stringify(keys));
   ok("activate 후 배지 저장소 카운트 유지 4", (await B.readBadgeStoreCount({ caches: sw.caches })) === 4);
 }
 

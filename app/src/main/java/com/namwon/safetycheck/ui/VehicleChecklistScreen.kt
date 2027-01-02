@@ -857,6 +857,7 @@ fun VehicleChecklistScreen(
                     onOpenMessageCard = { goCheckTab(true) },
                     onOpenNews = { tab = VehicleTab.NEWS },
                     onOpenWeather = { showWeatherDetail = true },
+                    pledgeDone = pledgeDone,
                     newsView = newsView,
                     news = safetyNews,
                     weather = weather,
@@ -1248,6 +1249,7 @@ private fun HomeTabContent(
     newsView: NewsView?,
     news: SafetyNews?,
     weather: WeatherUiState,
+    pledgeDone: Boolean = false,
 ) {
     val sc = currentRound?.schedule
     val msgs = currentRound?.messages ?: DEFAULT_SAFETY_MESSAGES
@@ -1278,9 +1280,63 @@ private fun HomeTabContent(
             )
             Spacer(Modifier.height(8.dp))
         }
-        // ---- v1.2.12: 홈 최상단 GPS 날씨 카드 (현재 기온 · 최저/최고 · 안전 한줄 팁) ----
-        WeatherCard(state = weather, onOpenDetail = onOpenWeather)
-        Spacer(Modifier.height(10.dp))
+        // ---- v1.2.35: 심플 리디자인 — 지금 할 일 1장 크게 → 예약 예정 카드 → 오늘 날씨 1줄 → 오늘의 안전문화 ----
+        val unsubmittedSent = todayRounds.filter { it.schedule?.status == "sent" && !it.isSubmitted }
+            .sortedBy { it.time }
+        val scheduledUpcoming = todayRounds.filter { it.schedule != null && !it.isSubmitted && it.schedule?.status == "scheduled" }
+            .sortedBy { it.time }
+        var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+        val nextScheduledAt = scheduledUpcoming.mapNotNull { TimeUtils.parseMinutes(it.time) }
+            .map { TimeUtils.dateTimeMillis(TimeUtils.today(), "%02d:%02d".format(it / 60, it % 60)) }
+            .filter { it > nowTick }.minOrNull()
+        LaunchedEffect(nextScheduledAt) {
+            if (nextScheduledAt != null) {
+                delay(maxOf(500L, nextScheduledAt - System.currentTimeMillis() + 300L))
+                nowTick = System.currentTimeMillis()
+            }
+        }
+        run {
+            val heroTitle: String
+            val heroSub: String
+            var heroBtn: String? = null
+            var heroTone = "todo"
+            val firstUnsub = unsubmittedSent.firstOrNull()
+            when {
+                firstUnsub != null -> {
+                    val dn = if ((TimeUtils.parseMinutes(firstUnsub.time) ?: 0) in 7 * 60..18 * 60) "주간" else "야간"
+                    heroTitle = "미제출 안전체크 작성"
+                    heroSub = "${firstUnsub.time} $dn 안전체크 · 아직 제출하지 않았어요" + (if (unsubmittedSent.size > 1) " (외 ${unsubmittedSent.size - 1}건)" else "")
+                    heroBtn = "바로 작성하기 →"
+                }
+                pledgeDone && !hasSchedule -> { heroTitle = "오늘 안전체크 완료"; heroSub = "오늘 예약된 안전 알림이 없습니다."; heroTone = "done" }
+                pledgeDone -> { heroTitle = "오늘 안전체크 완료"; heroSub = "오늘 할 일을 모두 마쳤어요. 안전한 하루 되세요!"; heroTone = "done" }
+                scheduledUpcoming.isNotEmpty() -> {
+                    val r0 = scheduledUpcoming.first()
+                    val dn = if ((TimeUtils.parseMinutes(r0.time) ?: 0) in 7 * 60..18 * 60) "주간" else "야간"
+                    heroTitle = "예약 예정 안전체크"; heroSub = "${r0.time} $dn 안전체크 · 시간이 되면 작성 버튼이 열려요"; heroTone = "wait"
+                }
+                else -> { heroTitle = "오늘 안전체크"; heroSub = if (hasSchedule) "제출할 안전체크를 확인해 주세요." else "오늘 예약된 알림이 없습니다."; heroBtn = if (hasSchedule) "안전체크 열기 →" else null }
+            }
+            TodoHeroCard(
+                title = heroTitle, subtitle = heroSub, buttonLabel = heroBtn, tone = heroTone,
+                onButton = if (firstUnsub != null) ({ onRoundClick(firstUnsub) }) else if (hasSchedule) ({ onOpenMessageCard() }) else null,
+            )
+            Spacer(Modifier.height(10.dp))
+            scheduledUpcoming.forEach { r ->
+                val mins = TimeUtils.parseMinutes(r.time) ?: 0
+                val dn = if (mins in 7 * 60..18 * 60) "주간" else "야간"
+                val atMs = TimeUtils.dateTimeMillis(TimeUtils.today(), "%02d:%02d".format(mins / 60, mins % 60))
+                val reached = nowTick >= atMs
+                ReservedRoundCard(time = r.time, dayNight = dn, reached = reached, onClick = { onRoundClick(r) })
+                Spacer(Modifier.height(8.dp))
+            }
+            // ---- 오늘 날씨 1줄 (기존 GPS 날씨 모듈 재사용 · 추가 비용 0원) ----
+            WeatherOneLineCard(state = weather, onOpenDetail = onOpenWeather)
+            Spacer(Modifier.height(10.dp))
+            // ---- 오늘의 안전문화 (주간/야간 작성 시간 · 이달 정기점검 · 슬로건 · 뉴스 확인하기→) ----
+            SafetyCultureCard(nowMs = nowTick, onGoNews = onOpenNews)
+            Spacer(Modifier.height(10.dp))
+        }
         if (!hasSchedule) {
             // ---- v1.2.10: 발송된 안전 알림이 없는 날 — 깔끔한 빈 상태만 안내 ----
             SectionCard {

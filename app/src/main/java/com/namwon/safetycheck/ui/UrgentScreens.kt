@@ -315,7 +315,7 @@ fun UrgentSendTab(repo: SafetyRepository, session: Session, onlyBranchId: String
 /* ======================= v1.2.23: [즉시발송처리 결과] 탭 (일별 조회 · 삭제) ======================= */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: String? = null) {
+fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: String? = null, embedded: Boolean = false) {
     val scope = rememberCoroutineScope()
     val isManagerOnly = session.role == Role.BRANCH_MANAGER
     val kstToday = TimeUtils.kstDateOfMs(System.currentTimeMillis())
@@ -344,7 +344,7 @@ fun UrgentResultsTab(repo: SafetyRepository, session: Session, onlyBranchId: Str
         }.onFailure { loading = false; message = it.message ?: "긴급 메시지를 불러오지 못했습니다." }
     }
 
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+    Column(if (embedded) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("즉시발송처리 결과", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
         Text(
             "선택한 날짜에 발송한 긴급 안전 메시지와 차량별 확인 상태입니다. 차량이 [확인 완료]를 누르면 즉시 '✅ 확인 완료'로 바뀌고 반복 푸시가 중단됩니다. 카드의 [버튼 확인]/[문구 입력] 배지는 그 메시지의 확인 방식입니다. [삭제]는 확인 팝업 후 반복 푸시까지 즉시 중단합니다.",

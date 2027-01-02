@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.namwon.safetycheck.BuildConfig
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.DailySchedule
@@ -285,6 +287,15 @@ fun VehicleCardSections(
     Column(Modifier.fillMaxWidth()) {
         /* ---- v1.2.21: 컴팩트 1줄 — 호출부호 + 상태 배지 + [🔔 재로그인] + 📞 + ▼/▲ ---- */
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            // v1.2.35: 색깔 점 — 초록 완료 · 주황 예정/지각 · 빨강 미제출 · 회색 알림 없음
+            val dotColor = when (com.namwon.safetycheck.data.SafetyCulture.dotToneOf(summary.badge.text)) {
+                "green" -> Color(0xFF12B76A)
+                "red" -> Color(0xFFF04438)
+                "gray" -> Color(0xFFCBD5E1)
+                else -> Color(0xFFF79009)
+            }
+            Box(Modifier.width(9.dp).height(9.dp).clip(RoundedCornerShape(999.dp)).background(dotColor))
+            Spacer(Modifier.width(6.dp))
             Text(
                 vehicle.displayTitle,
                 style = MaterialTheme.typography.titleMedium,
@@ -390,6 +401,28 @@ fun VehicleCardSections(
                     if (vehicle.isAppVersionUnknown) "버전 미확인" else "구버전 v${vehicle.appVersion.trim()}",
                     PillAmberBg, PillAmberFg,
                 )
+            }
+        }
+
+        // ---- v1.2.35: 오늘 회차별 제출/미제출 · 예약 예정 한 줄 (접힘 카드 · 추가 읽기 0) ----
+        val roundMarks = remember(rounds) { com.namwon.safetycheck.data.SafetyCulture.collapsedRoundMarks(rounds) }
+        if (roundMarks.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+            ) {
+                roundMarks.forEach { mk ->
+                    val (bg, fg) = when (mk.tone) {
+                        "ok", "summary-ok" -> Color(0xFFE9F9F0) to Color(0xFF047857)
+                        "miss", "summary-miss" -> Color(0xFFFEF0EF) to Color(0xFFB42318)
+                        "sched" -> Color(0xFFFFF4E0) to Color(0xFFB54708)
+                        else -> PillGrayBg to Color(0xFF334155)
+                    }
+                    Surface(color = bg, shape = RoundedCornerShape(7.dp)) {
+                        Text(mk.text, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = fg)
+                    }
+                }
             }
         }
 

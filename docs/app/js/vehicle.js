@@ -18,7 +18,9 @@ import {
 import * as core from "./core.js";
 import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPush, pushSupported, isIOS, isStandalone, getCurrentSubscription } from "./webpush.js";
 import { openInspectionPhotoModal, openDeleteInspectionConfirm } from "./inspection.js";
-import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } from "./weather.js";
+import { loadWeather, onWeatherChange, weatherCardEl, weatherOneLineEl, openWeatherDetailModal } from "./weather.js";
+// v1.2.35: 오늘의 안전문화 컴팩트 카드 (주간/야간 작성 시간 · 이달 정기점검 · 한 줄 슬로건 · 뉴스 확인)
+import { buildSafetyCultureCard, safetySloganFor } from "./safetyculture.js";
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
 // v1.2.25: ⚠️ 중대재해 알림 탭 (차량·소팀장·본부·마스터 공용 컴포넌트)
 import { renderDisasterTab } from "./disaster.js";
@@ -146,7 +148,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (state.loading) return 0;
     let unsubmittedRounds = 0;
     try {
-      unsubmittedRounds = roundsLast24h().filter((r) => r.schedule && !r.isSubmitted && (r.isSent || r.schedule.status === "sent")).length;
+      // v1.2.35: 예약된 미제출 회차(오늘 status==="scheduled")도 제출 전까지 배지 유지 대상에 포함
+      unsubmittedRounds = roundsLast24h().filter((r) => r.schedule && !r.isSubmitted && (r.isSent || r.schedule.status === "sent" || (r.roundDate === todayStr && r.schedule.status === "scheduled"))).length;
     } catch { unsubmittedRounds = 0; }
     const pledgeMissing = !!(pledgeState.round && !pledgeState.done);
     return computeVehicleBadgeCount({ urgentPending: urgentList.length, unsubmittedRounds, pledgeMissing });
@@ -613,7 +616,28 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     else renderHome(rs);
   }
 
-  /* ---------------- 탭: 홈 ---------------- */
+  /* ---------------- 탭: 홈 (v1.2.35 심플 리디자인) ---------------- */
+  //  · 지금 할 일 1장 크게 → 예약 예정 카드(주황 테두리 · 예약 시각 도달 시 자동 활성화) → 오늘 날씨 1줄 → 오늘의 안전문화 → 한 줄 슬로건
+  //  · 기존 상세(웹 푸시 · 오늘의 안전 뉴스 · 안전 메시지 · 회차 현황)는 그 아래에 유지
+  let upcomingTimer = null;
+  function scheduleUpcomingTick(rounds) {
+    try { if (upcomingTimer) clearTimeout(upcomingTimer); } catch {}
+    upcomingTimer = null;
+    const nowMs = Date.now();
+    const next = (rounds || [])
+      .filter((r) => r.schedule && r.schedule.status === "scheduled" && !r.isSubmitted)
+      .map((r) => roundScheduledAtMs(todayStr, r.time))
+      .filter((ms) => ms != null && ms > nowMs)
+      .sort((a, b) => a - b)[0];
+    if (!next) return;
+    const delay = Math.min(Math.max(500, next - nowMs + 300), 12 * 3600 * 1000);
+    upcomingTimer = setTimeout(() => {
+      if (state.tab !== "home") return;
+      // 예약 시각 도달 → 잠금 버튼 자동 활성화(관리자가 발송하면 실시간 구독으로도 갱신됨)
+      load().catch(() => {});
+    }, delay);
+  }
+
   function renderHome(rs) {
     const cur = core.pickCurrentRound(rs);
     const sc = cur && cur.schedule;
@@ -623,11 +647,71 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     const msgs = (cur && cur.messages) || [...DEFAULT_SAFETY_MESSAGES];
     const rl = roleLabel(), ri = roleIga();
 
+    // v1.2.35: 오늘 회차 구분 — 발송 후 미제출 / 예약 예정(status scheduled · 아직 발송 전)
+    const unsubmittedSent = todayRounds.filter((r) => r.schedule && !r.isSubmitted && (r.isSent || r.schedule.status === "sent"));
+    const scheduledUpcoming = todayRounds.filter((r) => r.schedule && !r.isSubmitted && !r.isSent && r.schedule.status === "scheduled")
+      .sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    const pledgeDoneNow = !!(pledgeState.round && pledgeState.done);
+    scheduleUpcomingTick(todayRounds);
+
     // ---- v1.2.22: 홈 상단 권한 유도 배너 — 알림이 꺼졌거나 GPS가 꺼져 있으면 눈에 띄게 안내 ----
     for (const b of buildPermissionBanners()) bodyEl.appendChild(b);
 
-    // ---- v1.2.12: GPS 위치 기반 오늘의 날씨 카드 (현재 기온 · 최저/최고 · 안전 한줄 팁) ----
-    bodyEl.appendChild(weatherCardEl({ onDetail: openWeatherDetailModal }));
+    // ---- ① 지금 할 일 1장 크게 ----
+    {
+      let title = "오늘 할 일을 확인하세요", sub = "", btnLabel = "", onAct = null, tone = "";
+      if (unsubmittedSent.length) {
+        const r = unsubmittedSent[0];
+        title = "미제출 안전체크 작성";
+        sub = `${r.time || ""} ${core.isDaytime(r.time) ? "주간" : "야간"} 안전체크 · 아직 제출하지 않았어요` + (unsubmittedSent.length > 1 ? ` (외 ${unsubmittedSent.length - 1}건)` : "");
+        btnLabel = "바로 작성하기 →"; onAct = () => openRoundFromHome(r); tone = "todo";
+      } else if (pledgeDoneNow && !hasSchedule) {
+        title = "오늘 안전체크 완료"; sub = "오늘 예약된 안전 알림이 없습니다."; btnLabel = ""; tone = "done";
+      } else if (pledgeDoneNow) {
+        title = "오늘 안전체크 완료"; sub = "오늘 할 일을 모두 마쳤어요. 안전한 하루 되세요!"; btnLabel = ""; tone = "done";
+      } else if (scheduledUpcoming.length) {
+        title = "예약 예정 안전체크"; sub = `${scheduledUpcoming[0].time} ${core.isDaytime(scheduledUpcoming[0].time) ? "주간" : "야간"} 안전체크 · 시간이 되면 작성 버튼이 열려요`; btnLabel = ""; tone = "wait";
+      } else {
+        title = "오늘 안전체크"; sub = hasSchedule ? "제출할 안전체크를 확인해 주세요." : "오늘 예약된 알림이 없습니다."; btnLabel = hasSchedule ? "안전체크 열기 →" : ""; onAct = hasSchedule ? goCheck : null; tone = "todo";
+      }
+      const big = el("section", { class: `card todo-hero todo-${tone}`, "data-todo-hero": "1" });
+      big.appendChild(el("div", { class: "todo-kicker", text: "지금 할 일" }));
+      big.appendChild(el("div", { class: "todo-title", text: title }));
+      if (sub) big.appendChild(el("div", { class: "todo-sub", text: sub }));
+      if (btnLabel && onAct) {
+        big.appendChild(el("button", { type: "button", class: "btn todo-btn", text: btnLabel, on: { click: onAct } }));
+      }
+      bodyEl.appendChild(big);
+    }
+
+    // ---- ② 예약 예정 카드 (주황 테두리 · 예약 시각 도달 시 자동 활성화) ----
+    for (const r of scheduledUpcoming) {
+      const t = r.time || "";
+      const dayNight = core.isDaytime(t) ? "주간" : "야간";
+      const atMs = roundScheduledAtMs(todayStr, t);
+      const reached = atMs != null && Date.now() >= atMs;
+      const cardEl = el("section", { class: "card reserved-card", "data-reserved-round": t });
+      cardEl.appendChild(el("div", { class: "reserved-head" }, [
+        el("span", { class: "pill reserved-pill", text: "예약 예정" }),
+        el("strong", { class: "reserved-title", text: `${t} ${dayNight} 안전체크` }),
+      ]));
+      cardEl.appendChild(el("div", { class: "reserved-sub", text: reached ? "예약 시각이 되었어요. 지금 작성할 수 있습니다." : `미리 확인해 두세요. ${t}에 작성 버튼이 열려요.` }));
+      cardEl.appendChild(el("button", {
+        type: "button", class: "btn reserved-btn", text: reached ? "지금 작성하기 →" : `${t}에 작성 활성화`,
+        disabled: !reached,
+        on: { click: () => { if (reached) openRoundFromHome(r); } },
+      }));
+      bodyEl.appendChild(cardEl);
+    }
+
+    // ---- ③ 오늘 날씨 1줄 (기존 GPS 날씨 모듈 재사용 · 추가 비용 0원) ----
+    bodyEl.appendChild(weatherOneLineEl({ onDetail: openWeatherDetailModal }));
+
+    // ---- ④ 오늘의 안전문화 (주간/야간 작성 시간 · 이달 정기점검 · 슬로건 · 뉴스 확인하기→) ----
+    bodyEl.appendChild(buildSafetyCultureCard({
+      variant: "vehicle",
+      onGoNews: () => { state.tab = "news"; state.message = null; state.info = null; render(); try { window.scrollTo({ top: 0 }); } catch {} },
+    }));
 
     if (!hasSchedule) {
       // ---- v1.2.10: 발송된 안전 알림이 없는 날 — 깔끔한 빈 상태만 안내 ----
@@ -639,39 +723,44 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         el("div", { class: "title", style: { margin: "8px 0 0" }, text: "🔕 오늘 발송된 안전 알림이 없습니다." }),
         el("div", { class: "small muted mt6", text: `${rl}${ri} 오늘 안전 알림을 등록하지 않았습니다. 소팀장이 알림을 등록하면 이 화면과 [안전체크] 탭에 표시됩니다.` }),
       ));
-    } else {
-      // ---- 오늘(대표) 알림 시각 ----
-      let scPill;
-      if (!todayRounds.length) scPill = Pill.gray("발송 알림 없음");
-      else if (cur.isSubmitted && !(sc && sc.isSent)) scPill = Pill.green("제출 완료");
-      else if (sc && sc.isSent) scPill = Pill.green("알림 발송됨" + (sc.sentAt ? " " + formatClock(sc.sentAt) : ""));
-      else if (sc && sc.isMissed) scPill = Pill.red("알림 놓침");
-      else if (sc) scPill = Pill.blue("알림 예정");
-      else scPill = Pill.green("제출 완료");
-      bodyEl.appendChild(card(
-        el("div", { class: "row row-between" }, [
-          el("span", { class: "small muted", text: "오늘 알림 시각" + (todayRounds.length > 1 ? ` · 오늘 ${todayRounds.length}회차` : "") }),
-          el("div", { class: "row row-wrap" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
-        ]),
-        el("div", { class: "big-time", text: (cur && cur.time) || "미설정" }),
-        (!sc && !(cur && cur.submission)) ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${rl}${ri} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
-        sc ? el("div", { class: "small muted", text: `제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)` }) : null,
-        sc ? el("div", { class: "small muted mt6", text: "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다." }) : null,
-      ));
+      // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
+      bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
+      bodyEl.appendChild(buildHomeNewsCard({
+        items: (state.news && state.news.items) || [],
+        newsView: state.newsView,
+        onGoNews: () => { state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); },
+      }));
+      return;
     }
+
+    // ---- 오늘(대표) 알림 시각 ----
+    let scPill;
+    if (!todayRounds.length) scPill = Pill.gray("발송 알림 없음");
+    else if (cur.isSubmitted && !(sc && sc.isSent)) scPill = Pill.green("제출 완료");
+    else if (sc && sc.isSent) scPill = Pill.green("알림 발송됨" + (sc.sentAt ? " " + formatClock(sc.sentAt) : ""));
+    else if (sc && sc.isMissed) scPill = Pill.red("알림 놓침");
+    else if (sc) scPill = Pill.blue("알림 예정");
+    else scPill = Pill.green("제출 완료");
+    bodyEl.appendChild(card(
+      el("div", { class: "row row-between" }, [
+        el("span", { class: "small muted", text: "오늘 알림 시각" + (todayRounds.length > 1 ? ` · 오늘 ${todayRounds.length}회차` : "") }),
+        el("div", { class: "row row-wrap" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+      ]),
+      el("div", { class: "big-time", text: (cur && cur.time) || "미설정" }),
+      (!sc && !(cur && cur.submission)) ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${rl}${ri} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
+      sc ? el("div", { class: "small muted", text: `제출 전 ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 재알림 (${sc.repeatCount}/${sc.maxRepeatCount}회 발송)` }) : null,
+      sc ? el("div", { class: "small muted mt6", text: "알림이 새로 올 때마다 안전체크를 새로 제출합니다. 이미 제출한 회차는 다시 알림하지 않습니다." }) : null,
+    ));
 
     // ---- 알림 받기 (웹 푸시 · 끄기 불가 배지) ----
     bodyEl.appendChild(buildWebPushCard(session, { branchName: state.branchName }));
 
     // ---- v1.2.16: 오늘의 안전 뉴스 4건 (공식 방송사 영상) — v1.2.21: 중복이던 5번째 🌤️ 날씨·기상 안전뉴스 줄 제거 ----
-    //   1~4번째(영상)를 누르면 안전뉴스 탭으로 이동 (홈 맨 위 GPS 날씨 카드는 그대로)
     bodyEl.appendChild(buildHomeNewsCard({
       items: (state.news && state.news.items) || [],
       newsView: state.newsView,
       onGoNews: () => { state.tab = "news"; state.message = null; state.info = null; render(); window.scrollTo({ top: 0 }); },
     }));
-
-    if (!hasSchedule) return; // v1.2.10: 스케줄이 없으면 오늘의 안전 메시지 카드·회차 요약을 표시하지 않습니다
 
     // ---- 오늘의 안전 메시지 (탭하면 안전체크 탭으로 이동 · 미제출 회차가 1건이면 바로 작성창) ----
     bodyEl.appendChild(el("div", {
@@ -1923,6 +2012,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   return () => {
     try { clearBadgeCounter(vehicleBadgeCounter); } catch {}
     try { clearInterval(pledgeTimer); } catch {}
+    try { if (upcomingTimer) clearTimeout(upcomingTimer); } catch {}
     try { window.removeEventListener("popstate", onPledgePopState); } catch {}
     try { detachSubTabSwipe(); } catch {}
     try { unsubVehicleDoc(); } catch {}

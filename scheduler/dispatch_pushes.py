@@ -830,17 +830,31 @@ def process_gps_notices(db, firestore, messaging, now_ms, date_str, dry_run=Fals
 
 
 # ======================= v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 1시간 간격) =======================
-def fetch_latest_release_version(db):
-    """system_config/app_release.latestVersionName — 없으면 빈 문자열."""
+def fetch_release_state(db):
+    """system_config/app_release 에서 (latestVersionName, lastUpdateNoticeAtMs) 를 한 번에 읽는다.
+
+    v1.2.35: lastUpdateNoticeAtMs — 업데이트 안내를 마지막으로 보낸 전역 시각(ms).
+    버전이 바뀌어도 같은 차량이 1시간 안에 두 번 받지 않도록 전역 1시간 쿨타임의 기준이 된다.
+    """
     try:
         snap = db.collection("system_config").document("app_release").get()
     except Exception as exc:  # noqa: BLE001
         print(f"- 최신 버전 조회 실패: {exc}")
-        return ""
+        return "", 0
     if not getattr(snap, "exists", False):
-        return ""
+        return "", 0
     data = snap.to_dict() or {}
-    return str(data.get("latestVersionName") or "").strip()
+    version = str(data.get("latestVersionName") or "").strip()
+    try:
+        last_global = int(data.get("lastUpdateNoticeAtMs") or 0)
+    except (TypeError, ValueError):
+        last_global = 0
+    return version, max(0, last_global)
+
+
+def fetch_latest_release_version(db):
+    """system_config/app_release.latestVersionName — 없으면 빈 문자열."""
+    return fetch_release_state(db)[0]
 
 
 def fetch_all_vehicles(db):
@@ -853,11 +867,19 @@ def fetch_all_vehicles(db):
     return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
 
 
-def update_notice_state(vehicle, latest_version):
-    """(count, lastSentAt) — 저장된 버전이 최신 버전과 다르면 새 버전이므로 0부터 다시 시작."""
+def update_notice_state(vehicle, latest_version, global_last_ms=0):
+    """(count, lastSentAt) — 저장된 버전이 최신 버전과 다르면 새 버전이므로 0부터 다시 시작.
+
+    v1.2.35: 버전이 바뀐 직후에도 전역 마지막 발송 시각(system_config/app_release.lastUpdateNoticeAtMs)에서
+    60분이 지나지 않았으면 발송하지 않도록 last 를 전역 시각과 비교한다(같은 차량이 15분 만에 두 번 받는 문제 해결).
+    """
+    try:
+        global_last = max(0, int(global_last_ms or 0))
+    except (TypeError, ValueError):
+        global_last = 0
     saved_version = str(vehicle.get("updateNoticeVersion") or "").strip()
     if saved_version != latest_version:
-        return 0, 0
+        return 0, global_last
     try:
         count = int(vehicle.get("updateNoticeCount") or 0)
     except (TypeError, ValueError):
@@ -866,10 +888,10 @@ def update_notice_state(vehicle, latest_version):
         last = int(vehicle.get("updateNoticeLastSentAt") or 0)
     except (TypeError, ValueError):
         last = 0
-    return max(0, count), max(0, last)
+    return max(0, count), max(max(0, last), global_last)
 
 
-def decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs=None):
+def decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs=None, global_last_ms=0):
     """업데이트 안내 1건의 채널별 발송 여부 (v1.2.28). None 이면 건너뜀.
 
     반환: {"app_version": str, "fcm": bool, "web": [구독...], "next_count": int} 또는 None
@@ -884,7 +906,7 @@ def decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs=None
     app_version = str(vehicle.get("appVersion") or "").strip()
     if app_version == latest_version:
         return None
-    count, last = update_notice_state(vehicle, latest_version)
+    count, last = update_notice_state(vehicle, latest_version, global_last_ms)
     if count >= UPDATE_NOTICE_MAX_COUNT:
         return None
     if last > 0 and (now_ms - last) < UPDATE_NOTICE_INTERVAL_MS:
@@ -896,18 +918,18 @@ def decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs=None
     return {"app_version": app_version, "fcm": fcm_ok, "web": web, "next_count": count + 1}
 
 
-def decide_update_notice(vehicle, latest_version, now_ms, web_subs=None):
+def decide_update_notice(vehicle, latest_version, now_ms, web_subs=None, global_last_ms=0):
     """업데이트 안내 1건 처리 결정 — 'send' | 'skip'.
 
     - skip: appVersion == latest(최신으로 접속 완료) · fcmToken 없음 · 알림 권한 granted 아님 ·
-            이번 버전에서 이미 5회 발송 · 마지막 발송 후 1시간 미경과
+            이번 버전에서 이미 5회 발송 · 마지막 발송 후 1시간 미경과(전역 쿨타임 포함)
     - send: 그 밖의 구버전(appVersion 없음 포함) 차량 — v1.2.28: web_subs(활성 웹 푸시 구독)를 넘기면
             fcmToken 이 없어도 웹 push 로 발송 대상
     """
-    return "send" if decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs) else "skip"
+    return "send" if decide_update_notice_channels(vehicle, latest_version, now_ms, web_subs, global_last_ms) else "skip"
 
 
-def is_update_candidate(vehicle, latest_version, now_ms):
+def is_update_candidate(vehicle, latest_version, now_ms, global_last_ms=0):
     """v1.2.30: 웹 푸시 구독을 조회할 가치가 있는 차량인지 (채널 확인 전 단계).
 
     - appVersion != latest · 이번 버전 5회 미만 · 마지막 발송 후 1시간 경과.
@@ -917,7 +939,7 @@ def is_update_candidate(vehicle, latest_version, now_ms):
         return False
     if str(vehicle.get("appVersion") or "").strip() == latest_version:
         return False
-    count, last = update_notice_state(vehicle, latest_version)
+    count, last = update_notice_state(vehicle, latest_version, global_last_ms)
     if count >= UPDATE_NOTICE_MAX_COUNT:
         return False
     if last > 0 and (now_ms - last) < UPDATE_NOTICE_INTERVAL_MS:
@@ -931,16 +953,19 @@ def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=F
     v1.2.28: FCM(Android) 뿐 아니라 웹 푸시 구독(web_push_subscriptions)이 있는 웹앱 차량에도 발송합니다.
     v1.2.30: 웹 푸시 구독은 후보 차량(구버전 + 발송 여유)이 있을 때만 그 차량들만 조회합니다.
     """
-    latest = fetch_latest_release_version(db)
+    latest, global_last_ms = fetch_release_state(db)
     if not latest:
         print("- 최신 버전 정보 없음 → 업데이트 안내 건너뜀")
         return 0
+    if global_last_ms > 0 and (now_ms - global_last_ms) < UPDATE_NOTICE_INTERVAL_MS:
+        print("- 업데이트 안내 전역 1시간 쿨타임 중 → 건너뜀")
+        return 0
     vehicles = fetch_all_vehicles(db)
-    candidate_ids = [v["_id"] for v in vehicles if is_update_candidate(v, latest, now_ms)]
+    candidate_ids = [v["_id"] for v in vehicles if is_update_candidate(v, latest, now_ms, global_last_ms)]
     web_map = fetch_vehicle_web_push_subscriptions(db, candidate_ids) if candidate_ids else {}
     targets = []
     for v in vehicles:
-        ch = decide_update_notice_channels(v, latest, now_ms, web_map.get(v["_id"], []))
+        ch = decide_update_notice_channels(v, latest, now_ms, web_map.get(v["_id"], []), global_last_ms)
         if ch is not None:
             targets.append((v, ch))
     if not targets:
@@ -988,6 +1013,13 @@ def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=F
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 }
             )
+            # v1.2.35: 전역 1시간 쿨타임 기준 시각 — 같은 실행에서 보낸 여러 대가 같은 시각으로 기록된다
+            try:
+                db.collection("system_config").document("app_release").update(
+                    {"lastUpdateNoticeAtMs": now_ms, "updatedAt": firestore.SERVER_TIMESTAMP}
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ! 전역 업데이트 안내 시각 기록 실패: {exc}")
             sent_total += success
             print(
                 f"  → {vid} 업데이트 안내(v{app_version} → v{latest}) {next_count}/{UPDATE_NOTICE_MAX_COUNT}회: "

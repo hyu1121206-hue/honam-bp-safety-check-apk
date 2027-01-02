@@ -202,7 +202,7 @@ fun MasterDashboardScreen(
     //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리·미리보기) 빠짐없이 포함
     val navGroups = listOf(
         NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"), SubTabItem("pledges", "오늘안전다짐"))),
-        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"), SubTabItem("pushLogs", "발송 로그"))),
+        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("history", "발송 내역"))),
         NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
         NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("branches", "지사·소팀장"), SubTabItem("hqAdmins", "본부 관리자"), SubTabItem("release", "배포 관리"), SubTabItem("security", "보안 관리"), SubTabItem("preview", "미리보기"))),
@@ -375,6 +375,14 @@ fun MasterDashboardScreen(
                         "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
                         "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = null)
                         "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = null)
+                        "history" -> androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+                            var histFilter by remember { mutableStateOf("urgent") }
+                            androidx.compose.foundation.layout.Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                WeatherChip(text = "긴급 결과", selected = histFilter == "urgent", onClick = { histFilter = "urgent" })
+                                WeatherChip(text = "발송 로그", selected = histFilter == "logs", onClick = { histFilter = "logs" })
+                            }
+                            if (histFilter == "logs") PushLogsTab(repo) else UrgentResultsTab(repo, session, onlyBranchId = null, embedded = true)
+                        }
                         "news" -> NewsPreviewTab(repo)
                         "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
                         "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)

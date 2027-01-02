@@ -106,7 +106,7 @@ fun HqDashboardScreen(
     //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
     val navGroups = listOf(
         NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"), SubTabItem("pledges", "오늘안전다짐"))),
-        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"))),
+        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("history", "발송 내역"))),
         NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
         NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("branches", "지사·소팀장"), SubTabItem("hqAdmins", "본부 관리자"), SubTabItem("security", "보안 잠금"))),
@@ -150,7 +150,7 @@ fun HqDashboardScreen(
                 "hqAdmins" -> HqAdminsTab(repo, session, canManage = false)
                 "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
                 "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = null)
-                "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = null)
+                "urgentResults", "history" -> UrgentResultsTab(repo, session, onlyBranchId = null)
                 "news" -> NewsPreviewTab(repo)
                 "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
                 "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)

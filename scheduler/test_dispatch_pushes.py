@@ -672,6 +672,53 @@ class UpdateNoticeTest(_BaseTest):
         self.run_at("09:00", "--no-update-notice")
         self.assertEqual(len(self.update_sends()), 0)
 
+    # ===== v1.2.35: 업데이트 안내 전역 1시간 쿨타임 =====
+    def test_global_cooldown_blocks_same_vehicle_when_version_changes_within_one_hour(self):
+        """09:00 발송 뒤 09:15 새 버전(1.2.24)으로 배포돼도 전역 1시간 쿨타임 동안은 다시 보내지 않는다."""
+        self.run_at("09:00")
+        self.assertEqual(len(self.update_sends()), 1)
+        self.assertGreater(self.db.get("system_config", "app_release").get("lastUpdateNoticeAtMs", 0), 0)
+        self.sent.clear()
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.24", "lastUpdateNoticeAtMs": self.db.get("system_config", "app_release")["lastUpdateNoticeAtMs"]})
+        self.run_at("09:15")
+        self.assertEqual(len(self.update_sends()), 0, "새 버전이어도 전역 쿨타임 1시간 안에는 발송 금지")
+        self.assertEqual(self.db.get("vehicles", "v1")["updateNoticeVersion"], "1.2.23", "미발송 시 차량 상태도 그대로")
+        self.sent.clear()
+        self.run_at("10:00")
+        sends = self.update_sends()
+        self.assertEqual(len(sends), 1, "1시간 경과 후 새 버전 안내 발송")
+        self.assertEqual(sends[0]["title"], "호남안전ON · 새 버전(v1.2.24) 업데이트 안내")
+        self.assertEqual(self.db.get("vehicles", "v1")["updateNoticeCount"], 1, "새 버전은 1회차부터")
+
+    def test_global_cooldown_blocks_brand_new_vehicle_notice_within_one_hour(self):
+        """전역 쿨타임은 다른 차량에도 적용된다 — 한 차량 발송 후 1시간 안에는 아무 차량에도 안 보낸다."""
+        self.run_at("09:00")
+        self.assertEqual(len(self.update_sends()), 1)
+        self.sent.clear()
+        self.db.put("vehicles", "v2", {
+            "branchId": "zz_branch", "callsign": "593호", "active": True, "fcmToken": "tok-old-2",
+            "notificationPermission": "granted", "appVersion": "1.2.20",
+        })
+        self.run_at("09:30")
+        self.assertEqual(len(self.update_sends()), 0)
+        self.sent.clear()
+        self.run_at("10:00")
+        self.assertEqual({vid for s in self.update_sends() for vid, _ in s["tokens"]}, {"v1", "v2"})
+
+    def test_global_cooldown_custom_clock_boundary(self):
+        """정확히 3,600,000ms 경과 시 발송 허용(경계값)."""
+        now = 100_000_000
+        last_global = now - 3_600_000
+        base = {"appVersion": "1.2.22", "fcmToken": "t", "notificationPermission": "granted",
+                "updateNoticeVersion": "1.2.23", "updateNoticeCount": 1, "updateNoticeLastSentAt": 1}
+        self.assertEqual(dp.decide_update_notice(base, "1.2.24", now, None, last_global), "send")
+        self.assertEqual(dp.decide_update_notice(base, "1.2.24", now, None, last_global + 1), "skip")
+
+    def test_global_cooldown_dry_run_does_not_write(self):
+        self.run_at("09:00", "--dry-run")
+        self.assertEqual(len(self.update_sends()), 0)
+        self.assertNotIn("lastUpdateNoticeAtMs", self.db.get("system_config", "app_release"))
+
     def test_pure_decide_function(self):
         latest = "1.2.23"
         now = 10_000_000_000

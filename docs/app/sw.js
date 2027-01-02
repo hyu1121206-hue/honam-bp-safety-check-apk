@@ -110,7 +110,7 @@
            폰 기종별 시스템 내비바 겹침 방지(viewport-fit=cover · env(safe-area-inset-bottom) · 본문 하단 패딩) ·
            마스터·본부 보안 잠금/감사 로그에 소팀명·호출부호 [지역] 표시(기존 기록 linkedUid 보조 매칭) ·
            595호 가입/입장 권한 오류 단계 표시(list/binding/update) + 바인딩 정리 1회 재시도. */
-const CACHE = 'honam-safety-on-pwa-v1234-1';
+const CACHE = 'honam-safety-on-pwa-v1235-1';
 const SHELL = [
   './',
   './index.html',
@@ -137,6 +137,7 @@ const SHELL = [
   './js/pledge.js',
   './js/pledgeui.js',
   './js/badge.js',
+  './js/safetyculture.js',
   './js/app.js',
   './player.html',
   '../assets/icon-192.png',

@@ -24,19 +24,25 @@ import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 import { buildPledgeNoticeCard, renderPledgeAdminTab } from "./pledgeui.js";
 import { mapPledges, pledgesForVehicleDay, pledgeRoundAt } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
+// v1.2.35: 오늘의 안전문화 컴팩트 카드 (주간/야간 작성 시간 · 이달 정기점검 · 슬로건 · 뉴스 확인)
+import { buildSafetyCultureCard } from "./safetyculture.js";
 // v1.2.34: 홈 화면 아이콘 미확인 알림 배지
 import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts } from "./badge.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
   // v1.2.27: 하단 내비 5탭 고정 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리) · 가로 스크롤 0
+  // v1.2.35: 메뉴 정리 — 현황(오늘 현황·오늘안전다짐) / 알림(스케줄·긴급 발송·발송 내역) / 관리(차량 관리·보안 잠금)
+  //  · 차량 관리: 현황 → 관리로 이동 · 요청 리스트 + 즉시발송처리 결과 → 발송 내역(상단 필터 칩 전체/점검 요청/긴급 결과)으로 통합
   const NAV_GROUPS = [
-    { key: "status", label: "현황", subs: [{ key: "today", label: "오늘 현황" }, { key: "pledges", label: "오늘안전다짐" }, { key: "vehicles", label: "차량 관리" }] },
-    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "requests", label: "요청 리스트" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }] },
+    { key: "status", label: "현황", subs: [{ key: "today", label: "오늘 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
+    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "history", label: "발송 내역" }] },
     { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
-    { key: "manage", label: "관리", subs: [{ key: "security", label: "보안 잠금" }] },
+    { key: "manage", label: "관리", subs: [{ key: "vehicles", label: "차량 관리" }, { key: "security", label: "보안 잠금" }] },
   ];
+  // v1.2.35: 발송 내역 필터 칩 상태 ("all" | "requests" | "urgent")
+  let historyFilter = "all";
   const groupOfSub = (k) => NAV_GROUPS.find((g) => g.subs.some((s) => s.key === k)) || NAV_GROUPS[0];
   // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → 뉴스 > [중대재해] 직행
   let initialSub = "today";
@@ -51,12 +57,23 @@ export async function renderManager(root, { session, onLogout }) {
   clear(root);
   const barTitle = el("div", { class: "bar-title", text: "호남안전ON · 지사팀장" });
   const barSub = el("div", { class: "bar-sub", text: session.name });
-  const bar = el("header", { class: "app-bar" }, [
+  // v1.2.35: 상단 파란 헤더 정리 — PIN 변경 · 로그아웃을 [더보기 ≡] 메뉴 1개로 (기능 접근 100% 동일)
+  const pinBtn = el("button", { type: "button", class: "more-item", role: "menuitem", text: "PIN 변경", hidden: true, on: { click: () => { pinMenuOpen(false); if (branch) openPinDialog(branch); } } });
+  const logoutBtn = el("button", { type: "button", class: "more-item", role: "menuitem", text: "로그아웃", on: { click: () => { pinMenuOpen(false); onLogout(); } } });
+  const moreMenu = el("div", { class: "more-menu", role: "menu", hidden: true }, [pinBtn, logoutBtn]);
+  const moreBtn = el("button", { type: "button", class: "bar-btn bar-more-btn", text: "≡", "aria-label": "더보기 메뉴", "aria-haspopup": "menu", "aria-expanded": "false" });
+  function pinMenuOpen(open) {
+    moreMenu.hidden = !open;
+    moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  moreBtn.addEventListener("click", (e) => { e.stopPropagation(); pinMenuOpen(moreMenu.hidden); });
+  moreMenu.addEventListener("click", (e) => e.stopPropagation());
+  const closeMoreOnDoc = () => { if (!moreMenu.hidden) pinMenuOpen(false); };
+  if (typeof document !== "undefined") document.addEventListener("click", closeMoreOnDoc);
+  const bar = el("header", { class: "app-bar app-bar-more" }, [
     el("div", { class: "bar-text" }, [barTitle, barSub]),
-    el("button", { type: "button", class: "bar-btn", text: "PIN 변경", hidden: true, on: { click: () => { if (branch) openPinDialog(branch); } } }),
-    el("button", { type: "button", class: "bar-btn", text: "로그아웃", on: { click: onLogout } }),
+    moreBtn, moreMenu,
   ]);
-  const pinBtn = bar.querySelector(".bar-btn");
   const tabsEl = el("div", { hidden: true });
   const contentEl = el("div", { class: "page page-with-bottomnav" });
   const bottomHost = el("div", { hidden: true });
@@ -116,6 +133,7 @@ export async function renderManager(root, { session, onLogout }) {
     if (sub === "today") cleanup = await renderTodayTab(contentEl, token);
     else if (sub === "schedule") await renderScheduleTab(contentEl, token, goRequestsTab);
     else if (sub === "requests") cleanup = await renderRequestsTab(contentEl, token);
+    else if (sub === "history") cleanup = await renderHistoryTab(contentEl, token);
     else if (sub === "urgentSend") cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (sub === "urgentResults") cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (sub === "vehicles") cleanup = await renderVehiclesTab(contentEl, token);
@@ -129,9 +147,34 @@ export async function renderManager(root, { session, onLogout }) {
 
   // v1.2.6: 스케줄 등록 성공 → 성공 토스트와 함께 [요청 리스트] 탭으로 자동 이동
   function goRequestsTab() {
-    groupKey = "alert"; sub = "requests"; lastSubByGroup.alert = "requests";
+    groupKey = "alert"; sub = "history"; lastSubByGroup.alert = "history"; historyFilter = "requests";
     renderedKey = "";
     onBranchUpdate();
+  }
+
+  // v1.2.35: 알림 > 발송 내역 — 기존 [요청 리스트]와 [즉시발송처리 결과]를 상단 필터 칩(전체 / 점검 요청 / 긴급 결과)으로 통합 (기능 손실 0)
+  async function renderHistoryTab(host, token) {
+    const chips = el("div", { class: "wrap-gap hist-filter", role: "tablist", "aria-label": "발송 내역 필터" });
+    for (const [k, lb] of [["all", "전체"], ["requests", "점검 요청"], ["urgent", "긴급 결과"]]) {
+      chips.appendChild(el("button", {
+        type: "button", class: `chip${historyFilter === k ? " selected" : ""}`, text: lb, "data-history-filter": k,
+        "aria-selected": historyFilter === k ? "true" : "false",
+        on: { click: () => { if (historyFilter === k) return; historyFilter = k; renderedKey = ""; onBranchUpdate(); } },
+      }));
+    }
+    host.appendChild(chips);
+    const cleanups = [];
+    if (historyFilter === "all" || historyFilter === "requests") {
+      host.appendChild(el("div", { class: "section-title", text: "점검 요청 · 안전 알림" }));
+      const c = await renderRequestsTab(host, token);
+      if (typeof c === "function") cleanups.push(c);
+    }
+    if (historyFilter === "all" || historyFilter === "urgent") {
+      host.appendChild(el("div", { class: "section-title", text: "긴급 발송 처리 결과" }));
+      const c = await renderUrgentResultsTab(host, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
+      if (typeof c === "function") cleanups.push(c);
+    }
+    return () => { for (const c of cleanups) { try { c(); } catch {} } };
   }
 
   function showReapprovalModal(b) {
@@ -299,8 +342,9 @@ export async function renderManager(root, { session, onLogout }) {
       button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
 
-    // v1.2.32: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
-    host.appendChild(buildPledgeNoticeCard({ onOpen: () => selectSub("pledges") }));
+    // v1.2.35: 심플 배치 — 상단 핵심 숫자 KPI 3칸 (체크 X/Y · 다짐 X/Y · 구버전 N대) — 탭 시 바로 이동/알림 발송
+    const kpiHost = el("div", { class: "kpi-row", "data-kpi-row": "1" });
+    host.appendChild(kpiHost);
 
     // 알림 — v1.2.31: 오늘의 알림 카드 기본 접힘 아코디언(공용 buildTodayNoticeAccordion · 회차별 1줄 요약 → 누르면 펼침)
     const tcardHost = el("div", {});
@@ -313,6 +357,12 @@ export async function renderManager(root, { session, onLogout }) {
       }));
     };
     drawScheduleCard();
+
+    // v1.2.35: 오늘의 안전문화 컴팩트 칩 카드 (주간/야간 작성 시간 · 이달 정기점검 · 한 줄 슬로건 · 뉴스 확인→)
+    host.appendChild(buildSafetyCultureCard({
+      variant: "admin", compact: true,
+      onGoNews: () => selectSub("news"),
+    }));
 
     // v1.2.31: 구버전 전체 업데이트 알림 일괄 버튼 (소팀장 · 자기 지사 구버전 차량만)
     const updateBarHost = el("div", {});
@@ -408,9 +458,52 @@ export async function renderManager(root, { session, onLogout }) {
       const targetNow = vehicles.length - noAlarmNow;
       const pctNow = targetNow ? Math.round((doneNow / targetNow) * 100) : 0;
       sumTitleEl.textContent = (isToday ? "오늘 제출 현황" : `${shortDay} 제출 현황`) + `  ${doneNow}/${targetNow}` + (noAlarmNow ? ` · 발송 알림 없음 ${noAlarmNow}대` : "");
+      try { drawKpi(); } catch {}
       sumBarEl.style.width = pctNow + "%";
       joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
     };
+    // v1.2.35: KPI 3칸 — 지금 불러온 데이터만 사용(추가 Firestore 읽기 0)
+    const drawKpi = () => {
+      clear(kpiHost);
+      let doneV = 0, targetV = 0;
+      for (const v of vehicles) {
+        const vRounds = roundsOfVehicle(branchId, viewDate, v.id, todaySchedules, subs.filter((s) => s.vehicleId === v.id));
+        if (!vRounds.length) continue;
+        targetV += 1;
+        const vst = roundStatusSummary(vRounds);
+        if (vst.unsubmitted === 0 && vst.submittedAny > 0) doneV += 1;
+      }
+      const outdated = vehicles.filter((v) => vehicleVersionInfo(v).outdated);
+      // 다짐: 그 날짜 주·야간 회차 중 작성된 교대 / 전체 교대 수 (오늘 날짜는 현재 교대까지)
+      const roundNow = pledgeRoundAt(new Date());
+      const pm = mapPledges(pledges);
+      let pledgeDone = 0, pledgeTotal = 0;
+      const shifts = (isToday && roundNow.shiftDate === viewDate) ? [roundNow.shift] : ["day", "night"];
+      for (const v of vehicles) for (const sh of shifts) { pledgeTotal += 1; if (pm.get(`${branchId}_${v.id}_${viewDate}_${sh}`)) pledgeDone += 1; }
+
+      const kpi = (key, label, value, subText, tone, onClick) => el("button", {
+        type: "button", class: `kpi-box kpi-${tone}`, "data-kpi": key,
+        on: { click: onClick },
+      }, [
+        el("span", { class: "kpi-label", text: label }),
+        el("strong", { class: "kpi-value", text: value }),
+        subText ? el("span", { class: "kpi-sub", text: subText }) : null,
+      ]);
+      kpiHost.appendChild(kpi("check", "체크", `${doneV}/${targetV}`, targetV && doneV < targetV ? `미제출 ${targetV - doneV}` : "", "check", () => {
+        try { cardsHost.scrollIntoView({ behavior: "smooth", block: "start" }); } catch {}
+      }));
+      kpiHost.appendChild(kpi("pledge", "다짐", `${pledgeDone}/${pledgeTotal}`, pledgeTotal && pledgeDone < pledgeTotal ? `미작성 ${pledgeTotal - pledgeDone}` : "", "pledge", () => selectSub("pledges")));
+      kpiHost.appendChild(kpi("update", "구버전", `${outdated.length}대`, outdated.length ? "알림 보내기" : "모두 최신", "update", async () => {
+        if (!outdated.length) { toast("모든 차량이 최신 버전입니다.", "info"); return; }
+        const labels = outdated.map((v) => vehicleTitle(v)).join(", ");
+        const ok = await confirmDialog("구버전 업데이트 알림", `구버전 차량 ${outdated.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" });
+        if (!ok) return;
+        const r = await core.requestManualUpdateNotice(outdated.map((v) => v.id), requestedByText());
+        if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
+        else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
+      }));
+    };
+    drawKpi();
     updateSummary();
     // v1.2.34: 관리자 홈 화면 아이콘 배지 — 지금 불러온 오늘 데이터 기준 미제출 회차 + 현재 교대 오늘안전다짐 미작성(추가 읽기 0)
     const updateBadge = () => {
@@ -514,6 +607,7 @@ export async function renderManager(root, { session, onLogout }) {
       if (token !== tabToken) { try { unsubPledges(); } catch {} return; }
       pledges = list || [];
       updateBadge();
+      drawKpi();
       drawCards();
     });
     return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} try { unsubInsps(); } catch {} try { unsubPledges(); } catch {} };
@@ -1195,5 +1289,5 @@ export async function renderManager(root, { session, onLogout }) {
   const unsub = core.observeBranch(branchId, (b) => { branch = b; loading = false; onBranchUpdate(); });
   // 첫 로드 실패(권한 등) 대비
   setTimeout(() => { if (loading) { loading = false; onBranchUpdate(); } }, 4000);
-  return () => { try { clearBadgeCounter(managerBadgeCounter); } catch {} try { resetManagerBadgeParts(); } catch {} try { detachSubTabSwipe(); } catch {} try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
+  return () => { try { clearBadgeCounter(managerBadgeCounter); } catch {} try { resetManagerBadgeParts(); } catch {} try { detachSubTabSwipe(); } catch {} try { document.removeEventListener("click", closeMoreOnDoc); } catch {} try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
 }

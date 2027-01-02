@@ -130,6 +130,8 @@ fun BranchManagerScreen(
     var branch by remember { mutableStateOf<Branch?>(null) }
     // v1.2.27: 하단 내비 5탭(현황·알림·점검·뉴스·관리) + 상단 세부 탭 — 세부 탭은 문자열 key 로 관리
     var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "today") }
+    // v1.2.35: 알림 > 발송 내역 필터 칩 ("all" 전체 | "requests" 점검 요청 | "urgent" 긴급 결과)
+    var historyFilter by remember { mutableStateOf("all") }
     var lastSub by remember {
         mutableStateOf(mapOf("status" to "today", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "security"))
     }
@@ -210,12 +212,13 @@ fun BranchManagerScreen(
     }
 
     // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
+    // v1.2.35: 메뉴 정리 — 현황(오늘 현황·오늘안전다짐) / 알림(스케줄·긴급 발송·발송 내역) / 관리(차량 관리·보안 잠금)
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("today", "오늘 현황"), SubTabItem("pledges", "오늘안전다짐"), SubTabItem("vehicles", "차량 관리"))),
-        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("requests", "요청 리스트"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("today", "오늘 현황"), SubTabItem("pledges", "오늘안전다짐"))),
+        NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("history", "발송 내역"))),
         NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
-        NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("security", "보안 잠금"))),
+        NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("vehicles", "차량 관리"), SubTabItem("security", "보안 잠금"))),
     )
     val groupKey = navGroups.firstOrNull { g -> g.subs.any { it.key == sub } }?.key ?: "status"
     val currentGroup = navGroups.first { it.key == groupKey }
@@ -251,12 +254,13 @@ fun BranchManagerScreen(
             modifier = Modifier.fillMaxSize().padding(inner),
         ) {
             when (sub) {
-                "today" -> BranchTodayTab(repo, branchId, b, onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") })
+                "today" -> BranchTodayTab(repo, branchId, b, onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") }, onOpenNews = { sub = "news"; lastSub = lastSub + ("news" to "news") })
                 "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = branchId, branch = b)
-                "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { sub = "requests"; lastSub = lastSub + ("alert" to "requests") })
+                "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { historyFilter = "requests"; sub = "history"; lastSub = lastSub + ("alert" to "history") })
                 "requests" -> BranchRequestListTab(repo, branchId, branchName = b.displayTeamName)
                 "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = branchId)
                 "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = branchId)
+                "history" -> DispatchHistoryTab(repo, session, branchId, b.displayTeamName, historyFilter) { historyFilter = it }
                 "vehicles" -> BranchVehiclesTab(repo, branchId)
                 "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
                 "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
@@ -550,7 +554,7 @@ private data class BranchTodayLoad(
 )
 
 @Composable
-private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch, onOpenPledges: () -> Unit = {}) {
+private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch, onOpenPledges: () -> Unit = {}, onOpenNews: () -> Unit = {}) {
     val context = LocalContext.current
     val today = TimeUtils.today()
     // v1.2.29: 날짜 선택기(◀ 이전날 · 날짜 · 다음날 ▶)에서 고른 날짜 — 상단 제출 현황·알림·차량 카드·엑셀(CSV) 이 모두 이 날짜 기준
@@ -707,8 +711,25 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(6.dp))
         }
 
-        // v1.2.33: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
-        PledgeNoticeCard(onOpen = onOpenPledges, modifier = Modifier.padding(bottom = 8.dp))
+        // v1.2.35: 심플 배치 — 상단 핵심 숫자 KPI 3칸 (체크 X/Y · 다짐 X/Y · 구버전 N대) — 탭 시 바로 이동/알림 발송
+        run {
+            val nowRound = SafetyPledgeRules.roundAt(System.currentTimeMillis())
+            val shifts = if (viewDate == today && nowRound.shiftDate == viewDate) listOf(nowRound.shift) else listOf("day", "night")
+            var pDone = 0
+            var pTotal = 0
+            for (v in vehicles) for (sh in shifts) {
+                pTotal += 1
+                if (pledgeMap["${branchId}_${v.id}_${viewDate}_${sh}"] != null) pDone += 1
+            }
+            ManagerKpiRow(
+                checkDone = done, checkTotal = targetTotal, pledgeDone = pDone, pledgeTotal = pTotal,
+                outdatedCount = outdatedVehicles.size,
+                onCheck = {},
+                onPledge = onOpenPledges,
+                onUpdate = { if (outdatedVehicles.isNotEmpty()) showUpdateConfirm = true else info = "모든 차량이 최신 버전입니다." },
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
 
         // 알림 + 안전 문구 — v1.2.31: 기본 접힘 아코디언(회차별 1줄 요약 · 누르면 발송 대상·안전 문구 전체 펼침)
         TodayNoticeAccordion(
@@ -718,6 +739,10 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             isToday = viewDate == today,
             stateKey = "branch:$branchId:$viewDate",
         )
+
+        // v1.2.35: 오늘의 안전문화 컴팩트 카드 (주간/야간 작성 시간 · 이달 정기점검 · 한 줄 슬로건 · 뉴스 확인→)
+        Spacer(Modifier.height(8.dp))
+        SafetyCultureCard(compact = true, onGoNews = onOpenNews)
 
         // v1.2.31: 구버전 전체 업데이트 알림 일괄 버튼 (소팀장 · 자기 지사 구버전 차량만)
         if (outdatedVehicles.isNotEmpty()) {
@@ -906,7 +931,9 @@ private fun DayNightPill(isDay: Boolean) {
 
 /** 날짜(yyyy-MM-dd) → DatePicker 가 쓰는 UTC 자정 밀리초 */
 private fun dateToUtcMillis(date: String): Long =
-    LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    // v1.2.35: 잘못된 날짜 문자열에도 크래시하지 않도록 방어 — 파싱 실패 시 오늘(KST) 날짜
+    runCatching { LocalDate.parse(date) }.getOrElse { LocalDate.now(java.time.ZoneId.of("Asia/Seoul")) }
+        .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
 /** DatePicker 의 UTC 밀리초 → 날짜(yyyy-MM-dd) */
 private fun utcMillisToDate(ms: Long): String =
@@ -1377,9 +1404,40 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 //   - 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제] (확인 팝업)
 //   - daily_schedules 실시간 구독(addSnapshotListener)으로 등록·취소·삭제 즉시 반영
 // =====================================================================
+/** v1.2.35: 알림 > 발송 내역 — [요청 리스트]와 [즉시발송처리 결과]를 상단 필터 칩(전체/점검 요청/긴급 결과)으로 통합 */
+@Composable
+private fun DispatchHistoryTab(
+    repo: SafetyRepository,
+    session: Session,
+    branchId: String,
+    branchName: String,
+    filter: String,
+    onFilterChange: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("all" to "전체", "requests" to "점검 요청", "urgent" to "긴급 결과").forEach { (k, label) ->
+                WeatherChip(text = label, selected = filter == k, onClick = { onFilterChange(k) })
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (filter == "all" || filter == "requests") {
+            Text("점검 요청 · 안전 알림", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            BranchRequestListTab(repo, branchId, branchName = branchName, embedded = true)
+        }
+        if (filter == "all" || filter == "urgent") {
+            Spacer(Modifier.height(12.dp))
+            Text("긴급 발송 처리 결과", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            UrgentResultsTab(repo, session, onlyBranchId = branchId, embedded = true)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BranchRequestListTab(repo: SafetyRepository, branchId: String, branchName: String = "") {
+private fun BranchRequestListTab(repo: SafetyRepository, branchId: String, branchName: String = "", embedded: Boolean = false) {
     val scope = rememberCoroutineScope()
     var schedules by remember { mutableStateOf<List<DailySchedule>>(emptyList()) }
     // v1.2.29: 그 날짜의 submissions 실시간 구독 — 회차별 제출/미제출 현황 표시
@@ -1442,7 +1500,8 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String, branc
     val missed = schedules.filter { it.status != "scheduled" && it.status != "sent" }.sortedWith(byDateTimeDesc)
 
     Column(
-        Modifier
+        if (embedded) Modifier.fillMaxWidth()
+        else Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp)

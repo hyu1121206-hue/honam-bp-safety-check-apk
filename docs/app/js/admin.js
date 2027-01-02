@@ -25,6 +25,7 @@ import { renderAdminScheduleTab } from "./adminschedule.js";
 import { buildPledgeNoticeCard, renderPledgeAdminTab } from "./pledgeui.js";
 import { mapPledges, pledgesForVehicleDay, pledgeRoundAt } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
+import { buildSafetyCultureCard } from "./safetyculture.js";
 // v1.2.34: 홈 화면 아이콘 미확인 알림 배지
 import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts } from "./badge.js";
 
@@ -33,19 +34,22 @@ export async function renderAdmin(root, { session, onLogout }) {
   // v1.2.27: 하단 내비 5탭 고정 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
   //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리)도 각 그룹 안에 빠짐없이 유지
   //   · '지사·소팀장' · '본부 관리자' 관리 탭은 관리 그룹으로 이동
+  // v1.2.35: 메뉴 정리 — 알림의 [즉시발송처리 결과](마스터는 + 발송 로그)를 [발송 내역] 필터 칩으로 통합 · 관리에 [미리보기] 추가
   const NAV_GROUPS = isMaster ? [
     { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
-    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }, { key: "pushLogs", label: "발송 로그" }] },
+    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "history", label: "발송 내역" }] },
     { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
-    { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "release", label: "배포 관리" }, { key: "security", label: "보안 관리" }] },
+    { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "release", label: "배포 관리" }, { key: "security", label: "보안 관리" }, { key: "preview", label: "미리보기" }] },
   ] : [
     { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
-    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }] },
+    { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "history", label: "발송 내역" }] },
     { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
-    { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "security", label: "보안 잠금" }] },
+    { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "security", label: "보안 잠금" }, { key: "preview", label: "미리보기" }] },
   ];
+  // v1.2.35: 발송 내역 필터 ("urgent" 긴급 결과 | "logs" 발송 로그(마스터))
+  let adminHistoryFilter = "urgent";
   const groupOfSub = (k) => NAV_GROUPS.find((g) => g.subs.some((s) => s.key === k)) || NAV_GROUPS[0];
   // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → 뉴스 > [중대재해] 직행
   let initialSub = "overview";
@@ -129,6 +133,8 @@ export async function renderAdmin(root, { session, onLogout }) {
     }
     else if (sub === "urgentSend") cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
     else if (sub === "urgentResults") cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: null, isAlive: () => token === tabToken });
+    else if (sub === "history") cleanup = await renderAdminHistoryTab(contentEl, token, isMaster);
+    else if (sub === "preview") renderAdminPreviewTab(contentEl);
     else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
     else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: null });
@@ -137,6 +143,31 @@ export async function renderAdmin(root, { session, onLogout }) {
     else if (sub === "security" && isMaster) await renderSecurityAdminTab(contentEl, { session, isAlive: () => token === tabToken });
     else await renderSecurityBlocksTab(contentEl, { session, isAlive: () => token === tabToken });
     if (token === tabToken && typeof cleanup === "function") tabCleanup = cleanup;
+  }
+
+  // v1.2.35: 알림 > 발송 내역 — [즉시발송처리 결과](+ 마스터 [발송 로그])를 상단 필터 칩으로 통합
+  async function renderAdminHistoryTab(host, token, master) {
+    const filters = master ? [["urgent", "긴급 결과"], ["logs", "발송 로그"]] : [["urgent", "긴급 결과"]];
+    if (!filters.some(([k]) => k === adminHistoryFilter)) adminHistoryFilter = "urgent";
+    const chips = el("div", { class: "wrap-gap hist-filter", role: "tablist", "aria-label": "발송 내역 필터" });
+    for (const [k, lb] of filters) {
+      chips.appendChild(el("button", {
+        type: "button", class: `chip${adminHistoryFilter === k ? " selected" : ""}`, text: lb, "data-history-filter": k,
+        on: { click: () => { if (adminHistoryFilter === k) return; adminHistoryFilter = k; if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } switchTab(); } },
+      }));
+    }
+    host.appendChild(chips);
+    let cleanup = null;
+    if (adminHistoryFilter === "logs" && master) cleanup = await renderPushLogsTab(host);
+    else cleanup = await renderUrgentResultsTab(host, { session, onlyBranchId: null, isAlive: () => token === tabToken });
+    return cleanup;
+  }
+
+  // v1.2.35: 관리 > 미리보기 — 새 대원 홈의 '오늘의 안전문화' 카드 미리보기 (읽기 전용)
+  function renderAdminPreviewTab(host) {
+    host.appendChild(el("div", { class: "section-title", text: "미리보기 · 대원 홈 오늘의 안전문화" }));
+    host.appendChild(buildSafetyCultureCard({ variant: "vehicle", onGoNews: null }));
+    host.appendChild(el("div", { class: "small muted mt10", text: "실제 대원 홈에서는 날씨 1줄 · 예약 예정 카드와 함께 표시되며, [오늘 안전사고 뉴스 확인하기]를 누르면 뉴스 탭으로 이동합니다." }));
   }
 
   renderTabs();

@@ -167,6 +167,47 @@ export function vehicleCardSummary(vehicle, opts = {}) {
 }
 
 /**
+ * v1.2.35: 접힘 차량 카드 — 오늘 보낸 회차별 제출/미제출 + 예약 예정 한 줄 표시 (추가 Firestore 읽기 0 · roundsOfVehicle 재사용)
+ *  · 발송 회차 1~2개: "01:00 ✓ · 06:00 ✕" (제출=초록 ✓ · 미제출=빨강 ✕)
+ *  · 발송 회차 3개 이상: 전부 완료 "3/3 ✓" · 미제출 있으면 "2/3 (06:00 미)" (미제출 최대 2개 + 외 N건)
+ *  · 예약 예정(status scheduled) 회차: "22:00 예정" (주황/중립 작게)
+ *  반환: [{ key, text, tone: "ok"|"miss"|"sched"|"summary-ok"|"summary-miss" }]
+ */
+export function collapsedRoundMarks(rounds) {
+  const list = Array.isArray(rounds) ? rounds : [];
+  const sent = list.filter((r) => r.schedule && r.schedule.status === "sent");
+  const scheduled = list.filter((r) => r.schedule && !r.isSubmitted && r.schedule.status === "scheduled");
+  const out = [];
+  const done = sent.filter((r) => r.isSubmitted).length;
+  const missing = sent.filter((r) => !r.isSubmitted);
+  if (sent.length === 1 || sent.length === 2) {
+    for (const r of sent) {
+      out.push({ key: `r-${r.time}`, text: `${r.time} ${r.isSubmitted ? "✓" : "✕"}`, tone: r.isSubmitted ? "ok" : "miss" });
+    }
+  } else if (sent.length >= 3) {
+    if (missing.length === 0) {
+      out.push({ key: "sum-ok", text: `${done}/${sent.length} ✓`, tone: "summary-ok" });
+    } else {
+      const times = missing.map((r) => r.time).filter(Boolean);
+      const shown = times.slice(0, 2).join(", ");
+      const extra = times.length > 2 ? ` 외 ${times.length - 2}건` : "";
+      out.push({ key: "sum-miss", text: `${done}/${sent.length} (${shown} 미${extra})`, tone: "summary-miss" });
+    }
+  }
+  for (const r of scheduled) out.push({ key: `s-${r.time}`, text: `${r.time} 예정`, tone: "sched" });
+  return out;
+}
+
+/** v1.2.35: 접힘 카드 색깔 점 — 초록 완료 · 주황 예정/지각 · 빨강 미제출 · 회색 알림 없음 */
+export function vehicleCardDotTone(statusCls) {
+  const c = String(statusCls || "");
+  if (c.includes("pill-green") || c.includes("pill-online")) return "green";
+  if (c.includes("pill-red")) return "red";
+  if (c.includes("pill-gray") || c.includes("pill-offline")) return "gray";
+  return "orange";
+}
+
+/**
  * 차량 카드 (v1.2.21 컴팩트 아코디언).
  * opts: { branchId, date, branchName, schedules, submissions(이 차량 제출 전체), receipt, newsView, inspections, onResetDevice }
  */
@@ -246,8 +287,10 @@ export function buildVehicleCardSections(vehicle, {
   }));
   actions.appendChild(toggleBtn);
 
+  const dotTone = vehicleCardDotTone(summary.status.cls);
   const row1 = el("div", { class: "v-c-row" }, [
     el("div", { class: "v-c-main" }, [
+      el("span", { class: `v-dot v-dot-${dotTone}`, "aria-hidden": "true" }),
       el("strong", { class: "v-c-title v-ellipsis", text: vehicleTitle(vehicle) }),
       el("span", { class: `pill ${summary.status.cls} v-c-badge`, text: summary.status.text }),
     ]),
@@ -302,6 +345,16 @@ export function buildVehicleCardSections(vehicle, {
     }));
   }
   wrap.appendChild(row2);
+
+  // ---- v1.2.35: 오늘 회차별 제출/미제출 · 예약 예정 한 줄 (접힘 카드 · 추가 읽기 0) ----
+  const roundMarks = collapsedRoundMarks(liveRounds);
+  if (roundMarks.length) {
+    const marksRow = el("div", { class: "v-round-line", "data-round-marks": "1" });
+    for (const mk of roundMarks) {
+      marksRow.appendChild(el("span", { class: `v-round-mark v-rm-${mk.tone}`, text: mk.text }));
+    }
+    wrap.appendChild(marksRow);
+  }
 
   /* ======================= 펼침(상세) ======================= */
   // ---- ① 상세 헤더: 가입·로그인·기기 배지 · 최근 접속 · 통화번호 · [로그인 기록]/[기기 초기화] ----
@@ -479,6 +532,9 @@ export function buildTodayNoticeAccordion(schedules, vehicles, { key = "today", 
     const expanded = noticeAccordionExpanded.has(key);
     const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
     const headTitle = rounds.length > 0 ? `${title} · ${rounds.length}건` : title;
+    // v1.2.35: 접힘 1줄 요약 — 완료(발송) X · 예정 Y ▾
+    const doneCount = rounds.filter((r) => r.isSent || r.isMissed).length;
+    const pendingCount = rounds.filter((r) => !r.isSent && !r.isMissed).length;
     const toggle = () => { if (!sc) return; setNoticeAccordionExpanded(key, !expanded); draw(); };
     wrap.appendChild(el("button", {
       type: "button", class: "noti-card-head noti-card-toggle", "aria-expanded": expanded ? "true" : "false",
@@ -486,7 +542,7 @@ export function buildTodayNoticeAccordion(schedules, vehicles, { key = "today", 
       on: { click: toggle },
     }, [
       el("span", { class: "noti-card-title", text: headTitle }),
-      scPill,
+      rounds.length ? el("span", { class: "noti-sum-line", text: `완료 ${doneCount} · 예정 ${pendingCount}` }) : scPill,
       sc ? el("span", { class: "noti-arrow", text: expanded ? "▲" : "▼", "aria-hidden": "true" }) : null,
     ]));
     if (!sc) {
@@ -494,10 +550,11 @@ export function buildTodayNoticeAccordion(schedules, vehicles, { key = "today", 
       return;
     }
     if (!expanded) {
-      const list = el("div", { class: "noti-collapsed-list" });
+      // v1.2.35: 기본 1줄 접힘 — 첫 화면에서 차량 카드들이 바로 보이도록 요약만 표시
+      const list = el("div", { class: "noti-collapsed-list noti-collapsed-1line" });
       for (const item of rounds) {
         const isDay = core.isDaytime(item.time);
-        const st = item.isSent ? "발송 완료" + (item.sentAt ? " " + formatClock(item.sentAt) : "") : item.isMissed ? "놓침" : "발송 예정";
+        const st = item.isSent ? "완료" + (item.sentAt ? " " + formatClock(item.sentAt) : "") : item.isMissed ? "놓침" : "예정";
         const stCls = item.isSent ? "is-sent" : item.isMissed ? "is-missed" : "is-pending";
         list.appendChild(el("button", {
           type: "button", class: "noti-round-line", title: "눌러서 펼치기",
@@ -505,13 +562,11 @@ export function buildTodayNoticeAccordion(schedules, vehicles, { key = "today", 
           on: { click: toggle },
         }, [
           el("span", { class: "noti-round-time", text: item.time }),
-          el("span", { class: "noti-round-dn", text: isDay ? "☀ 주간" : "🌙 야간" }),
-          el("span", { class: "noti-round-meta", text: `대상 ${core.scheduleTargetLabel(item, vehicles)}` }),
+          el("span", { class: "noti-round-dn", text: isDay ? "☀" : "🌙" }),
           el("span", { class: `noti-round-state ${stCls}`, text: st }),
         ]));
       }
       wrap.appendChild(list);
-      wrap.appendChild(el("div", { class: "noti-collapsed-hint", text: "카드를 누르면 발송 대상·안전 문구 전체가 펼쳐집니다." }));
       return;
     }
     rounds.forEach((item, idx) => {

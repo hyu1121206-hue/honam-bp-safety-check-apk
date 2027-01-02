@@ -604,6 +604,8 @@ data class DailySchedule(
     val repeatCount: Int = 0,
     /** v1.2.7: 발송 대상 차량 ID 목록 — 비어 있으면 기존 스케줄 호환(전체 차량 대상) */
     val targetVehicleIds: List<String> = emptyList(),
+    /** v1.2.35: 스케줄 문서의 근무구분 값(있으면 CSV 근무구분에 우선 사용 · day/night/주간/야간) */
+    val shift: String = "",
 ) {
     /** 요약용 첫 문구 */
     val primarySafetyMessage: String
@@ -671,6 +673,8 @@ data class DailySchedule(
                     ?.filter { it.isNotEmpty() }
                     ?.distinct()
                     ?: emptyList(),
+                // v1.2.35: 근무구분(shift) — 있으면 CSV 근무구분에 우선 사용
+                shift = doc.safeString("shift") ?: "",
             )
         }
     }

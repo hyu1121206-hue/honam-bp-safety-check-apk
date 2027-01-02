@@ -131,7 +131,7 @@ object NotificationHelper {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             // v1.2.34: 미확인 알림 카운트 +1 → 홈 화면 아이콘 배지 숫자(setNumber) 반영
-            .setNumber(BadgeHelper.incrementUnread(context))
+            .setNumber(BadgeHelper.countForNotify(context, notifyId))
             .setColor(ContextCompat.getColor(context, R.color.brand_navy))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -180,7 +180,7 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setVibrate(URGENT_VIBRATE)
             // v1.2.34: 미확인 알림 카운트 +1 → 홈 화면 아이콘 배지 숫자(setNumber) 반영
-            .setNumber(BadgeHelper.incrementUnread(context))
+            .setNumber(BadgeHelper.countForNotify(context, notificationId))
             .setColor(ContextCompat.getColor(context, R.color.brand_navy))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

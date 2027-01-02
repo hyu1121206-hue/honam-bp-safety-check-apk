@@ -789,12 +789,18 @@ fun TodayNoticeAccordion(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            when {
-                rounds.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
-                rounds.size > 1 -> StatusPill("${rounds.size}건", PillBlueBg, PillBlueFg)
-                sc?.isSent == true -> StatusPill("발송 완료" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                sc?.isMissed == true -> StatusPill("놓침", PillRedBg, PillRedFg)
-                else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
+            // v1.2.35: 접힘 1줄 요약 — 완료(발송) X · 예정 Y ▼
+            if (rounds.isNotEmpty()) {
+                val doneCount = rounds.count { it.isSent || it.isMissed }
+                val pendingCount = rounds.count { !it.isSent && !it.isMissed }
+                Text(
+                    "완료 $doneCount · 예정 $pendingCount",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                StatusPill("미설정", PillGrayBg, PillGrayFg)
             }
             if (rounds.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
@@ -809,43 +815,13 @@ fun TodayNoticeAccordion(
                 style = MaterialTheme.typography.bodyMedium,
             )
         } else if (!expanded) {
-            Spacer(Modifier.height(6.dp))
-            rounds.forEach { item ->
-                val isDay = SafetyRepository.isDaytimeTime(item.time)
-                val stText = when {
-                    item.isSent -> "발송 완료" + (item.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: "")
-                    item.isMissed -> "놓침"
-                    else -> "발송 예정"
-                }
-                val stColor = when {
-                    item.isSent -> PillGreenFg
-                    item.isMissed -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.primary
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp)).clickable { expanded = true },
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                        Text(item.time, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isDay) "☀ 주간" else "🌙 야간", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "대상 ${item.targetLabel(vehicles)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(stText, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, color = stColor, maxLines = 1, softWrap = false)
-                    }
-                }
+            // v1.2.35: 기본 1줄 접힘 — 첫 화면에서 차량 카드들이 바로 보이도록 회차 요약만 표시 (누르면 펼침)
+            Spacer(Modifier.height(5.dp))
+            val summary = rounds.joinToString(" · ") { item ->
+                val st = when { item.isSent -> "완료"; item.isMissed -> "놓침"; else -> "예정" }
+                "${item.time} $st"
             }
-            Spacer(Modifier.height(4.dp))
-            Text("카드를 누르면 발송 대상·안전 문구 전체가 펼쳐집니다.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(summary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else {
             rounds.forEachIndexed { idx, item ->
                 if (idx > 0) {
