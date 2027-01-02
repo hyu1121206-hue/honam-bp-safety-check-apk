@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
 import urllib.error
@@ -45,8 +46,23 @@ def call(method: str, url: str, token: str, body: dict | None = None):
         return e.code, e.read().decode("utf-8", "ignore")
 
 
+def get_access_token() -> str:
+    """Cloud Shell(gcloud) · GitHub Actions(서비스 계정 GOOGLE_APPLICATION_CREDENTIALS) 모두 지원."""
+    env_tok = os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    sa_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if sa_path and os.path.exists(sa_path):
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_file(sa_path, scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        creds.refresh(Request())
+        return creds.token
+    return subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+
+
 def main() -> int:
-    token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+    token = get_access_token()
 
     st, cur = call("GET", f"{BASE}/system_config/app_release", token)
     min_req = None

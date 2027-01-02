@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -289,11 +290,25 @@ def cleanup(token):
     print(f"CHECK_LEFT {left} {'CLEAN' if left == 0 else 'DIRTY'}")
 
 
+def get_access_token() -> str:
+    env_tok = os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    sa_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if sa_path and os.path.exists(sa_path):
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_file(sa_path, scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        creds.refresh(Request())
+        return creds.token
+    return subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in ("create", "dump", "cleanup"):
         print(__doc__)
         return 1
-    token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+    token = get_access_token()
     {"create": create, "dump": dump, "cleanup": cleanup}[sys.argv[1]](token)
     return 0
 
