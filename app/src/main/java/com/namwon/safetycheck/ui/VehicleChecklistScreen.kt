@@ -21,6 +21,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,7 +118,9 @@ import com.namwon.safetycheck.data.INSPECTION_TYPES
 import androidx.compose.material3.AlertDialog
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PHOTO_REQUIRED_WEATHERS
+import com.namwon.safetycheck.data.PledgeRound
 import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SafetyPledgeRules
 import com.namwon.safetycheck.data.SafetyNews
 import com.namwon.safetycheck.data.SafetyNewsItem
 import com.namwon.safetycheck.data.SafetyRepository
@@ -299,6 +302,16 @@ fun VehicleChecklistScreen(
     var historyDeleteInsp by remember { mutableStateOf<MonthlyInspection?>(null) }
     var historyInspDeleting by remember { mutableStateOf(false) }
 
+    // v1.2.33: 오늘안전다짐 — 현재 교대 회차 문서가 없으면 전체화면 필수 팝업(권한 게이트 통과 후)
+    //  · 결정적 ID({branchId}_{vehicleId}_{shiftDate}_{shift}) getDoc 1 read 로 미작성 여부 확인
+    //  · 입력 초안은 교대 시간 변경·재렌더에도 유지(빈 값으로 자동 채우지 않음)
+    var pledgeRound by remember { mutableStateOf<PledgeRound?>(SafetyPledgeRules.roundAt(System.currentTimeMillis())) }
+    var pledgeDone by remember { mutableStateOf(false) }
+    var pledgeChecked by remember { mutableStateOf(false) }
+    var pledgeDocIdState by remember { mutableStateOf("") }
+    var pledgeNameDraft by remember { mutableStateOf("") }
+    var pledgeTextDraft by remember { mutableStateOf("") }
+
     // 오늘의 안전 뉴스 (system_config/safety_news 실시간 구독 — 매일 자동 교체)
     var safetyNews by remember { mutableStateOf<SafetyNews?>(null) }
     // v1.1.1: 오늘 내 안전 뉴스 시청 기록 · 주행 중(GPS 15km/h 이상) 차단 / 정차 확인 체크 폴백
@@ -386,6 +399,40 @@ fun VehicleChecklistScreen(
         val vid = vehicleId ?: return@LaunchedEffect
         runCatching { repo.reportAppVersion(vid) }
     }
+    // v1.2.33: 오늘안전다짐 — 현재 시각(KST)의 교대 회차로 문서 존재 확인 (같은 회차면 추가 읽기 없이 상태만 갱신)
+    suspend fun checkPledge(nowMs: Long = System.currentTimeMillis()) {
+        val bid = branchId ?: return
+        val vid = vehicleId ?: return
+        val round = SafetyPledgeRules.roundAt(nowMs)
+        val docId = SafetyPledgeRules.docId(bid, vid, round.shiftDate, round.shift)
+        val cur = pledgeRound
+        if (cur != null && cur.roundKey == round.roundKey && pledgeDocIdState == docId) {
+            if (cur.status != round.status) pledgeRound = round
+            pledgeChecked = true
+            return
+        }
+        val existing = runCatching { repo.getSafetyPledge(bid, vid, round.shiftDate, round.shift) }.getOrNull()
+        pledgeRound = round
+        pledgeDocIdState = docId
+        pledgeDone = existing != null
+        pledgeChecked = true
+    }
+    // 차량 진입·재조회 시 1회 확인 (권한 게이트 통과 후 이 결과로 필수 팝업 표시)
+    LaunchedEffect(branchId, vehicleId, reloadKey) {
+        if (branchId != null && vehicleId != null) checkPledge()
+    }
+    // v1.2.33: 30초마다 교대 경계(07:00 · 19:00)와 정시 마감(10:00 · 21:00) 체크 — 회차가 바뀌면 새 회차 문서 1 read 확인, 상태만 바뀌면 화면만 갱신
+    LaunchedEffect(branchId, vehicleId) {
+        if (branchId == null || vehicleId == null) return@LaunchedEffect
+        while (true) {
+            delay(30_000L)
+            if (vehicleRevoked) continue
+            val cur = pledgeRound ?: continue
+            val r = SafetyPledgeRules.roundAt(System.currentTimeMillis())
+            if (r.roundKey != cur.roundKey) checkPledge()
+            else if (r.status != cur.status) pledgeRound = r
+        }
+    }
     // v1.2.23: 내 차량이 대상인 미확인 긴급 메시지 실시간 구독 → 닫을 수 없는 자동 팝업
     LaunchedEffect(vehicleId, branchId) {
         val vid = vehicleId ?: return@LaunchedEffect
@@ -404,7 +451,7 @@ fun VehicleChecklistScreen(
     }
     // v1.2.22: 설정 화면에서 권한을 켜고 앱으로 돌아오면 자동으로 다시 검사 → 둘 다 허용이면 게이트가 즉시 닫힘
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (vehicleId != null) scope.launch { reportCurrentPermissions() }
+        if (vehicleId != null) scope.launch { reportCurrentPermissions(); checkPledge() }
     }
     LaunchedEffect(vehicleId) {
         val vid = vehicleId ?: return@LaunchedEffect
@@ -453,8 +500,9 @@ fun VehicleChecklistScreen(
     //  - 매월 1~2일(KST): 사다리(매월) + 1·4·7·10월 차량용 소화기 · 매월 15일~말일(KST): 블랙박스(펌웨어 업데이트 확인 후 등록 안내)
     //  - 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · [오늘 그만 보기]는 KST 날짜 키로 SharedPreferences 에 저장
     val inspPopupPrefs = remember { context.getSharedPreferences("honam_insp_popup_v1213", Context.MODE_PRIVATE) }
-    LaunchedEffect(tab, loading, inspections) {
-        if (tab == VehicleTab.HOME && !loading) {
+    // v1.2.33: 오늘안전다짐 필수 팝업이 떠 있는 동안에는 정기점검 팝업을 겹쳐 띄우지 않습니다(제출 후 pledgeDone=true → 표시)
+    LaunchedEffect(tab, loading, inspections, pledgeDone) {
+        if (tab == VehicleTab.HOME && !loading && pledgeDone) {
             val nowDate = InspectionPeriod.kstNow()
             val todayKey = InspectionPeriod.kstDateStr(nowDate)
             val dismissedToday = inspPopupPrefs.getString("dismissedDate", "") == todayKey
@@ -702,6 +750,52 @@ fun VehicleChecklistScreen(
             AndroidPermissionGuideDialog(kind = kind, onDismiss = { permGuideKind = null }, onOpenSettings = { openAppSettings(context) })
         }
         // v1.2.23: 권한 게이트 중에도 긴급 안전 메시지 팝업은 반드시 표시
+        UrgentMessagePopupHost(
+            messages = urgentMessages, input = urgentAckInput, onInputChange = { urgentAckInput = it },
+            busy = urgentAckBusy, onConfirm = confirmUrgent,
+        )
+        return
+    }
+
+    // ==================== v1.2.33: 오늘안전다짐 필수 팝업 — 권한 게이트 통과 후, 현재 교대 회차 문서가 없으면 전체화면 닫기 불가 ====================
+    //  · 닫기·뒤로가기(BackHandler)·하단 내비·다른 탭 이동 불가 — 제출 성공 즉시 팝업 해제 → 홈 이동
+    val activePledgeRound = pledgeRound
+    if (!loading && pledgeChecked && activePledgeRound != null && !pledgeDone) {
+        PledgeGateScreen(
+            round = activePledgeRound,
+            nameDraft = pledgeNameDraft,
+            textDraft = pledgeTextDraft,
+            onNameChange = { pledgeNameDraft = it.replace("\n", " ").take(SafetyPledgeRules.MAX_NAME_CHARS) },
+            onTextChange = { pledgeTextDraft = it.take(SafetyPledgeRules.MAX_TEXT_CHARS) },
+            onSubmit = submit@{ name, text ->
+                val bid = branchId
+                val vid = vehicleId
+                if (bid == null || vid == null) return@submit "차량 정보가 없습니다."
+                val nowRound = SafetyPledgeRules.roundAt(System.currentTimeMillis())
+                if (nowRound.roundKey != activePledgeRound.roundKey) {
+                    checkPledge()
+                    return@submit "교대 시간이 바뀌어 새 회차로 다시 불러왔습니다. 다시 작성해 주세요."
+                }
+                val cs = (vehicle?.callsign ?: session.name).trim().ifEmpty { session.name }
+                val res = runCatching { repo.submitSafetyPledge(bid, vid, cs, nowRound, name, text) }
+                val err = res.exceptionOrNull()
+                if (err == null && res.getOrNull() != null) {
+                    pledgeRound = nowRound
+                    pledgeDocIdState = SafetyPledgeRules.roundDocId(bid, vid, nowRound)
+                    pledgeDone = true
+                    pledgeNameDraft = ""
+                    pledgeTextDraft = ""
+                    tab = VehicleTab.HOME
+                    message = null
+                    info = "오늘안전다짐을 제출했습니다."
+                    Toast.makeText(context, "오늘안전다짐을 제출했습니다. 안전한 하루 되세요!", Toast.LENGTH_SHORT).show()
+                    null
+                } else {
+                    err?.message ?: "제출하지 못했습니다. 잠시 후 다시 시도해 주세요."
+                }
+            },
+        )
+        // 긴급 안전 메시지가 있으면 오늘안전다짐 팝업 위에 함께 표시
         UrgentMessagePopupHost(
             messages = urgentMessages, input = urgentAckInput, onInputChange = { urgentAckInput = it },
             busy = urgentAckBusy, onConfirm = confirmUrgent,

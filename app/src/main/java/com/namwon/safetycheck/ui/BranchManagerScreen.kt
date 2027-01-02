@@ -91,6 +91,8 @@ import com.namwon.safetycheck.data.MonthlyInspection
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SafetyPledge
+import com.namwon.safetycheck.data.SafetyPledgeRules
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.SafetyRound
 import com.namwon.safetycheck.data.SafetyTemplate
@@ -209,7 +211,7 @@ fun BranchManagerScreen(
 
     // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("today", "오늘 현황"), SubTabItem("vehicles", "차량 관리"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("today", "오늘 현황"), SubTabItem("pledges", "오늘안전다짐"), SubTabItem("vehicles", "차량 관리"))),
         NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("requests", "요청 리스트"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"))),
         NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
@@ -249,7 +251,8 @@ fun BranchManagerScreen(
             modifier = Modifier.fillMaxSize().padding(inner),
         ) {
             when (sub) {
-                "today" -> BranchTodayTab(repo, branchId, b)
+                "today" -> BranchTodayTab(repo, branchId, b, onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") })
+                "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = branchId, branch = b)
                 "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { sub = "requests"; lastSub = lastSub + ("alert" to "requests") })
                 "requests" -> BranchRequestListTab(repo, branchId, branchName = b.displayTeamName)
                 "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = branchId)
@@ -547,7 +550,7 @@ private data class BranchTodayLoad(
 )
 
 @Composable
-private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch) {
+private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch, onOpenPledges: () -> Unit = {}) {
     val context = LocalContext.current
     val today = TimeUtils.today()
     // v1.2.29: 날짜 선택기(◀ 이전날 · 날짜 · 다음날 ▶)에서 고른 날짜 — 상단 제출 현황·알림·차량 카드·엑셀(CSV) 이 모두 이 날짜 기준
@@ -562,6 +565,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
     // v1.2.8: 푸시 수신 기록 — 예정/발송/확인(앱 열기) 시각 서브 정보
     var receipts by remember { mutableStateOf<List<PushReceipt>>(emptyList()) }
+    // v1.2.33: 그 날짜 오늘안전다짐(주간·야간) — 접힘 차량 카드 칩
+    var pledges by remember { mutableStateOf<List<SafetyPledge>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     // v1.2.21: 컴팩트 아코디언 — 펼친 차량 ID 집합(기본 모두 접힘) + 안내 배너(재로그인 알림 예약 등)
@@ -589,12 +594,15 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             val nvs = runCatching { repo.listNewsViewsOnDate(viewDate, onlyBranchId = branchId) }.getOrDefault(emptyList())
             val insps = runCatching { repo.listInspectionsForOverview(branchId) }.getOrDefault(emptyList())
             val rcs = runCatching { repo.listPushReceiptsOfBranchOnDate(branchId, viewDate) }.getOrDefault(emptyList())
+            // v1.2.33: 오늘안전다짐(그 날짜 주간·야간) — 접힘 차량 카드 칩
+            val pls = runCatching { repo.listPledgesOfBranchOnDate(branchId, viewDate) }.getOrDefault(emptyList())
             vehicles = v
             submissions = s
             schedules = scs
             newsViews = nvs
             inspections = insps
             receipts = rcs
+            pledges = pls
             message = null
         } catch (e: CancellationException) {
             throw e // 화면 이탈·재조회로 인한 정상 취소 — 에러 배너로 표시하지 않음
@@ -641,6 +649,14 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             }
         }
     }
+    // v1.2.33: 오늘안전다짐 실시간 구독 — 차량이 다짐을 제출하면 접힘 카드 칩(주간 ✓ / 지각 / 미작성) 즉시 갱신
+    LaunchedEffect(viewDate) {
+        runCatching {
+            repo.observePledgesOfBranchOnDate(branchId, viewDate).collect { list ->
+                pledges = list
+            }
+        }
+    }
 
     val subsByVehicle = submissions.groupBy { it.vehicleId }
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
@@ -666,6 +682,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     val requestedBy = (branch.displayTeamName + " 소팀장 " + branch.managerDisplayTitle.ifBlank { branch.managerName }).trim()
     // 가입 완료(앱 연결됨) 차량 우선, 그 다음 호출부호 순
     val sortedVehicles = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
+    // v1.2.33: 접힘 차량 카드 주간/야간 오늘안전다짐 칩
+    val pledgeMap = SafetyPledgeRules.mapPledges(pledges)
 
     Column(
         Modifier
@@ -688,6 +706,9 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
         }
+
+        // v1.2.33: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
+        PledgeNoticeCard(onOpen = onOpenPledges, modifier = Modifier.padding(bottom = 8.dp))
 
         // 알림 + 안전 문구 — v1.2.31: 기본 접힘 아코디언(회차별 1줄 요약 · 누르면 발송 대상·안전 문구 전체 펼침)
         TodayNoticeAccordion(
@@ -845,6 +866,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                     onReloginNotice = { ok, text -> info = text; message = null },
                     // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 소팀장 요청자 표시
                     requestedBy = requestedBy,
+                    // v1.2.33: 접힘 카드 주간/야간 다짐 칩
+                    pledges = SafetyPledgeRules.pledgesForVehicleDay(pledgeMap, branchId, v.id, viewDate),
                 )
             }
         }

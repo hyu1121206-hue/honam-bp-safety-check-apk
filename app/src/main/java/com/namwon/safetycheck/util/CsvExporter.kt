@@ -52,6 +52,10 @@ object CsvExporter {
         return "호남안전ON_안전점검_${scope}${periodKey}.csv"
     }
 
+    /** v1.2.33: 오늘안전다짐 CSV 파일명 — 예: 호남안전ON_오늘안전다짐_남원BP소팀_2027-01-02.csv / …_2027-01.csv */
+    fun pledgeFileName(branch: Branch?, periodKey: String): String =
+        com.namwon.safetycheck.data.SafetyPledgeRules.pledgeCsvFileName(branch?.let { branchDisplayName(it) }, periodKey)
+
     /** v1.2.29: CSV 회차 매칭 — SafetyRepository.submissionMatchesSchedule 과 동일 규칙(엄격 scheduleId 매칭) */
     private fun csvMatchesSchedule(sub: CheckSubmission, sc: DailySchedule): Boolean {
         val sid = sub.scheduleId
@@ -216,9 +220,14 @@ object CsvExporter {
 
     /** BOM 붙여 UTF-8 로 저장 후 공유 시트 열기 */
     fun shareCsv(context: Context, fileName: String, csvContent: String) {
+        shareCsvExact(context, fileName, BOM + csvContent)
+    }
+
+    /** v1.2.33: 완성된 CSV 문자열(이미 BOM 포함 가능)을 그대로 UTF-8 저장 후 공유 시트 열기 — 오늘안전다짐 CSV */
+    fun shareCsvExact(context: Context, fileName: String, content: String) {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val file = File(dir, fileName)
-        file.writeText(BOM + csvContent, Charsets.UTF_8)
+        file.writeText(content, Charsets.UTF_8)
 
         val authority = context.packageName + ".fileprovider"
         val uri = FileProvider.getUriForFile(context, authority, file)

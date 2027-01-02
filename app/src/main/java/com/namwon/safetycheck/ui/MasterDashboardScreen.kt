@@ -201,7 +201,7 @@ fun MasterDashboardScreen(
     //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
     //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리·미리보기) 빠짐없이 포함
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"), SubTabItem("pledges", "오늘안전다짐"))),
         NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"), SubTabItem("pushLogs", "발송 로그"))),
         NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
@@ -368,7 +368,8 @@ fun MasterDashboardScreen(
                     onSelect = { k -> sub = k; lastSub = lastSub + (groupKey to k) },
                 ) {
                     when (sub) {
-                        "overview" -> HqOverviewTab(repo, "마스터 ${session.name}".trim())
+                        "overview" -> HqOverviewTab(repo, "마스터 ${session.name}".trim(), onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") })
+                        "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = null, branch = null)
                         "branches" -> HqBranchesTab(repo)
                         "hqAdmins" -> HqAdminsTab(repo, session, canManage = true)
                         "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합

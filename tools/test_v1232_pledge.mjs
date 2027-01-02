@@ -133,8 +133,8 @@ ok("CSV 따옴표 이스케이프", csvQuote.includes("\"안전 \"\"최우선\"\
 ok("CSV 파일명", P.pledgeCsvFileName({ displayTeamName: "검증소팀" }, "2027-01-02") === "호남안전ON_오늘안전다짐_검증소팀_2027-01-02.csv" && P.pledgeCsvFileName(null, "2027-01") === "호남안전ON_오늘안전다짐_2027-01.csv");
 
 // ---- 7) 버전 · 구성 파일 ----
-ok("config.js APP_VERSION = 1.2.32", /export const APP_VERSION = "1\.2\.32";/.test(CONFIG_SRC));
-ok("sw.js 캐시 키 honam-safety-on-pwa-v1232-1", /const CACHE = 'honam-safety-on-pwa-v1232-1';/.test(SW_SRC));
+ok("config.js APP_VERSION = 1.2.33 (v1.2.33 버전 동기화)", /export const APP_VERSION = "1\.2\.33";/.test(CONFIG_SRC));
+ok("sw.js 캐시 키 honam-safety-on-pwa-v1233-1 (v1.2.33 버전 동기화)", /const CACHE = 'honam-safety-on-pwa-v1233-1';/.test(SW_SRC));
 ok("sw.js SHELL 에 pledge.js·pledgeui.js 포함", SW_SRC.includes("'./js/pledge.js'") && SW_SRC.includes("'./js/pledgeui.js'"));
 ok("pledge.js 에 선택 칩/자동 채우기 없음(버튼·onclick 미사용)", !/addEventListener\("click"/.test(PLEDGE_SRC) && !/onclick/i.test(PLEDGE_SRC));
 

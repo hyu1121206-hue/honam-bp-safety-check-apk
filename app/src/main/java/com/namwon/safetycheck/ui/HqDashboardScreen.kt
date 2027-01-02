@@ -67,6 +67,8 @@ import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
+import com.namwon.safetycheck.data.SafetyPledge
+import com.namwon.safetycheck.data.SafetyPledgeRules
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
@@ -103,7 +105,7 @@ fun HqDashboardScreen(
     // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
     //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"), SubTabItem("pledges", "오늘안전다짐"))),
         NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("urgentResults", "즉시발송처리 결과"))),
         NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
@@ -142,7 +144,8 @@ fun HqDashboardScreen(
             modifier = Modifier.fillMaxSize().padding(inner),
         ) {
             when (sub) {
-                "overview" -> HqOverviewTab(repo, "본부 관리자 ${session.name}".trim())
+                "overview" -> HqOverviewTab(repo, "본부 관리자 ${session.name}".trim(), onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") })
+                "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = null, branch = null)
                 "branches" -> HqBranchesTab(repo)
                 "hqAdmins" -> HqAdminsTab(repo, session, canManage = false)
                 "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
@@ -182,10 +185,12 @@ private data class OverviewLoad(
     val receipts: List<PushReceipt>,
     val newsViews: List<NewsView> = emptyList(),
     val inspections: List<MonthlyInspection> = emptyList(),
+    // v1.2.33: 오늘안전다짐 — 접힘 차량 카드 주간/야간 다짐 칩
+    val pledges: List<SafetyPledge> = emptyList(),
 )
 
 @Composable
-fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관리자") {
+fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관리자", onOpenPledges: () -> Unit = {}) {
     val context = LocalContext.current
     var date by remember { mutableStateOf(TimeUtils.today()) }
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
@@ -197,6 +202,8 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
     var newsViews by remember { mutableStateOf<List<NewsView>>(emptyList()) }
     // v1.2.0: 3종 정기점검 기록 + 소팀 필터(전체/각 소팀명)
     var inspections by remember { mutableStateOf<List<MonthlyInspection>>(emptyList()) }
+    // v1.2.33: 오늘안전다짐(그 날짜 주간·야간) — 접힘 차량 카드 칩
+    var pledges by remember { mutableStateOf<List<SafetyPledge>>(emptyList()) }
     var branchFilter by remember { mutableStateOf("all") }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -253,7 +260,9 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
             val recs = runCatching { repo.listPushReceiptsOnDate(date) }.getOrDefault(emptyList())
             val nvs = runCatching { repo.listNewsViewsOnDate(date) }.getOrDefault(emptyList())
             val insps = runCatching { repo.listInspectionsForOverview(null) }.getOrDefault(emptyList())
-            OverviewLoad(bs, vMap, subs, schedMap, recs, nvs, insps)
+            // v1.2.33: 오늘안전다짐(그 날짜 주간·야간) — 접힘 차량 카드 칩
+            val pls = runCatching { repo.listPledgesOnDate(date) }.getOrDefault(emptyList())
+            OverviewLoad(bs, vMap, subs, schedMap, recs, nvs, insps, pls)
         }.onSuccess { load ->
             branches = load.branches
             vehiclesByBranch = load.vehiclesByBranch
@@ -262,6 +271,7 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
             receipts = load.receipts
             newsViews = load.newsViews
             inspections = load.inspections
+            pledges = load.pledges
             // v1.2.8: 첫 로드 시 아코디언 기본 상태 — 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
             if (!accordionInit) {
                 val activeIds = load.branches.filter { it.active }.map { it.id }
@@ -288,12 +298,16 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
             launch { runCatching { repo.observeSchedulesOnDate(date).collect { list -> schedules = list.groupBy { it.branchId } } } }
             launch { runCatching { repo.observeSubmissionsOnDate(date).collect { list -> submissions = list } } }
             launch { runCatching { repo.observePushReceiptsOnDate(date).collect { list -> receipts = list } } }
+            // v1.2.33: 오늘안전다짐 실시간 구독 (전체) — 접힘 카드 다짐 칩 즉시 갱신
+            launch { runCatching { repo.observePledgesOnDate(date).collect { list -> pledges = list } } }
         } else {
             expandedBranchIds.forEach { bid ->
                 launch { runCatching { repo.observeVehicles(bid).collect { list -> vehiclesByBranch = vehiclesByBranch + (bid to list) } } }
                 launch { runCatching { repo.observeSchedulesOfBranchOnDate(bid, date).collect { list -> schedules = schedules + (bid to list) } } }
                 launch { runCatching { repo.observeSubmissionsOfBranchOnDate(bid, date).collect { list -> submissions = submissions.filter { it.branchId != bid } + list } } }
                 launch { runCatching { repo.observePushReceiptsOfBranchOnDate(bid, date).collect { list -> receipts = receipts.filter { it.branchId != bid } + list } } }
+                // v1.2.33: 오늘안전다짐 실시간 구독(펼친 소팀만) — 접힌 소팀은 구독 안 함(무료 한도 절약)
+                launch { runCatching { repo.observePledgesOfBranchOnDate(bid, date).collect { list -> pledges = pledges.filter { it.branchId != bid } + list } } }
             }
         }
     }
@@ -310,6 +324,8 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
     // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/4건 (Y회) 배지 · v1.2.16)
     val newsViewByVehicle = newsViews.associateBy { it.vehicleId }
+    // v1.2.33: 접힘 차량 카드 주간/야간 안전다짐 칩 — 현재 선택(소팀 필터) 범위
+    val pledgeMap = SafetyPledgeRules.mapPledges(pledges.filter { p -> activeBranches.any { it.id == p.branchId } })
     val submissionsByVehicle = submissions.groupBy { it.vehicleId }
     val total = activeVehicles.size
     // v1.2.8: 상단 전체 제출 현황도 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다(모순 수정)
@@ -402,6 +418,10 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
         Spacer(Modifier.height(8.dp))
         MessageBanner(message)
         MessageBanner(info, isError = false)
+        // v1.2.33: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
+        Spacer(Modifier.height(8.dp))
+        PledgeNoticeCard(onOpen = onOpenPledges)
+        Spacer(Modifier.height(8.dp))
         if (loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
@@ -670,6 +690,8 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
                             onReloginNotice = { ok, text -> if (ok) { info = text; message = null } else { message = text; info = null } },
                             // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 본부/마스터 요청자 표시
                             requestedBy = requesterLabel,
+                            // v1.2.33: 접힘 카드 주간/야간 다짐 칩
+                            pledges = SafetyPledgeRules.pledgesForVehicleDay(pledgeMap, branch.id, v.id, date),
                         )
                     }
                 }

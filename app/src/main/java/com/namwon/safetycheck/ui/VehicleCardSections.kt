@@ -50,7 +50,9 @@ import com.namwon.safetycheck.data.INSPECTION_TYPES
 import com.namwon.safetycheck.data.MonthlyInspection
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
+import com.namwon.safetycheck.data.PledgeDayPair
 import com.namwon.safetycheck.data.PushReceipt
+import com.namwon.safetycheck.data.SafetyPledgeRules
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
@@ -207,6 +209,8 @@ fun VehicleCardSections(
     onReloginNotice: ((Boolean, String) -> Unit)? = null,
     // v1.2.31: 수동 [🔄 업데이트 알림 보내기] 요청자 표시(예: "남원BP소팀장 홍길동" · "본부 관리자 홍길동" · "마스터") — 넘길 때만 개별 버튼 표시
     requestedBy: String? = null,
+    // v1.2.33: 오늘안전다짐(주간/야간) — 접힘 요약에 작은 칩 표시(주간 ✓ / 주간 지각 / 주간 미작성 · 야간 …)
+    pledges: PledgeDayPair? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -350,6 +354,22 @@ fun VehicleCardSections(
             // v1.2.22: 로그인 상태 배지 — 접힘 상태에서 바로 확인 (● 로그인됨 / 로그아웃됨)
             if (vehicle.isLoggedIn) CompactChip("● 로그인됨", Color(0xFFDCFCE7), Color(0xFF16A34A))
             else CompactChip("로그아웃됨", Color(0xFFFEE2E2), Color(0xFFDC2626))
+            // v1.2.33: 오늘안전다짐 요약 칩 — 주간 ✓ / 주간 지각 / 주간 미작성 · 야간 … (작게 · 카드 높이 유지)
+            if (pledges != null) {
+                listOf("주간" to pledges.day, "야간" to pledges.night).forEach { (shiftLabel, p) ->
+                    val (pBg, pFg) = when {
+                        p == null -> PillGrayBg to PillGrayFg
+                        p.status == SafetyPledgeRules.STATUS_LATE -> PillOrangeBg to PillOrangeFg
+                        else -> PillGreenBg to PillGreenFg
+                    }
+                    val pText = when {
+                        p == null -> "$shiftLabel 미작성"
+                        p.status == SafetyPledgeRules.STATUS_LATE -> "$shiftLabel 지각"
+                        else -> "$shiftLabel ✓"
+                    }
+                    CompactChip(pText, pBg, pFg)
+                }
+            }
             // v1.2.24: 알림 허용 상태 — granted 면 ● 로그인됨과 같은 초록 톤의 '● 알림 켜짐' 칩 표시
             //  · denied/default → 아래 빨강 '⚠ 알림 꺼짐' 유지 · 권한 미보고(구버전) → 표시 안 함
             if (vehicle.notificationPermission == "granted") {

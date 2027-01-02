@@ -2360,6 +2360,99 @@ class SafetyRepository(private val appContext: Context? = null) {
         awaitClose { registration.remove() }
     }
 
+    /* ---------------- v1.2.33: 오늘안전다짐 (safety_pledges · 웹앱 v1.2.32 와 동일) ----------------
+     *  · 문서 ID = {branchId}_{vehicleId}_{shiftDate}_{shift} (결정적 ID → 차량 진입 시 getDoc 1 read)
+     *  · 차량(BP)은 본인 문서 읽기/생성만 가능(수정·삭제·타 차량 차단 — firestore.rules)
+     *  · 소팀장은 자기 branchId 읽기, 본부·마스터는 전체 읽기 */
+    private fun parsePledgeDoc(doc: com.google.firebase.firestore.DocumentSnapshot): SafetyPledge? =
+        SafetyPledge.fromMap(doc.id, doc.data ?: emptyMap())
+
+    /** 차량 진입 시 현재 교대 회차 문서 1건 getDoc — 없으면 null (필수 팝업 표시) */
+    suspend fun getSafetyPledge(branchId: String, vehicleId: String, shiftDate: String, shift: String): SafetyPledge? {
+        val id = SafetyPledgeRules.docId(branchId, vehicleId, shiftDate, shift)
+        val snap = col(SafetyPledgeRules.COLLECTION).document(id).get().await()
+        return if (snap.exists()) parsePledgeDoc(snap) else null
+    }
+
+    /** 차량(BP) 오늘안전다짐 제출 — 입력 검증 후 결정적 ID 문서 생성(1 write) */
+    suspend fun submitSafetyPledge(
+        branchId: String,
+        vehicleId: String,
+        callsign: String,
+        round: PledgeRound,
+        workerName: String,
+        text: String,
+        appVersion: String = BuildConfig.VERSION_NAME,
+    ): Result<SafetyPledge> = runCatching {
+        val nameV = SafetyPledgeRules.validateName(workerName)
+        if (!nameV.ok) error(nameV.message)
+        val textV = SafetyPledgeRules.validateText(text)
+        if (!textV.ok) error(textV.message)
+        if (!TimeUtils.isValidDate(round.shiftDate) || (round.shift != SafetyPledgeRules.SHIFT_DAY && round.shift != SafetyPledgeRules.SHIFT_NIGHT)) {
+            error("교대 시간 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+        }
+        val cs = callsign.trim()
+        if (cs.isEmpty()) error("호출부호 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+        val id = SafetyPledgeRules.docId(branchId, vehicleId, round.shiftDate, round.shift)
+        val data = hashMapOf<String, Any?>(
+            "branchId" to branchId,
+            "vehicleId" to vehicleId,
+            "callsign" to cs.take(40),
+            "shiftDate" to round.shiftDate,
+            "shift" to round.shift,
+            "workerName" to nameV.value,
+            "text" to textV.value,
+            "status" to round.status,
+            "createdAtMs" to System.currentTimeMillis(),
+            "appVersion" to appVersion.take(20),
+        )
+        val ref = col(SafetyPledgeRules.COLLECTION).document(id)
+        try {
+            ref.set(data).await()
+            SafetyPledge.fromMap(id, data) ?: error("제출 내용을 확인하지 못했습니다.")
+        } catch (e: Exception) {
+            // 같은 회차 문서가 이미 있으면(다른 기기·재시도) 생성은 거부되지만 이미 제출된 것이므로 성공으로 안내
+            val snap = runCatching { ref.get().await() }.getOrNull()
+            if (snap != null && snap.exists()) {
+                parsePledgeDoc(snap) ?: error(e.message ?: "제출하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun listPledgesOnDate(date: String): List<SafetyPledge> = runCatching {
+        col(SafetyPledgeRules.COLLECTION).whereEqualTo("shiftDate", date).get().await()
+            .documents.mapNotNull { parsePledgeDoc(it) }
+    }.getOrDefault(emptyList())
+
+    suspend fun listPledgesOfBranchOnDate(branchId: String, date: String): List<SafetyPledge> = runCatching {
+        col(SafetyPledgeRules.COLLECTION).whereEqualTo("branchId", branchId).whereEqualTo("shiftDate", date).get().await()
+            .documents.mapNotNull { parsePledgeDoc(it) }
+    }.getOrDefault(emptyList())
+
+    /** 본부·마스터 — 그 날짜 전체 오늘안전다짐 실시간 구독 */
+    fun observePledgesOnDate(date: String): Flow<List<SafetyPledge>> = callbackFlow {
+        val registration = col(SafetyPledgeRules.COLLECTION).whereEqualTo("shiftDate", date)
+            .addSnapshotListener { snap, err ->
+                if (err != null) { close(err); return@addSnapshotListener }
+                val list = runCatching { snap?.documents?.mapNotNull { parsePledgeDoc(it) } ?: emptyList() }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /** 소팀장(자기 지사) · 본부/마스터 절약 모드(펼친 소팀) — 그 날짜 오늘안전다짐 실시간 구독 */
+    fun observePledgesOfBranchOnDate(branchId: String, date: String): Flow<List<SafetyPledge>> = callbackFlow {
+        val registration = col(SafetyPledgeRules.COLLECTION).whereEqualTo("branchId", branchId).whereEqualTo("shiftDate", date)
+            .addSnapshotListener { snap, err ->
+                if (err != null) { close(err); return@addSnapshotListener }
+                val list = runCatching { snap?.documents?.mapNotNull { parsePledgeDoc(it) } ?: emptyList() }.getOrDefault(emptyList())
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
     /**
      * CSV 내보내기(일별·월별)용 하루치 데이터 묶음.
      * - onlyBranchId 가 null 이면 마스터·본부(전체 지사), 값이 있으면 지사팀장(해당 지사만) 범위로 조회합니다.
