@@ -58,6 +58,15 @@ v1.2.25 자동: 110분마다 system_config/major_disaster_alerts(중대재해 �
   · 회차 제출 확인: 차량별 문서 get 대신 (branchId, date) 쿼리 1번으로 제출 문서를 읽어 대조.
   · 웹 푸시 구독: 전체 active 스캔 대신 지사(branchId==)·차량(vehicleId==) 등가 필터 조회.
 
+== v1.2.31: 관리자 수동 업데이트 알림 (즉시 1회) ==
+  · 관리자(소팀장·본부·마스터)가 [🔄 업데이트 알림 보내기]를 누르면 vehicles/{id} 에
+      manualUpdateNoticePending=true · manualUpdateNoticeRequestedAtMs · manualUpdateNoticeRequestedBy 를 기록합니다.
+  · 스케줄러는 매 실행(5분 경계와 무관) vehicles where manualUpdateNoticePending == true 를 1회 조회(대기 없으면 1 read)하고,
+      대기 차량이 있으면 최신 버전(latestVersionName) 업데이트 요청을 FCM + 웹 푸시로 1회 즉시 발송한 뒤
+      manualUpdateNoticePending=false 로 해제합니다. 이미 최신 버전·수신 채널 없음은 발송 없이 대기만 해제합니다.
+  · 기존 자동 업데이트 안내(1시간 간격 최대 5회)는 그대로 유지되며, 수동 발송 성공 시 같은 자동 안내가 곧바로
+      겹치지 않도록 updateNoticeLastSentAt 만 갱신합니다(자동 발송 횟수는 늘리지 않음).
+
 사용 예:
   python scheduler/dispatch_pushes.py --dry-run
   python scheduler/dispatch_pushes.py --grace-minutes 180
@@ -112,6 +121,14 @@ UPDATE_NOTICE_CHANNEL_ID = "safety_daily_check"
 
 def update_notice_title(latest_version):
     return f"{APP_NAME} · 새 버전(v{latest_version}) 업데이트 안내"
+
+# v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] — 5분 경계·1시간 간격·5회 제한 없이 다음 실행에서 1회 즉시 발송
+MANUAL_UPDATE_NOTICE_BODY = "새 버전이 출시되었습니다. 지금 앱을 열어 업데이트해 주세요."
+MANUAL_UPDATE_NOTICE_MAX_ATTEMPTS = 3  # 발송 실패 시 최대 3회까지 재시도 후 대기 해제
+
+
+def manual_update_notice_title(latest_version):
+    return f"{APP_NAME} · 새 버전(v{latest_version}) 업데이트 요청"
 
 # v1.2.23: 긴급 안전 메시지 반복 푸시 (3분 간격 · 최대 10회 · 확인(acked) 시 즉시 중단)
 URGENT_TITLE_PREFIX = "🚨 긴급 안전 메시지"
@@ -268,6 +285,7 @@ def parse_args(argv=None):
     parser.add_argument("--no-gps-notice", action="store_true", help="위치(GPS) 켜기 알림 푸시 단계를 건너뜁니다.")
     parser.add_argument("--no-urgent", action="store_true", help="긴급 안전 메시지 반복 푸시 단계를 건너뜁니다.")
     parser.add_argument("--no-update-notice", action="store_true", help="구버전 차량 업데이트 안내 푸시 단계를 건너뜁니다.")
+    parser.add_argument("--no-manual-update", action="store_true", help="관리자 수동 업데이트 알림(즉시 1회) 단계를 건너뜁니다.")
     parser.add_argument("--skip-news-refresh", action="store_true", help="오늘의 안전 뉴스·중대재해 알림 자동 갱신을 건너뜁니다.")
     parser.add_argument("--force-news-refresh", action="store_true", help="오늘 날짜여도 오늘의 안전 뉴스를 다시 갱신합니다.")
     # v1.2.25: 중대재해 알림 자동 수집(2시간마다 · 새 건 1회 자동 푸시)
@@ -998,6 +1016,201 @@ def process_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=F
                 pass
         else:
             print(f"  ✗ {vid} 업데이트 안내 발송 실패 (성공 0/실패 {failed}) — 다음 실행에서 재시도")
+    return sent_total
+
+
+# ======================= v1.2.31: 관리자 수동 업데이트 알림 (즉시 1회) =======================
+def fetch_manual_update_targets(db):
+    """manualUpdateNoticePending == True 인 차량(관리자 수동 요청 대기열)을 돌려준다."""
+    try:
+        snaps = list(db.collection("vehicles").where("manualUpdateNoticePending", "==", True).stream())
+    except Exception as exc:  # noqa: BLE001
+        print(f"- 수동 업데이트 알림 대기열 조회 실패: {exc}")
+        return []
+    return [dict(s.to_dict() or {}, _id=s.id) for s in snaps]
+
+
+def manual_update_channels(vehicle, web_subs=None):
+    """수동 업데이트 알림 발송 채널 — FCM 토큰이 있으면 FCM, 활성 웹 푸시 구독이 있으면 웹 푸시를 함께 쓴다."""
+    fcm_ok = bool(str(vehicle.get("fcmToken") or "").strip())
+    web = [s for s in (web_subs or []) if usable_web_push_sub(s)]
+    return fcm_ok, web
+
+
+def process_manual_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=False):
+    """관리자가 수동으로 요청한 구버전 차량 업데이트 알림을 즉시 1회 발송하고 대기 해제. 발송 성공 수 반환.
+
+    - 매 실행(5분 경계와 무관) 대기열을 확인한다. 대기 차량이 없으면 쿼리 1 read 로 끝난다.
+    - 이미 최신 버전(appVersion == latestVersionName) · 수신 채널 없음 → 대기만 해제.
+    - 자동 업데이트 안내(1시간 간격 최대 5회)는 그대로 유지하되, 수동 발송 성공 시
+      updateNoticeVersion/updateNoticeLastSentAt 를 함께 기록해 곧바로 자동 안내가 겹치지 않게 한다(횟수는 늘리지 않음).
+    - 발송 실패 시 최대 MANUAL_UPDATE_NOTICE_MAX_ATTEMPTS 회까지 재시도 후 대기 해제.
+    """
+    targets = fetch_manual_update_targets(db)
+    if not targets:
+        print("- 수동 업데이트 알림 대기 차량 없음")
+        return 0
+    print(f"- 수동 업데이트 알림 대기 {len(targets)}대")
+    latest = fetch_latest_release_version(db)
+    if not latest:
+        print("- 최신 버전 정보 없음 → 수동 업데이트 알림 보류(대기 유지)")
+        return 0
+    web_map = fetch_vehicle_web_push_subscriptions(db, [v["_id"] for v in targets])
+    sent_total = 0
+    time_str = datetime.fromtimestamp(now_ms / 1000, KST).strftime("%H:%M")
+    for v in targets:
+        vid = v["_id"]
+        app_version = str(v.get("appVersion") or "").strip()
+        requested_by = str(v.get("manualUpdateNoticeRequestedBy") or "").strip()
+        token = v.get("fcmToken")
+        web_subs = web_map.get(vid, [])
+        fcm_ok, web = manual_update_channels(v, web_subs)
+        if app_version == latest:
+            print(f"    · {vid}: 이미 최신 버전(v{latest}) → 수동 요청 해제")
+            if not dry_run:
+                db.collection("vehicles").document(vid).update(
+                    {
+                        "manualUpdateNoticePending": False,
+                        "manualUpdateNoticeResult": "already_latest",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+            continue
+        if not fcm_ok and not web:
+            print(f"    · {vid}: FCM 토큰·웹 푸시 구독 없음 → 수동 요청 해제(발송 불가)")
+            if not dry_run:
+                db.collection("vehicles").document(vid).update(
+                    {
+                        "manualUpdateNoticePending": False,
+                        "manualUpdateNoticeResult": "no_channel",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+                try:
+                    db.collection("push_logs").document(f"{date_str}_update_manual_{vid}").set(
+                        {
+                            "date": date_str,
+                            "time": time_str,
+                            "branchId": v.get("branchId") or "",
+                            "callsign": v.get("callsign") or "",
+                            "status": "update_notice",
+                            "sentAtMs": now_ms,
+                            "sentCount": 0,
+                            "failedCount": 0,
+                            "webSentCount": 0,
+                            "webFailedCount": 0,
+                            "webTargetCount": 0,
+                            "targetCount": 0,
+                            "note": f"수동 업데이트 요청 v{latest} — 수신 채널 없음(차량 v{app_version or '미확인'})",
+                            "updatedAt": firestore.SERVER_TIMESTAMP,
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        if dry_run:
+            channels = []
+            if fcm_ok:
+                channels.append(f"FCM {str(token)[:14]}…")
+            if web:
+                channels.append(f"웹 푸시 {len(web)}건")
+            print(
+                f"    · DRY-RUN 수동 업데이트 알림 대상 {vid} (v{app_version or '미확인'} → v{latest} · "
+                f"{' + '.join(channels)} · 요청 {requested_by or '-'})"
+            )
+            continue
+        data = {
+            "type": "update_notice",
+            "version": latest,
+            "go": "update",
+            "url": UPDATE_NOTICE_CLICK_URL,
+            "vehicleId": vid,
+            "manual": "1",
+        }
+        fcm_success, fcm_failed, web_success, web_failed, invalid_vehicle_ids = send_vehicle_channels(
+            db, messaging, vid, token if fcm_ok else None, web, manual_update_notice_title(latest), MANUAL_UPDATE_NOTICE_BODY, data,
+            channel_id=UPDATE_NOTICE_CHANNEL_ID, web_tag=f"update-manual-{vid}-{latest}",
+        )
+        success = fcm_success + web_success
+        failed = fcm_failed + web_failed
+        if success > 0:
+            saved_version = str(v.get("updateNoticeVersion") or "").strip()
+            try:
+                auto_count = int(v.get("updateNoticeCount") or 0) if saved_version == latest else 0
+            except (TypeError, ValueError):
+                auto_count = 0
+            db.collection("vehicles").document(vid).update(
+                {
+                    "manualUpdateNoticePending": False,
+                    "manualUpdateNoticeSentAtMs": now_ms,
+                    "manualUpdateNoticeTargetVersion": latest,
+                    "manualUpdateNoticeResult": "sent",
+                    "manualUpdateNoticeAttempts": 0,
+                    "updateNoticeVersion": latest,
+                    "updateNoticeCount": max(0, auto_count),
+                    "updateNoticeLastSentAt": now_ms,
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                }
+            )
+            sent_total += success
+            print(
+                f"  → {vid} 수동 업데이트 알림(v{app_version or '미확인'} → v{latest}): "
+                f"FCM 성공 {fcm_success}건/실패 {fcm_failed}건 · 웹 푸시 성공 {web_success}건/실패 {web_failed}건"
+                + (f" · 요청 {requested_by}" if requested_by else "")
+            )
+            try:
+                db.collection("push_logs").document(f"{date_str}_update_manual_{vid}").set(
+                    {
+                        "date": date_str,
+                        "time": time_str,
+                        "branchId": v.get("branchId") or "",
+                        "callsign": v.get("callsign") or "",
+                        "status": "update_notice",
+                        "sentAtMs": now_ms,
+                        "sentCount": fcm_success,
+                        "failedCount": fcm_failed,
+                        "webSentCount": web_success,
+                        "webFailedCount": web_failed,
+                        "webTargetCount": len(web),
+                        "targetCount": 1 if fcm_ok else 0,
+                        "note": f"수동 업데이트 요청 v{latest} (요청 {requested_by or '-'} · 차량 v{app_version or '미확인'})",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            try:
+                attempts = int(v.get("manualUpdateNoticeAttempts") or 0) + 1
+            except (TypeError, ValueError):
+                attempts = 1
+            patch = {"manualUpdateNoticeAttempts": attempts, "updatedAt": firestore.SERVER_TIMESTAMP}
+            if attempts >= MANUAL_UPDATE_NOTICE_MAX_ATTEMPTS or invalid_vehicle_ids:
+                patch["manualUpdateNoticePending"] = False
+                patch["manualUpdateNoticeResult"] = "failed"
+            db.collection("vehicles").document(vid).update(patch)
+            print(f"  ✗ {vid} 수동 업데이트 알림 발송 실패 (성공 0/실패 {failed}, 시도 {attempts}/{MANUAL_UPDATE_NOTICE_MAX_ATTEMPTS})")
+            try:
+                db.collection("push_logs").document(f"{date_str}_update_manual_{vid}").set(
+                    {
+                        "date": date_str,
+                        "time": time_str,
+                        "branchId": v.get("branchId") or "",
+                        "callsign": v.get("callsign") or "",
+                        "status": "update_notice",
+                        "sentAtMs": now_ms,
+                        "sentCount": fcm_success,
+                        "failedCount": fcm_failed,
+                        "webSentCount": web_success,
+                        "webFailedCount": web_failed,
+                        "webTargetCount": len(web),
+                        "targetCount": 1 if fcm_ok else 0,
+                        "note": f"수동 업데이트 요청 v{latest} 실패 {attempts}/{MANUAL_UPDATE_NOTICE_MAX_ATTEMPTS} (차량 v{app_version or '미확인'})",
+                        "updatedAt": firestore.SERVER_TIMESTAMP,
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                pass
     return sent_total
 
 
@@ -1788,6 +2001,16 @@ def main(argv=None):
     else:
         urgent_total = process_urgent_messages(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
 
+    # ==================== 5.5) v1.2.31: 관리자 수동 업데이트 알림 (즉시 1회 · 5분 경계 없이 매 실행) ====================
+    #   대기 차량은 관리자 화면 [🔄 업데이트 알림 보내기] 버튼이 vehicles/{id}.manualUpdateNoticePending=true 로 기록합니다.
+    #   대기 차량이 없으면 쿼리 1 read 만 쓰고 끝납니다.
+    meter.set_section("manual_update")
+    manual_update_notice_total = 0
+    if args.no_manual_update:
+        print("수동 업데이트 알림 단계 건너뜀 (--no-manual-update)")
+    else:
+        manual_update_notice_total = process_manual_update_notices(db, firestore, messaging, now_ms, date_str, dry_run=args.dry_run)
+
     # ==================== 6) v1.2.23: 구버전 차량 업데이트 안내 푸시 (버전당 최대 5회 · 1시간 간격) ====================
     #   v1.2.30: 매분 app_release·전체 vehicles·전체 웹 구독을 읽지 않고 5분 경계에서만 확인.
     #            후보 차량(구버전·발송 여유)이 없으면 웹 구독은 조회하지 않는다(0 read).
@@ -1804,6 +2027,7 @@ def main(argv=None):
         f"완료: 1차 FCM {sent_total}건 · 웹 푸시 {web_sent_total}건 / 재알림 FCM {repeat_total}건 · 웹 푸시 {web_repeat_total}건"
         f" / 재로그인 안내 {relogin_total}건 / GPS 켜기 알림 {gps_notice_total}건"
         f" / 긴급 메시지 {urgent_total}건 / 업데이트 안내 {update_notice_total}건"
+        f" / 수동 업데이트 알림 {manual_update_notice_total}건"
     )
     # v1.2.30: 이번 실행의 Firestore reads 요약 — 하루 총 reads 계산용(로그·GitHub Actions 요약에 남김)
     global LAST_RUN_METER

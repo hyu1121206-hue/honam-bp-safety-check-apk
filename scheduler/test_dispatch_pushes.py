@@ -1180,7 +1180,7 @@ class ReadOptimizationTest(_BaseTest):
         self.assertTrue(dp.periodic_check_due(mk(7), 0))  # 0 = 항상
 
     def test_idle_minute_reads_only_minimum_queries(self):
-        """할 일 없는 분: 예정·재알림·재로그인·GPS·긴급 쿼리 각 1 read = 5 (업데이트 안내는 5분 경계만)."""
+        """할 일 없는 분: 예정·재알림·재로그인·GPS·긴급 쿼리 각 1 read + v1.2.31 수동 업데이트 대기열 1 read = 6 (자동 업데이트 안내는 5분 경계만)."""
         self._fresh()
         self.db.put("system_config", "app_release", {"latestVersionName": "1.2.30"})
         self.db.put("vehicles", "v1", {
@@ -1191,15 +1191,16 @@ class ReadOptimizationTest(_BaseTest):
             "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": "v1",
             "endpoint": "https://push.example/e1", "p256dh": "p1", "auth": "a1",
         })
-        self.run_at("09:01")  # 5분 경계 아님 → 업데이트 안내 단계 건너뜀
-        self.assertEqual(dp.LAST_RUN_METER.total, 5, dp.LAST_RUN_METER.summary())
+        self.run_at("09:01")  # 5분 경계 아님 → 자동 업데이트 안내 단계 건너뜀
+        self.assertEqual(dp.LAST_RUN_METER.total, 6, dp.LAST_RUN_METER.summary())
+        self.assertEqual(dp.LAST_RUN_METER.sections.get("manual_update"), 1, dp.LAST_RUN_METER.summary())
         self.assertNotIn("update", dp.LAST_RUN_METER.sections)
         self.assertNotIn("news", dp.LAST_RUN_METER.sections)
         # 09:05: 업데이트 안내 단계 실행 — app_release 1 + vehicles 1 (후보 0대 → 웹 구독 조회 0) = +2
         self.run_at("09:05")
         self.assertEqual(dp.LAST_RUN_METER.sections.get("update"), 2, dp.LAST_RUN_METER.summary())
-        self.assertEqual(dp.LAST_RUN_METER.total, 7, dp.LAST_RUN_METER.summary())
-        self.assertIn("estimated_reads=7", dp.LAST_RUN_METER.summary())
+        self.assertEqual(dp.LAST_RUN_METER.total, 8, dp.LAST_RUN_METER.summary())
+        self.assertIn("estimated_reads=8", dp.LAST_RUN_METER.summary())
 
     def test_update_notice_candidate_reads_only_its_subscription(self):
         self._fresh()
@@ -1325,6 +1326,129 @@ class ReadOptimizationTest(_BaseTest):
             self.assertEqual((calls["news"], calls["disaster"]), (1, 1), "30분 경계 → 확인 실행")
             dp.main(["--date", "2026-12-31", "--now", "09:31", "--grace-minutes", "180"])
             self.assertEqual((calls["news"], calls["disaster"]), (2, 2), "경계 뒤 1분(지연)도 확인 실행")
+
+
+class ManualUpdateNoticeTest(_BaseTest):
+    """v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] — 즉시 1회 발송 · 대기 해제 · read 최소화."""
+
+    def _fresh(self):
+        self.db.store.get("daily_schedules", {}).clear()
+        self.db.store.get("vehicles", {}).clear()
+        self.db.store.get("web_push_subscriptions", {}).clear()
+        self.db.store.pop("push_logs", None)
+        self.sent.clear(); self.web_sends.clear(); self.logs.clear()
+        self.db.put("system_config", "app_release", {"latestVersionName": "1.2.31", "latestVersionCode": 44})
+
+    @staticmethod
+    def _at_ms(hhmm):
+        h, m = [int(x) for x in hhmm.split(":")]
+        t = datetime.now(dp.KST)
+        return int(datetime(t.year, t.month, t.day, h, m, tzinfo=dp.KST).timestamp() * 1000)
+
+    def test_manual_pending_sends_immediately_off_boundary_and_clears(self):
+        self._fresh()
+        self.db.put("vehicles", "v2", {
+            "branchId": "zz_branch", "callsign": "592호", "active": True, "appVersion": "1.2.30",
+            "fcmToken": "tok-2", "notificationPermission": "denied",
+            "manualUpdateNoticePending": True, "manualUpdateNoticeRequestedAtMs": 1767312000000,
+            "manualUpdateNoticeRequestedBy": "남원BP소팀장 홍길동",
+        })
+        self.db.put("web_push_subscriptions", "s2", {
+            "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": "v2",
+            "endpoint": "https://push.example/e2", "p256dh": "p2", "auth": "a2",
+        })
+        # 09:03 — 5분 경계가 아니어도 대기 차량은 즉시 발송
+        self.run_at("09:03")
+        manual_sends = [s for s in self.sent if s["data"].get("type") == "update_notice"]
+        manual_webs = [w for w in self.web_sends if w["data"].get("type") == "update_notice"]
+        self.assertEqual(len(manual_sends), 1, "FCM 1회 즉시 발송")
+        self.assertEqual(len(manual_webs), 1, "웹 푸시도 동시 발송")
+        self.assertIn("v1.2.31", manual_sends[0]["title"])
+        self.assertIn("업데이트 요청", manual_sends[0]["title"])
+        self.assertEqual(manual_sends[0]["data"].get("manual"), "1")
+        self.assertEqual(manual_sends[0]["data"].get("go"), "update")
+        self.assertEqual(manual_webs[0]["tag"], "update-manual-v2-1.2.31")
+        v2 = self.db.get("vehicles", "v2")
+        self.assertIs(v2["manualUpdateNoticePending"], False, "발송 후 대기 해제")
+        self.assertEqual(v2["manualUpdateNoticeResult"], "sent")
+        self.assertEqual(v2["manualUpdateNoticeSentAtMs"], self._at_ms("09:03"))
+        self.assertEqual(v2["manualUpdateNoticeTargetVersion"], "1.2.31")
+        self.assertEqual(v2["updateNoticeVersion"], "1.2.31")
+        self.assertEqual(v2["updateNoticeLastSentAt"], self._at_ms("09:03"))
+        self.assertEqual(v2.get("updateNoticeCount", 0), 0, "자동 발송 횟수는 늘리지 않음")
+        log = self.db.get("push_logs", "2026-12-31_update_manual_v2")
+        self.assertIsNotNone(log)
+        self.assertEqual(log["status"], "update_notice")
+        self.assertIn("수동 업데이트 요청", log["note"])
+        # read: 대기열 쿼리 1 + app_release 1 + 차량 구독 1 = manual_update 3
+        self.assertEqual(dp.LAST_RUN_METER.sections.get("manual_update"), 3, dp.LAST_RUN_METER.summary())
+
+    def test_manual_pending_already_latest_clears_without_send(self):
+        self._fresh()
+        self.db.put("vehicles", "v2", {
+            "branchId": "zz_branch", "active": True, "appVersion": "1.2.31", "fcmToken": "tok-2",
+            "manualUpdateNoticePending": True, "manualUpdateNoticeRequestedBy": "마스터",
+        })
+        self.run_at("09:03")
+        self.assertEqual([s for s in self.sent if s["data"].get("type") == "update_notice"], [])
+        v2 = self.db.get("vehicles", "v2")
+        self.assertIs(v2["manualUpdateNoticePending"], False)
+        self.assertEqual(v2["manualUpdateNoticeResult"], "already_latest")
+
+    def test_manual_pending_no_channel_clears_and_logs(self):
+        self._fresh()
+        self.db.put("vehicles", "v2", {
+            "branchId": "zz_branch", "active": True, "appVersion": "1.2.30",
+            "manualUpdateNoticePending": True, "manualUpdateNoticeRequestedBy": "소팀장",
+        })
+        self.run_at("09:03")
+        self.assertEqual([s for s in self.sent if s["data"].get("type") == "update_notice"], [])
+        v2 = self.db.get("vehicles", "v2")
+        self.assertIs(v2["manualUpdateNoticePending"], False)
+        self.assertEqual(v2["manualUpdateNoticeResult"], "no_channel")
+        log = self.db.get("push_logs", "2026-12-31_update_manual_v2")
+        self.assertIsNotNone(log)
+        self.assertIn("수신 채널 없음", log["note"])
+
+    def test_manual_pending_web_push_only_vehicle_sends_webpush(self):
+        self._fresh()
+        self.db.put("vehicles", "v2", {
+            "branchId": "zz_branch", "active": True, "appVersion": "1.2.30",
+            "webPushActive": True, "manualUpdateNoticePending": True, "manualUpdateNoticeRequestedBy": "소팀장",
+        })
+        self.db.put("web_push_subscriptions", "s2", {
+            "active": True, "role": "vehicle", "branchId": "zz_branch", "vehicleId": "v2",
+            "endpoint": "https://push.example/e2", "p256dh": "p2", "auth": "a2",
+        })
+        self.run_at("09:03")
+        self.assertEqual([s for s in self.sent if s["data"].get("type") == "update_notice"], [], "fcmToken 없으면 FCM 없음")
+        webs = [w for w in self.web_sends if w["data"].get("type") == "update_notice"]
+        self.assertEqual(len(webs), 1)
+        self.assertIs(self.db.get("vehicles", "v2")["manualUpdateNoticePending"], False)
+
+    def test_manual_pending_failure_retries_then_clears_after_max_attempts(self):
+        self._fresh()
+        self.db.put("vehicles", "v2", {
+            "branchId": "zz_branch", "active": True, "appVersion": "1.2.30", "fcmToken": "tok-2",
+            "manualUpdateNoticePending": True,
+        })
+        self._patch("send_to_tokens", lambda messaging, tokens, title, body, data, channel_id=None: (0, len(tokens), []))
+        self.run_at("09:03")
+        v2 = self.db.get("vehicles", "v2")
+        self.assertIs(v2["manualUpdateNoticePending"], True, "1회 실패 시 재시도 대기 유지")
+        self.assertEqual(v2["manualUpdateNoticeAttempts"], 1)
+        self.run_at("09:04")
+        self.assertEqual(self.db.get("vehicles", "v2")["manualUpdateNoticeAttempts"], 2)
+        self.run_at("09:05")
+        v2 = self.db.get("vehicles", "v2")
+        self.assertIs(v2["manualUpdateNoticePending"], False, "최대 시도 도달 시 대기 해제")
+        self.assertEqual(v2["manualUpdateNoticeResult"], "failed")
+
+    def test_no_manual_update_flag_skips_read(self):
+        self._fresh()
+        self.run_at("09:01", "--no-manual-update")
+        self.assertNotIn("manual_update", dp.LAST_RUN_METER.sections)
+        self.assertEqual(dp.LAST_RUN_METER.total, 5, dp.LAST_RUN_METER.summary())
 
 
 if __name__ == "__main__":

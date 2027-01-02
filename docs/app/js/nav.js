@@ -48,3 +48,73 @@ export function buildSubTabs(subs, activeKey, onSelect) {
   }
   return nav;
 }
+
+/* ======================= v1.2.31: 세부 탭 좌우 스와이프 전환 =======================
+ *  · 세부 탭이 2개 이상인 그룹(현황 · 알림 · 점검 · 뉴스 · 관리 및 차량 뉴스 · 정기점검)에서만 동작합니다.
+ *  · 가로 이동 거리 ≥ 60px AND |dx| > |dy| × 1.5 일 때만 전환 → 세로 스크롤 방해 금지.
+ *  · input · textarea · select · table · .table-wrap · 가로 스크롤 요소(scrollWidth > clientWidth) ·
+ *    모달 · 상단 세부탭 줄 · 하단 내비에서 시작한 터치는 제외.
+ *  · 첫 탭에서 오른쪽 / 마지막 탭에서 왼쪽 스와이프는 무시합니다.
+ *  · 반환값은 이벤트 해지 함수입니다.  */
+const SWIPE_MIN_DISTANCE_PX = 60;
+const SWIPE_HORIZONTAL_RATIO = 1.5;
+const SWIPE_EXCLUDE_SELECTOR = "input, textarea, select, option, table, .table-wrap, [contenteditable], [contenteditable='true'], .modal-overlay, .modal, .tabs, .bottom-nav, .app-bar, [data-swipe-ignore]";
+
+function isSwipeExcludedTarget(target, rootEl) {
+  if (!target || typeof target.closest !== "function") return false;
+  if (target.closest(SWIPE_EXCLUDE_SELECTOR)) return true;
+  let node = target;
+  while (node && node !== rootEl && node.nodeType === 1) {
+    const tag = node.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "TABLE" || tag === "OPTION") return true;
+    if (node.classList && (node.classList.contains("table-wrap") || node.classList.contains("modal-overlay"))) return true;
+    if (typeof window !== "undefined" && window.getComputedStyle) {
+      const ox = window.getComputedStyle(node).overflowX;
+      if ((ox === "auto" || ox === "scroll") && node.scrollWidth > node.clientWidth + 1) return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
+export function attachSubTabSwipe(rootEl, { getSubs, getActiveKey, onSelect } = {}) {
+  if (!rootEl || typeof rootEl.addEventListener !== "function") return () => {};
+  let start = null;
+  const onStart = (e) => {
+    if (!e.touches || e.touches.length !== 1) { start = null; return; }
+    const t = e.touches[0];
+    if (isSwipeExcludedTarget(e.target, rootEl)) { start = null; return; }
+    start = { x: t.clientX, y: t.clientY, id: t.identifier };
+  };
+  const onEnd = (e) => {
+    const s = start; start = null;
+    if (!s) return;
+    let t = null;
+    if (e.changedTouches && e.changedTouches.length) {
+      for (const c of e.changedTouches) { if (c.identifier === s.id) { t = c; break; } }
+      if (!t) t = e.changedTouches[0];
+    }
+    if (!t) return;
+    const dx = t.clientX - s.x, dy = t.clientY - s.y;
+    if (Math.abs(dx) < SWIPE_MIN_DISTANCE_PX) return;
+    if (Math.abs(dx) <= Math.abs(dy) * SWIPE_HORIZONTAL_RATIO) return;
+    const subs = (typeof getSubs === "function" ? getSubs() : []) || [];
+    if (subs.length < 2) return;
+    const active = typeof getActiveKey === "function" ? getActiveKey() : "";
+    const idx = subs.findIndex((x) => x.key === active);
+    if (idx < 0) return;
+    const nextIdx = dx < 0 ? idx + 1 : idx - 1; // 왼쪽 스와이프 → 다음 탭 · 오른쪽 스와이프 → 이전 탭
+    if (nextIdx < 0 || nextIdx >= subs.length) return;
+    if (e.cancelable) { try { e.preventDefault(); } catch {} } // 스와이프 뒤 버튼 클릭(아코디언 토글 등)이 겹치지 않게
+    if (typeof onSelect === "function") onSelect(subs[nextIdx].key);
+  };
+  const onCancel = () => { start = null; };
+  rootEl.addEventListener("touchstart", onStart, { passive: true });
+  rootEl.addEventListener("touchend", onEnd, { passive: false });
+  rootEl.addEventListener("touchcancel", onCancel, { passive: true });
+  return () => {
+    rootEl.removeEventListener("touchstart", onStart);
+    rootEl.removeEventListener("touchend", onEnd);
+    rootEl.removeEventListener("touchcancel", onCancel);
+  };
+}

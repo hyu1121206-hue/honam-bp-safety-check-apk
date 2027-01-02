@@ -496,3 +496,26 @@ button.req-sub-row:focus-visible { outline: 2px solid var(--royal); outline-offs
 .req-sub-row.is-pending { background: #FFFBEB; border-color: #FDE68A; }
 .req-sub-row.is-pending .req-sub-state { color: #B45309; }
 .req-sub-row.is-waiting .req-sub-state { color: var(--muted); }
+
+/* ================= v1.2.31: 오늘의 알림 접힘 아코디언 · 수동 업데이트 알림 ================= */
+.noti-card-head { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.noti-card-head:focus-visible { outline: 3px solid var(--royal); outline-offset: 2px; border-radius: 8px; }
+.noti-card-title { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.noti-arrow { flex: none; color: var(--royal); font-weight: 800; font-size: 13px; }
+.noti-collapsed-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.noti-round-line { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); padding: 8px 10px; font: inherit; font-size: 13px; line-height: 1.3; color: var(--text); text-align: left; cursor: pointer; }
+.noti-round-line:active { opacity: 0.75; }
+.noti-round-line:focus-visible { outline: 2px solid var(--royal); outline-offset: 2px; }
+.noti-round-time { flex: none; font-weight: 800; color: var(--royal); font-variant-numeric: tabular-nums; }
+.noti-round-dn { flex: none; font-weight: 700; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.noti-round-meta { min-width: 0; flex: 1; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.noti-round-state { flex: none; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.noti-round-state.is-sent { color: #15803D; }
+.noti-round-state.is-missed { color: var(--red); }
+.noti-round-state.is-pending { color: var(--blue); }
+.noti-collapsed-hint { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.noti-round-divider { height: 1px; margin: 10px 0; background: var(--line); }
+.noti-update-bar { padding: 10px 12px; margin-top: 8px; }
+.noti-update-bar .v-manual-update-all { width: 100%; }
+.v-manual-update-row { align-items: center; gap: 6px; }
+.v-manual-update-btn:disabled { opacity: 0.55; cursor: default; }

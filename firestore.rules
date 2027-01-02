@@ -455,7 +455,19 @@ service cloud.firestore {
             && (request.resource.data.get('contactPhone', null) == null
                 || (request.resource.data.contactPhone is string
                     && (request.resource.data.contactPhone == ''
-                        || request.resource.data.contactPhone.matches('^0[0-9]{7,10}$')))))
+                        || request.resource.data.contactPhone.matches('^0[0-9]{7,10}$'))))
+            // v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] 요청 필드 검증(소팀장=본인 branchId 차량만 · 본부·마스터=전체 허용)
+            && (request.resource.data.get('manualUpdateNoticePending', null) == null
+                || request.resource.data.manualUpdateNoticePending is bool)
+            && (request.resource.data.get('manualUpdateNoticeRequestedAtMs', null) == null
+                || (request.resource.data.manualUpdateNoticeRequestedAtMs is int
+                    && request.resource.data.manualUpdateNoticeRequestedAtMs > 0))
+            && (request.resource.data.get('manualUpdateNoticeRequestedBy', null) == null
+                || (request.resource.data.manualUpdateNoticeRequestedBy is string
+                    && request.resource.data.manualUpdateNoticeRequestedBy.size() <= 40))
+            // 발송 결과 필드는 스케줄러(Admin SDK)만 기록 — 관리자 클라이언트는 쓸 수 없음
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                 .hasAny(['manualUpdateNoticeSentAtMs', 'manualUpdateNoticeTargetVersion', 'manualUpdateNoticeResult', 'manualUpdateNoticeAttempts']))
         || (!isBlocked() && !maintenanceLocked() && isActiveVehicle()
             && vehicleId == vehicleOf()
             && request.resource.data.diff(resource.data).affectedKeys()
@@ -468,7 +480,9 @@ service cloud.firestore {
                            // v1.2.22: 위치(GPS) 켜기 알림 요청 큐(차량 본인이 GPS 허용 시 자동 해제)
                            'gpsNoticePending', 'gpsNoticeAt',
                            // v1.2.23: 차량 앱 버전 기록(로그인·홈 진입 시 appVersion·appVersionUpdatedAt)
-                           'appVersion', 'appVersionUpdatedAt'])
+                           'appVersion', 'appVersionUpdatedAt',
+                           // v1.2.31: 웹 푸시 구독 활성 요약 플래그(웹앱 차량이 구독 성공/해제 시 기록)
+                           'webPushActive'])
             && (
               // ① 기기 고정 필드를 건드리지 않는 일반 업데이트
               request.resource.data.diff(resource.data).affectedKeys()
@@ -480,7 +494,9 @@ service cloud.firestore {
                            // v1.2.22
                            'gpsNoticePending', 'gpsNoticeAt',
                            // v1.2.23
-                           'appVersion', 'appVersionUpdatedAt'])
+                           'appVersion', 'appVersionUpdatedAt',
+                           // v1.2.31
+                           'webPushActive'])
               ||
               // ② 최초 1회 기기 고정 — 기존 boundDeviceId 가 없거나 빈 값일 때만
               ((resource.data.get('boundDeviceId', null) == null || resource.data.get('boundDeviceId', null) == '')
@@ -512,7 +528,10 @@ service cloud.firestore {
             && (request.resource.data.get('appVersion', null) == null
                 || (request.resource.data.appVersion is string && request.resource.data.appVersion.size() <= 20))
             && (request.resource.data.get('appVersionUpdatedAt', null) == null
-                || (request.resource.data.appVersionUpdatedAt is int && request.resource.data.appVersionUpdatedAt > 0)));
+                || (request.resource.data.appVersionUpdatedAt is int && request.resource.data.appVersionUpdatedAt > 0))
+            // v1.2.31: 웹 푸시 활성 요약 플래그 값 검증
+            && (request.resource.data.get('webPushActive', null) == null
+                || request.resource.data.webPushActive is bool));
 
       allow delete: if canManageBranch(resource.data.branchId) && (isActiveMaster() || (!isBlocked() && !maintenanceLocked()));
     }

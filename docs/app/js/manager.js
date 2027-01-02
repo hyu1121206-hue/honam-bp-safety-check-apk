@@ -16,11 +16,11 @@ import { buildWebPushCard } from "./webpush.js";
 import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { roundsOfVehicle, roundStatusSummary, openRoundDetailModal } from "./rounds.js";
-import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclecard.js";
+import { buildVehicleCardSections, setAllVehicleCardsExpanded, vehicleVersionInfo, buildTodayNoticeAccordion } from "./vehiclecard.js";
 import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
-import { buildBottomNav, buildSubTabs } from "./nav.js";
+import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
@@ -87,6 +87,13 @@ export async function renderManager(root, { session, onLogout }) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
     return () => {};
   }
+
+  // v1.2.31: 세부 탭 좌우 스와이프 전환 (현황·알림·점검·뉴스 그룹의 2개 이상 세부 탭)
+  const detachSubTabSwipe = attachSubTabSwipe(root, {
+    getSubs: () => (NAV_GROUPS.find((x) => x.key === groupKey) || NAV_GROUPS[0]).subs,
+    getActiveKey: () => sub,
+    onSelect: (k) => selectSub(k),
+  });
 
   async function renderTabContent() {
     if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
@@ -277,34 +284,38 @@ export async function renderManager(root, { session, onLogout }) {
       button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
 
-    // 알림 — v1.2.6: daily_schedules 실시간 구독으로 발송·삭제 즉시 다시 그림 (v1.2.29: 선택한 날짜 기준)
+    // 알림 — v1.2.31: 오늘의 알림 카드 기본 접힘 아코디언(공용 buildTodayNoticeAccordion · 회차별 1줄 요약 → 누르면 펼침)
     const tcardHost = el("div", {});
     host.appendChild(tcardHost);
     const drawScheduleCard = () => {
       clear(tcardHost);
-      const schedule = core.pickScheduleOnDate(todaySchedules) || todaySchedules[0] || null;
-      const sc = schedule;
-      const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
       const tcardTitle = isToday ? "오늘의 알림" : `${shortDay}의 알림`;
-      const tcard = card(el("div", { class: "row row-between" }, [el("span", { class: "small muted", text: tcardTitle }), scPill]));
-      if (!sc) tcard.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: isToday ? "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." : "이 날짜에는 등록된 안전 알림이 없습니다." }));
-      else {
-        tcard.appendChild(el("div", { class: "big-time", text: sc.time }));
-        tcard.appendChild(el("div", { class: "field-label", text: `${isToday ? "오늘의 " : ""}안전 문구 ${sc.safetyMessages.length}개` }));
-        sc.safetyMessages.forEach((m, i) => tcard.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
-        tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `발송 대상: ${core.scheduleTargetLabel(sc, vehicles)}` }));
-        tcard.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${sc.repeatIntervalMinutes}분 간격 · 최대 ${sc.maxRepeatCount}회 (발송 ${sc.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
-        if (todaySchedules.length > 1) {
-          // v1.1.0: 그날 여러 회차가 있으면 회차별 발송 상태를 함께 표시 (시간순)
-          const roundLine = [...todaySchedules].sort((a, b) => String(a.time).localeCompare(String(b.time)))
-            .map((s) => `${s.time} ${s.isSent ? "발송" : s.isMissed ? "놓침" : "예정"}`).join(" · ");
-          tcard.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `${isToday ? "오늘" : shortDay} ${todaySchedules.length}회차: ${roundLine}` }));
-          tcard.appendChild(el("div", { class: "small muted", text: "회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다." }));
-        }
-      }
-      tcardHost.appendChild(tcard);
+      tcardHost.appendChild(buildTodayNoticeAccordion(todaySchedules, vehicles, {
+        key: `manager:${branchId}:${viewDate}`, title: tcardTitle, isToday,
+      }));
     };
     drawScheduleCard();
+
+    // v1.2.31: 구버전 전체 업데이트 알림 일괄 버튼 (소팀장 · 자기 지사 구버전 차량만)
+    const updateBarHost = el("div", {});
+    host.appendChild(updateBarHost);
+    const requestedByText = () => (branch ? `${branch.displayTeamName} 소팀장 ${session.name || ""}`.trim() : (session.name || "소팀장"));
+    const drawUpdateNoticeBar = () => {
+      clear(updateBarHost);
+      const outdated = vehicles.filter((v) => vehicleVersionInfo(v).outdated);
+      if (!outdated.length) return;
+      const labels = outdated.map((v) => vehicleTitle(v)).join(", ");
+      updateBarHost.appendChild(el("div", { class: "card noti-update-bar" }, [
+        el("div", { class: "small", style: { fontWeight: "800", color: "var(--amber)" }, text: `구버전 차량 ${outdated.length}대` }),
+        el("div", { class: "mt6" }, [button(`🔄 구버전 전체 업데이트 알림 (${outdated.length}대)`, async () => {
+          const ok = await confirmDialog("구버전 전체 업데이트 알림", `구버전 차량 ${outdated.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" });
+          if (!ok) return;
+          const r = await core.requestManualUpdateNotice(outdated.map((v) => v.id), requestedByText());
+          if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
+          else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
+        }, "tonal", { class: "btn btn-tonal btn-sm v-manual-update-all", style: { width: "100%" } })]),
+      ]));
+    };
 
     // 알림 받기 (웹 푸시 · 소팀장 본인 기기도 예약 시각 알림 수신)
     host.appendChild(buildWebPushCard(session, { branchName: branch ? branch.name : "" }));
@@ -411,9 +422,12 @@ export async function renderManager(root, { session, onLogout }) {
           receipt: receiptByVehicle.get(v.id) || null,
           newsView: newsViewMap.get(v.id) || null,
           inspections: inspByVehicle.get(v.id) || [],
+          // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 소팀장 요청자 표시
+          requestedBy: requestedByText(),
         }));
         cardsHost.appendChild(vc);
       }
+      drawUpdateNoticeBar();
     };
     drawCards();
 
@@ -1130,5 +1144,5 @@ export async function renderManager(root, { session, onLogout }) {
   const unsub = core.observeBranch(branchId, (b) => { branch = b; loading = false; onBranchUpdate(); });
   // 첫 로드 실패(권한 등) 대비
   setTimeout(() => { if (loading) { loading = false; onBranchUpdate(); } }, 4000);
-  return () => { try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
+  return () => { try { detachSubTabSwipe(); } catch {} try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
 }

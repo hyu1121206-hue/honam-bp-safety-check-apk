@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.namwon.safetycheck.BuildConfig
 import com.namwon.safetycheck.data.Branch
 import com.namwon.safetycheck.data.CheckSubmission
 import com.namwon.safetycheck.data.DailySchedule
@@ -133,9 +134,15 @@ fun HqDashboardScreen(
             }
         },
     ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
+        // v1.2.31: 세부 탭 좌우 스와이프 전환 (알림 3 · 점검 3 · 뉴스 2 · 관리 2개 이상 세부 탭)
+        SubTabSwipeBox(
+            subs = currentGroup.subs,
+            selectedKey = sub,
+            onSelect = { k -> sub = k; lastSub = lastSub + (groupKey to k) },
+            modifier = Modifier.fillMaxSize().padding(inner),
+        ) {
             when (sub) {
-                "overview" -> HqOverviewTab(repo)
+                "overview" -> HqOverviewTab(repo, "본부 관리자 ${session.name}".trim())
                 "branches" -> HqBranchesTab(repo)
                 "hqAdmins" -> HqAdminsTab(repo, session, canManage = false)
                 "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
@@ -178,7 +185,7 @@ private data class OverviewLoad(
 )
 
 @Composable
-fun HqOverviewTab(repo: SafetyRepository) {
+fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관리자") {
     val context = LocalContext.current
     var date by remember { mutableStateOf(TimeUtils.today()) }
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
@@ -212,6 +219,10 @@ fun HqOverviewTab(repo: SafetyRepository) {
     var economyMode by remember { mutableStateOf(true) }
     // v1.2.21: 컴팩트 아코디언 — 펼친 차량 ID 집합 (기본 모두 접힘 · 요약 2줄)
     var expandedVehicleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // v1.2.31: 수동 [🔄 업데이트 알림 보내기] — 최신 버전명 · 확인 다이얼로그
+    var latestVersionName by remember { mutableStateOf("") }
+    var showUpdateConfirm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { latestVersionName = runCatching { repo.getAppRelease()?.latestVersionName }.getOrNull().orEmpty() }
 
     LaunchedEffect(Unit) {
         runCatching {
@@ -289,6 +300,12 @@ fun HqOverviewTab(repo: SafetyRepository) {
 
     val activeBranches = if (branchFilter == "all") allActiveBranches else allActiveBranches.filter { it.id == branchFilter }
     val activeVehicles = activeBranches.flatMap { vehiclesByBranch[it.id] ?: emptyList() }.filter { it.active }
+    // v1.2.31: 구버전 차량 식별(최신 버전 기준) — 현재 선택 범위/소팀별 집계
+    val effectiveLatest = latestVersionName.ifBlank { BuildConfig.VERSION_NAME }
+    val outdatedInScope = activeVehicles.filter { it.isAppVersionOutdated(effectiveLatest) }
+    val outdatedBranchCounts = allActiveBranches.map { b ->
+        b to (vehiclesByBranch[b.id] ?: emptyList()).filter { it.active && it.isAppVersionOutdated(effectiveLatest) }.size
+    }.filter { it.second > 0 }
     val activeVehicleIds = activeVehicles.map { it.id }.toSet()
     val receiptByVehicle = receipts.associateBy { it.vehicleId }
     // v1.1.1: 차량별 안전 뉴스 시청 기록 (안전뉴스 X/4건 (Y회) 배지 · v1.2.16)
@@ -487,6 +504,36 @@ fun HqOverviewTab(repo: SafetyRepository) {
             EmptyHint("등록된 지사가 없습니다. [지사·소팀장] 탭에서 먼저 등록하세요.")
         }
 
+        // v1.2.31: 마스터·본부 수동 [🔄 업데이트 알림 보내기] — 현재 선택(소팀 필터 칩) 범위의 구버전 차량 전체에 일괄 요청
+        if (activeBranches.isNotEmpty()) {
+            val scopeName = if (branchFilter == "all") "전체" else (activeBranches.firstOrNull()?.displayTeamName ?: "선택 소팀")
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Text(
+                    if (outdatedInScope.isNotEmpty()) "구버전 차량 ${outdatedInScope.size}대 · 소팀 ${outdatedBranchCounts.size}곳" else "구버전 차량 없음 (모두 최신 버전)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (outdatedInScope.isNotEmpty()) PillAmberFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (outdatedBranchCounts.isNotEmpty()) {
+                    Text(
+                        "구버전 보유 소팀: " + outdatedBranchCounts.joinToString(" · ") { "${it.first.displayTeamName} ${it.second}대" } + " — 위 소팀 필터 칩으로 소팀별 선택",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { if (outdatedInScope.isNotEmpty()) showUpdateConfirm = true },
+                    enabled = outdatedInScope.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("🔄 " + (if (branchFilter == "all") "" else "$scopeName ") + "구버전 전체 업데이트 알림 (${outdatedInScope.size}대)", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
         activeBranches.forEach { branch ->
             val vehicles = (vehiclesByBranch[branch.id] ?: emptyList()).filter { it.active }
             val branchSubs = submissions.filter { it.branchId == branch.id }
@@ -581,6 +628,15 @@ fun HqOverviewTab(repo: SafetyRepository) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
+                    // v1.2.31: 소팀별 오늘의 알림 카드 — 기본 접힘 아코디언(본부·마스터도 동일)
+                    TodayNoticeAccordion(
+                        schedules = dayScheds,
+                        vehicles = vehicles,
+                        title = if (date == TimeUtils.today()) "오늘의 알림" else TimeUtils.dateTitle(date) + "의 알림",
+                        isToday = date == TimeUtils.today(),
+                        stateKey = "hq:${branch.id}:$date",
+                    )
+                    Spacer(Modifier.height(10.dp))
                     if (vehicles.isEmpty()) {
                         EmptyHint("등록된 차량이 없습니다.")
                     }
@@ -612,6 +668,8 @@ fun HqOverviewTab(repo: SafetyRepository) {
                                 expandedVehicleIds = if (v.id in expandedVehicleIds) expandedVehicleIds - v.id else expandedVehicleIds + v.id
                             },
                             onReloginNotice = { ok, text -> if (ok) { info = text; message = null } else { message = text; info = null } },
+                            // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 본부/마스터 요청자 표시
+                            requestedBy = requesterLabel,
                         )
                     }
                 }
@@ -624,6 +682,25 @@ fun HqOverviewTab(repo: SafetyRepository) {
         PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
     }
     logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
+    // v1.2.31: 구버전 전체 업데이트 알림 확인 다이얼로그
+    if (showUpdateConfirm && outdatedInScope.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showUpdateConfirm = false },
+            title = { Text("구버전 전체 업데이트 알림") },
+            text = { Text("선택 범위의 구버전 차량 ${outdatedInScope.size}대(${outdatedInScope.joinToString(", ") { it.displayCallSign }})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.") },
+            confirmButton = {
+                Button(onClick = {
+                    showUpdateConfirm = false
+                    scope.launch {
+                        repo.requestManualUpdateNotice(outdatedInScope.map { it.id }, requesterLabel)
+                            .onSuccess { info = "구버전 ${it}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다."; message = null }
+                            .onFailure { message = it.message ?: "업데이트 알림을 요청하지 못했습니다."; info = null }
+                    }
+                }) { Text("업데이트 알림 보내기", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showUpdateConfirm = false }) { Text("취소") } },
+        )
+    }
     // v1.2.20: [기기 초기화] — 기기 고정을 해제해 다음 로그인하는 기기 1대로 다시 고정
     resetTarget?.let { v ->
         AlertDialog(

@@ -361,23 +361,30 @@ fun MasterDashboardScreen(
             }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                when (sub) {
-                    "overview" -> HqOverviewTab(repo)
-                    "branches" -> HqBranchesTab(repo)
-                    "hqAdmins" -> HqAdminsTab(repo, session, canManage = true)
-                    "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
-                    "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = null)
-                    "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = null)
-                    "news" -> NewsPreviewTab(repo)
-                    "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
-                    "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                    "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                    "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
-                    "pushLogs" -> PushLogsTab(repo)
-                    "release" -> AppReleaseTab(repo)
-                    "security" -> SecurityAdminTab(repo, session)
-                    "preview" -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
-                    else -> HqOverviewTab(repo)
+                // v1.2.31: 세부 탭 좌우 스와이프 전환 (알림 4 · 점검 3 · 뉴스 2 · 관리 5개 세부 탭)
+                SubTabSwipeBox(
+                    subs = currentGroup.subs,
+                    selectedKey = sub,
+                    onSelect = { k -> sub = k; lastSub = lastSub + (groupKey to k) },
+                ) {
+                    when (sub) {
+                        "overview" -> HqOverviewTab(repo, "마스터 ${session.name}".trim())
+                        "branches" -> HqBranchesTab(repo)
+                        "hqAdmins" -> HqAdminsTab(repo, session, canManage = true)
+                        "schedule" -> AdminScheduleTab(repo, session) // v1.2.27: 발송 폼 + 점검 항목 관리 통합
+                        "urgentSend" -> UrgentSendTab(repo, session, onlyBranchId = null)
+                        "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = null)
+                        "news" -> NewsPreviewTab(repo)
+                        "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
+                        "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
+                        "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
+                        "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                        "pushLogs" -> PushLogsTab(repo)
+                        "release" -> AppReleaseTab(repo)
+                        "security" -> SecurityAdminTab(repo, session)
+                        "preview" -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
+                        else -> HqOverviewTab(repo, "마스터 ${session.name}".trim())
+                    }
                 }
             }
         }

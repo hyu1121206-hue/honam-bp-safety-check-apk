@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,19 +53,24 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.namwon.safetycheck.data.DailySchedule
 import com.namwon.safetycheck.data.JoinMessages
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.PhoneUtils
@@ -701,6 +708,177 @@ fun AppSubTabRow(subs: List<SubTabItem>, selectedKey: String, onSelect: (String)
                 selectedContentColor = NavActiveBlue,
                 unselectedContentColor = NavInactive,
             )
+        }
+    }
+}
+
+/**
+ * v1.2.31: 세부 탭 좌우 스와이프 전환 공용 래퍼 (웹 nav.js attachSubTabSwipe 와 동일 규칙).
+ *  · 세부 탭이 2개 이상인 그룹에서만 동작 — 왼쪽 스와이프 → 다음 탭, 오른쪽 스와이프 → 이전 탭.
+ *  · 가로 60dp 이상 + 가로 우세(가로 이동이 세로의 1.5배 초과)일 때만 전환(detectHorizontalDragGestures 가
+ *    가로 터치 슬롭을 넘은 뒤에만 시작하므로 세로 스크롤·LazyColumn 과 충돌하지 않음).
+ *  · 입력칸·가로 스크롤 자식이 터치를 소비하면 해당 제스처는 자동 취소됩니다.
+ *  · 첫 탭에서 오른쪽 / 마지막 탭에서 왼쪽 스와이프는 무시합니다.
+ */
+@Composable
+fun SubTabSwipeBox(
+    subs: List<SubTabItem>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val subsState by rememberUpdatedState(subs)
+    val selectedState by rememberUpdatedState(selectedKey)
+    val onSelectState by rememberUpdatedState(onSelect)
+    val thresholdPx = with(LocalDensity.current) { 60.dp.toPx() }
+    Box(
+        modifier = modifier.fillMaxSize().pointerInput(Unit) {
+            var totalDx = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { totalDx = 0f },
+                onDragCancel = { totalDx = 0f },
+                onDragEnd = {
+                    val dx = totalDx
+                    totalDx = 0f
+                    if (kotlin.math.abs(dx) >= thresholdPx) {
+                        val list = subsState
+                        if (list.size >= 2) {
+                            val idx = list.indexOfFirst { it.key == selectedState }
+                            if (idx >= 0) {
+                                val next = if (dx < 0f) idx + 1 else idx - 1
+                                if (next in list.indices) onSelectState(list[next].key)
+                            }
+                        }
+                    }
+                },
+                onHorizontalDrag = { _change, dragAmount -> totalDx += dragAmount },
+            )
+        },
+    ) { content() }
+}
+
+/**
+ * v1.2.31: 오늘(선택 날짜)의 알림 카드 — 기본 접힘 아코디언 (소팀장 오늘 현황 · 본부/마스터 전체 현황 공용).
+ *  · 접힘: 헤더(`오늘의 알림 · N건` + 상태 배지 + ▼) + 회차별 1줄 요약(시간 · ☀/🌙 · 발송 대상 · 상태).
+ *  · 펼침: 기존과 동일하게 회차별 시간·안전 문구 N개 전체·발송 대상·미제출 재알림 문구.
+ *  · 헤더나 회차 줄을 누르면 펼쳐지고, 다시 누르면 접힙니다.stateKey 별로 펼침 상태를 기억합니다.
+ */
+@Composable
+fun TodayNoticeAccordion(
+    schedules: List<DailySchedule>,
+    vehicles: List<Vehicle>,
+    title: String,
+    isToday: Boolean,
+    stateKey: String,
+) {
+    var expanded by remember(stateKey) { mutableStateOf(false) }
+    val rounds = remember(schedules) { schedules.sortedBy { it.time } }
+    val sc = rounds.firstOrNull { it.status == "scheduled" } ?: rounds.lastOrNull()
+    SectionCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(enabled = rounds.isNotEmpty()) { expanded = !expanded },
+        ) {
+            Text(
+                if (rounds.isNotEmpty()) "$title · ${rounds.size}건" else title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            when {
+                rounds.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
+                rounds.size > 1 -> StatusPill("${rounds.size}건", PillBlueBg, PillBlueFg)
+                sc?.isSent == true -> StatusPill("발송 완료" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                sc?.isMissed == true -> StatusPill("놓침", PillRedBg, PillRedFg)
+                else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
+            }
+            if (rounds.isNotEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(if (expanded) "▲" else "▼", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        if (rounds.isEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (isToday) "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." else "이 날짜에는 등록된 안전 알림이 없습니다.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else if (!expanded) {
+            Spacer(Modifier.height(6.dp))
+            rounds.forEach { item ->
+                val isDay = SafetyRepository.isDaytimeTime(item.time)
+                val stText = when {
+                    item.isSent -> "발송 완료" + (item.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: "")
+                    item.isMissed -> "놓침"
+                    else -> "발송 예정"
+                }
+                val stColor = when {
+                    item.isSent -> PillGreenFg
+                    item.isMissed -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp)).clickable { expanded = true },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(item.time, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isDay) "☀ 주간" else "🌙 야간", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "대상 ${item.targetLabel(vehicles)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stText, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, color = stColor, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("카드를 누르면 발송 대상·안전 문구 전체가 펼쳐집니다.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            rounds.forEachIndexed { idx, item ->
+                if (idx > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.time, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    if (SafetyRepository.isDaytimeTime(item.time)) StatusPill("☀ 주간", PillAmberBg, PillAmberFg) else StatusPill("🌙 야간", PillBlueBg, PillBlueFg)
+                    Spacer(Modifier.weight(1f))
+                    when {
+                        item.isSent -> StatusPill("발송 완료" + (item.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
+                        item.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
+                        else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("발송 대상: ${item.targetLabel(vehicles)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(4.dp))
+                Text("안전 문구 ${item.safetyMessages.size}개", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                item.safetyMessages.forEachIndexed { i, m ->
+                    Text("${i + 1}. $m", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "미제출 재알림: ${item.repeatIntervalMinutes}분 간격 · 최대 ${item.maxRepeatCount}회 (발송 ${item.repeatCount}회) · 제출 완료 차량은 자동 제외",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (rounds.size > 1) {
+                Spacer(Modifier.height(6.dp))
+                Text("회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

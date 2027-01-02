@@ -736,6 +736,13 @@ fun VehicleChecklistScreen(
         Column(Modifier.fillMaxSize().padding(inner)) {
             MessageBanner(message)
             MessageBanner(info, isError = false)
+            // v1.2.31: 세부 탭 좌우 스와이프 전환 (뉴스 안전뉴스↔중대재해 · 정기점검 3종)
+            SubTabSwipeBox(
+                subs = currentGroup.subs,
+                selectedKey = vehicleTabKey(tab),
+                onSelect = { key -> tab = vehicleTabOfKey(key) },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
             when (tab) {
                 VehicleTab.HOME -> HomeTabContent(
                     rounds = rounds,
@@ -808,6 +815,7 @@ fun VehicleChecklistScreen(
                     onCheckClick = { sub -> historyDetailCheck = sub },
                     onInspectClick = { insp -> historyDetailInsp = insp },
                 )
+            }
             }
         }
     }

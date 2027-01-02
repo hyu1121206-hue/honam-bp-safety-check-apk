@@ -57,12 +57,15 @@ export function isGpsOff(vehicle) {
   const lp = String((vehicle && vehicle.locationPermission) || "");
   return lp === "prompt" || lp === "denied";
 }
-/** v1.2.22: [📍 GPS 켜기 알림] 푸시를 보낼 수 있는 차량인지 — GPS 꺼짐 + 알림 허용(granted) + fcmToken 보유 */
+/** v1.2.22: [📍 GPS 켜기 알림] 푸시를 보낼 수 있는 차량인지 — GPS 꺼짐 + (FCM 토큰·알림 허용 또는 웹 푸시) (v1.2.31 웹 푸시 지원) */
 export function canSendGpsNotice(vehicle) {
   if (!vehicle) return false;
-  return isGpsOff(vehicle)
-    && String(vehicle.notificationPermission || "") === "granted"
-    && !!String(vehicle.fcmToken || "").trim();
+  return isGpsOff(vehicle) && core.hasGpsNoticeChannel(vehicle);
+}
+/** v1.2.31: [🔔 재로그인 알림] 푸시를 보낼 수 있는 차량인지 — 로그아웃 + (FCM 토큰 또는 웹 푸시) */
+export function canSendReloginNotice(vehicle) {
+  if (!vehicle) return false;
+  return !vehicle.isLoggedIn && core.hasVehiclePushChannel(vehicle);
 }
 /** 펼침 상태 '권한 상태' 줄 — 알림: 허용 ✅ / 꺼짐 ❌ / 미설정 · GPS: 허용 ✅ / 꺼짐 ❌ / 미설정
  *  v1.2.22: 아직 권한 정보를 한 번도 보내지 않은 차량(permissionsUpdatedAt 없음)은 '미설정' 대신 '구버전(미갱신)'으로 통일 */
@@ -171,6 +174,8 @@ export function buildVehicleCardSections(vehicle, {
   branchId, date, branchName = "", schedules = [], submissions = [], receipt = null, newsView = null, inspections = [],
   // v1.2.20: 소팀장/본부/마스터 [기기 초기화] — 함수를 넘길 때만 버튼 표시
   onResetDevice = null,
+  // v1.2.31: 수동 [🔄 업데이트 알림 보내기] 요청자 표시(예: "남원BP소팀장 홍길동" · "본부 관리자 홍길동" · "마스터") — 넘길 때만 개별 버튼 표시
+  requestedBy = null,
 }) {
   const subs = submissions || [];
   const summary = vehicleCardSummary(vehicle, { branchId, date, schedules, submissions: subs, receipt, newsView, inspections });
@@ -183,7 +188,7 @@ export function buildVehicleCardSections(vehicle, {
 
   /* ---- [재로그인 알림] — 로그아웃된 차량에 재로그인 안내 푸시 1회 예약 ---- */
   const sendReloginNotice = async () => {
-    if (!vehicle.fcmToken) { toast("푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.", "info"); return; }
+    if (!core.hasVehiclePushChannel(vehicle)) { toast("푸시 수신 수단(앱 토큰·웹 푸시)이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.", "info"); return; }
     const r = await core.requestReloginNotice(vehicle.id);
     if (r.ok) toast("재로그인 푸시 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.", "ok");
     else toast(r.message || "재로그인 알림을 예약하지 못했습니다.", "error");
@@ -194,6 +199,15 @@ export function buildVehicleCardSections(vehicle, {
     const r = await core.requestGpsNotice(vehicle.id);
     if (r.ok) toast("위치(GPS) 켜기 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.", "ok");
     else toast(r.message || "GPS 켜기 알림을 예약하지 못했습니다.", "error");
+  };
+
+  /* ---- v1.2.31: [🔄 업데이트 알림 보내기] — 구버전 차량에 최신 버전 업데이트 요청 1회 예약 ---- */
+  const sendUpdateNotice = async () => {
+    const vi = summary.version;
+    if (!vi.outdated) { toast("이미 최신 버전입니다.", "info"); return; }
+    const r = await core.requestManualUpdateNotice([vehicle.id], requestedBy || "");
+    if (r.ok) toast("업데이트 알림을 요청했습니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.", "ok");
+    else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
   };
 
   /* ======================= 접힘(요약) 2줄 ======================= */
@@ -216,8 +230,8 @@ export function buildVehicleCardSections(vehicle, {
   }, [arrow]);
 
   const actions = el("div", { class: "v-c-actions" });
-  // v1.2.21: 로그아웃된 차량(isLoggedIn=false)만 [재로그인 알림] 표시 — fcmToken 이 없으면 버튼 대신 펼침 상태에서 안내
-  if (!vehicle.isLoggedIn && vehicle.fcmToken) {
+  // v1.2.21: 로그아웃된 차량(isLoggedIn=false)만 [재로그인 알림] 표시 — v1.2.31: FCM 토큰 또는 웹 푸시 구독 보유 기준
+  if (core.hasVehiclePushChannel(vehicle) && !vehicle.isLoggedIn) {
     actions.appendChild(el("button", {
       type: "button", class: "v-relogin-mini", text: "🔔 재로그인", title: "재로그인 알림 보내기",
       "aria-label": `${vehicleTitle(vehicle)} 재로그인 알림 보내기`,
@@ -291,6 +305,21 @@ export function buildVehicleCardSections(vehicle, {
       : null,
   ]);
   detail.appendChild(verLine);
+  // v1.2.31: 수동 [🔄 업데이트 알림 보내기] — 구버전 차량만 · 이미 최신이면 비활성 · 요청 중이면 (요청됨)
+  if (requestedBy !== null) {
+    const manualRow = el("div", { class: "row row-wrap mt6 v-manual-update-row" });
+    manualRow.appendChild(el("button", {
+      type: "button", class: "btn btn-tonal btn-sm v-manual-update-btn",
+      text: vehicle.manualUpdateNoticePending ? "🔄 업데이트 알림 (요청됨)" : "🔄 업데이트 알림 보내기",
+      disabled: !verInfo.outdated || vehicle.manualUpdateNoticePending,
+      title: verInfo.outdated ? `최신 v${verInfo.latest} 업데이트 요청 보내기` : "이미 최신 버전입니다",
+      on: { click: () => sendUpdateNotice() },
+    }));
+    if (!verInfo.outdated) manualRow.appendChild(el("span", { class: "small muted", text: "최신 버전이라 보낼 업데이트 알림이 없습니다." }));
+    else if (vehicle.manualUpdateNoticePending) manualRow.appendChild(el("span", { class: "small v-manual-update-pending", style: { color: "var(--blue)", fontWeight: "800" }, text: "요청됨 · 다음 스케줄러 실행(1분 이내)에 1회 발송" }));
+    else if (vehicle.manualUpdateNoticeSentAtMs) manualRow.appendChild(el("span", { class: "small muted", text: `마지막 수동 요청 ${formatStampSec(vehicle.manualUpdateNoticeSentAtMs)}${vehicle.manualUpdateNoticeTargetVersion ? ` · v${vehicle.manualUpdateNoticeTargetVersion}` : ""}` }));
+    detail.appendChild(manualRow);
+  }
   // v1.2.18: 통화 가능 번호(contactPhone)가 등록돼 있으면 한눈에 구분 표시 + 📞 전화 버튼은 그 번호로 연결
   if (vehicle.contactPhone) detail.appendChild(el("div", { class: "v-meta v-call v-d-meta", text: "통화: " + prettyPhone(vehicle.contactPhone) }));
 
@@ -316,9 +345,9 @@ export function buildVehicleCardSections(vehicle, {
       warnText = "위치(GPS)가 꺼져 있으면 현재 위치 날씨를 받을 수 없습니다. [📍 GPS 켜기 알림]으로 차량에 알림을 보내거나 안내를 복사해 보내 주세요.";
     }
     permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" }, text: warnText }));
-    if (gpsOff && !notiOff && !String(vehicle.fcmToken || "").trim()) {
+    if (gpsOff && !notiOff && !core.hasVehiclePushChannel(vehicle)) {
       permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)", fontWeight: "700" },
-        text: "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." }));
+        text: "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." }));
     }
     if (vehicle.gpsNoticePending) {
       permBox.appendChild(el("div", { class: "small mt6", style: { color: "var(--blue)", fontWeight: "800" },
@@ -402,17 +431,85 @@ export function buildVehicleCardSections(vehicle, {
     }));
   }
   if (!vehicle.isLoggedIn) {
-    if (vehicle.fcmToken) {
+    if (core.hasVehiclePushChannel(vehicle)) {
       manageRow.appendChild(el("button", {
         type: "button", class: "btn btn-tonal btn-sm", text: "🔔 재로그인 알림",
         on: { click: () => sendReloginNotice() },
       }));
     } else {
-      manageRow.appendChild(el("span", { class: "small", style: { color: "var(--red)", fontWeight: "700" }, text: "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요." }));
+      manageRow.appendChild(el("span", { class: "small", style: { color: "var(--red)", fontWeight: "700" }, text: "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요." }));
     }
   }
   detail.appendChild(manageRow);
 
   wrap.appendChild(detail);
+  return wrap;
+}
+
+/* ======================= v1.2.31: 오늘의 알림 카드 — 기본 접힘 아코디언 (소팀장·본부·마스터 공용) ======================= */
+//  · 접힘: 헤더(`오늘의 알림 · N건` + 상태 배지 + ▼) + 회차별 1줄 요약(시간 · ☀/🌙 · 발송 대상 · 상태)
+//  · 펼침: 기존과 동일하게 회차별 시간·안전 문구 N개 전체·발송 대상·미제출 재알림 문구
+//  · 헤더나 회차 줄을 누르면 펼쳐지고, 다시 누르면 접힙니다. key 별로 펼침 상태를 기억합니다.
+const noticeAccordionExpanded = new Set();
+export function isNoticeAccordionExpanded(key) { return noticeAccordionExpanded.has(key); }
+export function setNoticeAccordionExpanded(key, expanded) {
+  if (!key) return;
+  if (expanded) noticeAccordionExpanded.add(key); else noticeAccordionExpanded.delete(key);
+}
+export function buildTodayNoticeAccordion(schedules, vehicles, { key = "today", title = "오늘의 알림", isToday = true, className = "" } = {}) {
+  const rounds = [...(schedules || [])].sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const sc = core.pickScheduleOnDate(rounds) || rounds[0] || null;
+  const wrap = el("section", { class: `card noti-card ${className}`.trim() });
+  const draw = () => {
+    wrap.textContent = "";
+    const expanded = noticeAccordionExpanded.has(key);
+    const scPill = !sc ? Pill.gray("미설정") : sc.isSent ? Pill.green("발송 완료" + (sc.sentAt ? " " + formatClock(sc.sentAt) : "")) : sc.isMissed ? Pill.red("놓침") : Pill.blue("발송 예정");
+    const headTitle = rounds.length > 0 ? `${title} · ${rounds.length}건` : title;
+    const toggle = () => { if (!sc) return; setNoticeAccordionExpanded(key, !expanded); draw(); };
+    wrap.appendChild(el("button", {
+      type: "button", class: "noti-card-head noti-card-toggle", "aria-expanded": expanded ? "true" : "false",
+      "aria-label": `${headTitle} ${expanded ? "접기" : "펼치기"}`,
+      on: { click: toggle },
+    }, [
+      el("span", { class: "noti-card-title", text: headTitle }),
+      scPill,
+      sc ? el("span", { class: "noti-arrow", text: expanded ? "▲" : "▼", "aria-hidden": "true" }) : null,
+    ]));
+    if (!sc) {
+      wrap.appendChild(el("div", { class: "small mt6", style: { color: "var(--red)" }, text: isToday ? "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요." : "이 날짜에는 등록된 안전 알림이 없습니다." }));
+      return;
+    }
+    if (!expanded) {
+      const list = el("div", { class: "noti-collapsed-list" });
+      for (const item of rounds) {
+        const isDay = core.isDaytime(item.time);
+        const st = item.isSent ? "발송 완료" + (item.sentAt ? " " + formatClock(item.sentAt) : "") : item.isMissed ? "놓침" : "발송 예정";
+        const stCls = item.isSent ? "is-sent" : item.isMissed ? "is-missed" : "is-pending";
+        list.appendChild(el("button", {
+          type: "button", class: "noti-round-line", title: "눌러서 펼치기",
+          "aria-label": `${item.time} 알림 ${st} — 눌러서 펼치기`,
+          on: { click: toggle },
+        }, [
+          el("span", { class: "noti-round-time", text: item.time }),
+          el("span", { class: "noti-round-dn", text: isDay ? "☀ 주간" : "🌙 야간" }),
+          el("span", { class: "noti-round-meta", text: `대상 ${core.scheduleTargetLabel(item, vehicles)}` }),
+          el("span", { class: `noti-round-state ${stCls}`, text: st }),
+        ]));
+      }
+      wrap.appendChild(list);
+      wrap.appendChild(el("div", { class: "noti-collapsed-hint", text: "카드를 누르면 발송 대상·안전 문구 전체가 펼쳐집니다." }));
+      return;
+    }
+    rounds.forEach((item, idx) => {
+      if (idx > 0) wrap.appendChild(el("div", { class: "noti-round-divider" }));
+      wrap.appendChild(el("div", { class: "big-time", text: item.time }));
+      wrap.appendChild(el("div", { class: "field-label", text: `${isToday ? "오늘의 " : ""}안전 문구 ${item.safetyMessages.length}개` }));
+      item.safetyMessages.forEach((m, i) => wrap.appendChild(el("div", { class: "small", text: `${i + 1}. ${m}` })));
+      wrap.appendChild(el("div", { class: "small mt6", style: { fontWeight: "700", color: "var(--royal)" }, text: `발송 대상: ${core.scheduleTargetLabel(item, vehicles)}` }));
+      wrap.appendChild(el("div", { class: "small muted mt6", text: `미제출 재알림: ${item.repeatIntervalMinutes}분 간격 · 최대 ${item.maxRepeatCount}회 (발송 ${item.repeatCount}회) · 제출 완료 차량은 자동 제외` }));
+    });
+    if (rounds.length > 1) wrap.appendChild(el("div", { class: "small muted mt6", text: "회차마다 별도로 제출받습니다. 알림이 발송된 회차만 재알림됩니다." }));
+  };
+  draw();
   return wrap;
 }

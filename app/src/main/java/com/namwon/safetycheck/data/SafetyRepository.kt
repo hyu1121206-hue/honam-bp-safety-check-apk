@@ -101,6 +101,13 @@ class SafetyRepository(private val appContext: Context? = null) {
         }
     }
 
+    /** v1.2.31: 푸시 수신 채널(FCM 토큰 또는 웹 푸시 구독)을 하나라도 가지고 있는지 — 웹앱 PWA 전용 차량도 재로그인·GPS 알림 대상 */
+    private fun hasPushChannelData(d: Map<String, Any?>): Boolean {
+        val fcm = !(d["fcmToken"] as? String).isNullOrBlank()
+        val web = d["webPushActive"] == true || d["webPush"] == true
+        return fcm || web
+    }
+
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance()
 
@@ -735,7 +742,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             val patch = mutableMapOf<String, Any>(
                 "isLoggedIn" to false, "lastLogoutAtMs" to now, "updatedAt" to FieldValue.serverTimestamp(),
             )
-            if (!(d["fcmToken"] as? String).isNullOrBlank()) {
+            if (hasPushChannelData(d)) {
                 patch["reloginNoticePending"] = true
                 patch["reloginNoticeReason"] = "logout"
                 patch["reloginNoticeAt"] = now
@@ -1340,7 +1347,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             "lastLogoutAtMs" to System.currentTimeMillis(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
-        if (!(d["fcmToken"] as? String).isNullOrBlank()) {
+        if (hasPushChannelData(d)) {
             patch["reloginNoticePending"] = true
             patch["reloginNoticeReason"] = "reset"
             patch["reloginNoticeAt"] = System.currentTimeMillis()
@@ -1359,7 +1366,8 @@ class SafetyRepository(private val appContext: Context? = null) {
         val doc = col("vehicles").document(vehicleId).get().await()
         if (!doc.exists()) error("차량 정보를 찾을 수 없습니다.")
         val d = doc.data ?: emptyMap()
-        if ((d["fcmToken"] as? String).isNullOrBlank()) return@runCatching false
+        // v1.2.31: fcmToken 이 없어도 웹 푸시 구독(webPushActive)이 있는 웹앱 PWA 차량은 예약 가능
+        if (!hasPushChannelData(d)) return@runCatching false
         if (doc.safeBool("isLoggedIn") == true) error("이 차량은 지금 로그인 상태입니다.")
         val now = System.currentTimeMillis()
         col("vehicles").document(vehicleId).update(
@@ -1402,9 +1410,15 @@ class SafetyRepository(private val appContext: Context? = null) {
         val doc = col("vehicles").document(vehicleId).get().await()
         if (!doc.exists()) error("차량 정보를 찾을 수 없습니다.")
         val d = doc.data ?: emptyMap()
-        if ((d["fcmToken"] as? String).isNullOrBlank()) return@runCatching false
+        // v1.2.31: FCM 토큰이 없어도 웹 푸시 구독(webPushActive)이 있는 웹앱 PWA 차량은 GPS 켜기 알림 가능
         val np = doc.safeString("notificationPermission") ?: ""
-        if (np != "granted") error("알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요.")
+        val webReady = d["webPushActive"] == true || d["webPush"] == true
+        val fcmReady = !(d["fcmToken"] as? String).isNullOrBlank()
+        if (!fcmReady && !webReady) {
+            if (np == "denied" || np == "default") error("알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요.")
+            return@runCatching false
+        }
+        if (fcmReady && !webReady && np != "granted") error("알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요.")
         val lp = doc.safeString("locationPermission") ?: ""
         if (lp == "granted") error("이 차량은 이미 위치(GPS)가 허용되어 있습니다.")
         val now = System.currentTimeMillis()
@@ -1416,6 +1430,33 @@ class SafetyRepository(private val appContext: Context? = null) {
             )
         ).await()
         true
+    }
+
+    /**
+     * v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] — 구버전 차량에 최신 버전 업데이트 요청 1회를 예약합니다.
+     *  · vehicles/{id}.manualUpdateNoticePending=true · manualUpdateNoticeRequestedAtMs · manualUpdateNoticeRequestedBy 기록
+     *  · 스케줄러(dispatch_pushes.py)가 다음 실행(1분 이내)에서 최신 버전 업데이트 요청을 FCM + 웹 푸시로 1회 즉시 발송 후 해제
+     *  · 소팀장은 자기 지사 차량만, 본부·마스터는 전체 차량에 요청할 수 있습니다(firestore.rules).
+     */
+    suspend fun requestManualUpdateNotice(vehicleIds: List<String>, requestedBy: String): Result<Int> = runCatching {
+        val ids = vehicleIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) error("업데이트 알림을 보낼 차량이 없습니다.")
+        val by = requestedBy.trim().take(40)
+        val now = System.currentTimeMillis()
+        val batch = db.batch()
+        for (id in ids) {
+            batch.update(
+                col("vehicles").document(id),
+                mapOf<String, Any>(
+                    "manualUpdateNoticePending" to true,
+                    "manualUpdateNoticeRequestedAtMs" to now,
+                    "manualUpdateNoticeRequestedBy" to by,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+        }
+        batch.commit().await()
+        ids.size
     }
 
     // ======================= v1.2.23: 앱 버전 기록 + 긴급 안전 메시지 =======================

@@ -1,5 +1,6 @@
 package com.namwon.safetycheck.ui
 
+import com.namwon.safetycheck.BuildConfig
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -240,7 +241,13 @@ fun BranchManagerScreen(
             }
         },
     ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
+        // v1.2.31: 세부 탭 좌우 스와이프 전환 (현황 오늘 현황↔차량 관리 · 알림 · 점검 · 뉴스)
+        SubTabSwipeBox(
+            subs = currentGroup.subs,
+            selectedKey = sub,
+            onSelect = { k -> sub = k; lastSub = lastSub + (groupKey to k) },
+            modifier = Modifier.fillMaxSize().padding(inner),
+        ) {
             when (sub) {
                 "today" -> BranchTodayTab(repo, branchId, b)
                 "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { sub = "requests"; lastSub = lastSub + ("alert" to "requests") })
@@ -564,6 +571,10 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     var zoomPhoto by remember { mutableStateOf<String?>(null) }
     // v1.2.2: [로그인 기록] 팝업 대상 차량
     var logTarget by remember { mutableStateOf<Vehicle?>(null) }
+    // v1.2.31: 구버전 전체 업데이트 알림 확인 다이얼로그 + 최신 버전명
+    var showUpdateConfirm by remember { mutableStateOf(false) }
+    var latestVersionName by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { latestVersionName = runCatching { repo.getAppRelease()?.latestVersionName }.getOrNull().orEmpty() }
     val scope = rememberCoroutineScope()
     var csvMode by remember { mutableStateOf("daily") } // "daily" | "monthly"
     var csvBusy by remember { mutableStateOf(false) }
@@ -649,6 +660,10 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     }
     val scs = schedules
     val sc = schedules.firstOrNull { it.status == "scheduled" } ?: schedules.lastOrNull()
+    // v1.2.31: 구버전 차량 식별(최신 버전 기준) + 수동 업데이트 알림 요청자
+    val effectiveLatest = latestVersionName.ifBlank { BuildConfig.VERSION_NAME }
+    val outdatedVehicles = vehicles.filter { it.isAppVersionOutdated(effectiveLatest) }
+    val requestedBy = (branch.displayTeamName + " 소팀장 " + branch.managerDisplayTitle.ifBlank { branch.managerName }).trim()
     // 가입 완료(앱 연결됨) 차량 우선, 그 다음 호출부호 순
     val sortedVehicles = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
 
@@ -674,58 +689,23 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(6.dp))
         }
 
-        // 알림 + 안전 문구 (v1.0.8: 예약이 여러 건이면 모두 표시 · v1.2.29: 선택한 날짜 기준)
-        SectionCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (viewDate == today) "오늘의 알림" else TimeUtils.dateTitle(viewDate) + "의 알림", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                when {
-                    scs.isEmpty() -> StatusPill("미설정", PillGrayBg, PillGrayFg)
-                    scs.size > 1 -> StatusPill("${scs.size}건", PillBlueBg, PillBlueFg)
-                    sc?.isSent == true -> StatusPill("발송 완료" + (sc.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                    sc?.isMissed == true -> StatusPill("놓침", PillRedBg, PillRedFg)
-                    else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            if (scs.isEmpty()) {
-                Text(
-                    if (viewDate == today) "오늘 알림 시각이 아직 설정되지 않았습니다. [안전 점검스케줄] 탭에서 설정하세요."
-                    else "이 날짜에는 등록된 안전 알림이 없습니다.",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                scs.forEachIndexed { idx, item ->
-                    if (idx > 0) Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.time, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        DayNightPill(repo.isDaytime(item.time))
-                        Spacer(Modifier.weight(1f))
-                        when {
-                            item.isSent -> StatusPill("발송 완료" + (item.sentAt?.let { " " + TimeUtils.formatClock(it) } ?: ""), PillGreenBg, PillGreenFg)
-                            item.isMissed -> StatusPill("놓침", PillRedBg, PillRedFg)
-                            else -> StatusPill("발송 예정", PillBlueBg, PillBlueFg)
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "발송 대상: ${item.targetLabel(vehicles)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text("안전 문구 ${item.safetyMessages.size}개", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    item.safetyMessages.forEachIndexed { i, m ->
-                        Text("${i + 1}. $m", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp))
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "미제출 재알림: ${item.repeatIntervalMinutes}분 간격 · 최대 ${item.maxRepeatCount}회 (발송 ${item.repeatCount}회) · 제출 완료 차량은 자동 제외",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        // 알림 + 안전 문구 — v1.2.31: 기본 접힘 아코디언(회차별 1줄 요약 · 누르면 발송 대상·안전 문구 전체 펼침)
+        TodayNoticeAccordion(
+            schedules = scs,
+            vehicles = vehicles,
+            title = if (viewDate == today) "오늘의 알림" else TimeUtils.dateTitle(viewDate) + "의 알림",
+            isToday = viewDate == today,
+            stateKey = "branch:$branchId:$viewDate",
+        )
+
+        // v1.2.31: 구버전 전체 업데이트 알림 일괄 버튼 (소팀장 · 자기 지사 구버전 차량만)
+        if (outdatedVehicles.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Text("구버전 차량 ${outdatedVehicles.size}대", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = PillAmberFg)
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = { showUpdateConfirm = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("🔄 구버전 전체 업데이트 알림 (${outdatedVehicles.size}대)", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -863,6 +843,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
                         expandedVehicleIds = if (v.id in expandedVehicleIds) expandedVehicleIds - v.id else expandedVehicleIds + v.id
                     },
                     onReloginNotice = { ok, text -> info = text; message = null },
+                    // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 소팀장 요청자 표시
+                    requestedBy = requestedBy,
                 )
             }
         }
@@ -870,6 +852,25 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     }
 
     logTarget?.let { v -> VehicleLoginLogDialog(repo, v) { logTarget = null } }
+    // v1.2.31: 구버전 전체 업데이트 알림 확인 다이얼로그
+    if (showUpdateConfirm && outdatedVehicles.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showUpdateConfirm = false },
+            title = { Text("구버전 전체 업데이트 알림") },
+            text = { Text("구버전 차량 ${outdatedVehicles.size}대(${outdatedVehicles.joinToString(", ") { it.displayCallSign }})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.") },
+            confirmButton = {
+                Button(onClick = {
+                    showUpdateConfirm = false
+                    scope.launch {
+                        repo.requestManualUpdateNotice(outdatedVehicles.map { it.id }, requestedBy)
+                            .onSuccess { info = "구버전 ${it}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다."; message = null }
+                            .onFailure { message = it.message ?: "업데이트 알림을 요청하지 못했습니다."; info = null }
+                    }
+                }) { Text("업데이트 알림 보내기", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showUpdateConfirm = false }) { Text("취소") } },
+        )
+    }
     zoomPhoto?.let { b64 ->
         PhotoZoomDialog(photoBase64 = b64, onDismiss = { zoomPhoto = null })
     }

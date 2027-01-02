@@ -205,6 +205,8 @@ fun VehicleCardSections(
     onToggle: () -> Unit = {},
     // v1.2.21: [재로그인 알림] 결과 안내 — (예약 성공 여부, 안내 문구). 없으면 토스트로 표시
     onReloginNotice: ((Boolean, String) -> Unit)? = null,
+    // v1.2.31: 수동 [🔄 업데이트 알림 보내기] 요청자 표시(예: "남원BP소팀장 홍길동" · "본부 관리자 홍길동" · "마스터") — 넘길 때만 개별 버튼 표시
+    requestedBy: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -232,33 +234,47 @@ fun VehicleCardSections(
     }
 
     fun sendReloginNotice() {
-        if (!vehicle.hasFcmToken) {
-            notifyRelogin(false, "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.")
+        if (!vehicle.hasPushChannel) {
+            notifyRelogin(false, "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.")
             return
         }
         scope.launch {
             repo.requestReloginNotice(vehicle.id)
                 .onSuccess { queued ->
                     if (queued) notifyRelogin(true, "재로그인 푸시 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.")
-                    else notifyRelogin(false, "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.")
+                    else notifyRelogin(false, "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.")
                 }
                 .onFailure { notifyRelogin(false, it.message ?: "재로그인 알림을 예약하지 못했습니다.") }
         }
     }
 
-    /* ---- v1.2.22: [📍 GPS 켜기 알림] — GPS 꺼진 차량에 위치(GPS) 허용 요청 푸시 1회 예약 ---- */
+    /* ---- v1.2.22: [📍 GPS 켜기 알림] — GPS 꺼진 차량에 위치(GPS) 허용 요청 푸시 1회 예약 (v1.2.31 웹 푸시 지원) ---- */
     fun sendGpsNotice() {
-        if (!vehicle.hasFcmToken) {
-            Toast.makeText(context, "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.", Toast.LENGTH_SHORT).show()
+        if (!vehicle.hasPushChannel) {
+            Toast.makeText(context, "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.", Toast.LENGTH_SHORT).show()
             return
         }
         scope.launch {
             repo.requestGpsNotice(vehicle.id)
                 .onSuccess { queued ->
                     if (queued) Toast.makeText(context, "위치(GPS) 켜기 알림을 예약했습니다. 다음 발송 때(5분 이내) 1회 발송됩니다.", Toast.LENGTH_SHORT).show()
-                    else Toast.makeText(context, "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.", Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(context, "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.", Toast.LENGTH_SHORT).show()
                 }
                 .onFailure { Toast.makeText(context, it.message ?: "GPS 켜기 알림을 예약하지 못했습니다.", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /* ---- v1.2.31: [🔄 업데이트 알림 보내기] — 구버전 차량에 최신 버전 업데이트 요청 1회 예약 ---- */
+    fun sendUpdateNotice() {
+        val by = requestedBy ?: return
+        if (!versionOutdated) {
+            Toast.makeText(context, "이미 최신 버전입니다.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            repo.requestManualUpdateNotice(listOf(vehicle.id), by)
+                .onSuccess { Toast.makeText(context, "업데이트 알림을 요청했습니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.", Toast.LENGTH_SHORT).show() }
+                .onFailure { Toast.makeText(context, it.message ?: "업데이트 알림을 요청하지 못했습니다.", Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -275,8 +291,8 @@ fun VehicleCardSections(
             )
             Spacer(Modifier.width(4.dp))
             StatusPill(summary.badge.text, summary.badge.bg, summary.badge.fg)
-            // 로그아웃된 차량 + 푸시 토큰 보유 시에만 [🔔 재로그인]
-            if (!vehicle.isLoggedIn && vehicle.hasFcmToken) {
+            // 로그아웃된 차량 + 푸시 수신 채널(토큰·웹 푸시) 보유 시에만 [🔔 재로그인]
+            if (vehicle.canSendReloginNotice) {
                 Spacer(Modifier.width(3.dp))
                 Surface(
                     color = PillBlueBg, contentColor = PillBlueFg, shape = RoundedCornerShape(9.dp),
@@ -406,6 +422,41 @@ fun VehicleCardSections(
                         )
                     }
                 }
+                // v1.2.31: 수동 [🔄 업데이트 알림 보내기] — 구버전 차량만 · 이미 최신이면 비활성 · 요청 중이면 (요청됨)
+                if (requestedBy != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        val canTap = versionOutdated && !vehicle.manualUpdateNoticePending
+                        Surface(
+                            color = if (canTap) PillBlueBg else MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = if (canTap) PillBlueFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = canTap) { sendUpdateNotice() },
+                        ) {
+                            Text(
+                                if (vehicle.manualUpdateNoticePending) "🔄 업데이트 알림 (요청됨)" else "🔄 업데이트 알림 보내기",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        val statusText = when {
+                            !versionOutdated -> "최신 버전이라 보낼 업데이트 알림이 없습니다."
+                            vehicle.manualUpdateNoticePending -> "요청됨 · 다음 스케줄러 실행(1분 이내)에 1회 발송"
+                            (vehicle.manualUpdateNoticeSentAtMs ?: 0L) > 0L -> "마지막 수동 요청 " + TimeUtils.formatStampSec(vehicle.manualUpdateNoticeSentAtMs ?: 0L) + (if (vehicle.manualUpdateNoticeTargetVersion.isNotBlank()) " · v${vehicle.manualUpdateNoticeTargetVersion}" else "")
+                            else -> ""
+                        }
+                        if (statusText.isNotBlank()) {
+                            Text(
+                                statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (vehicle.manualUpdateNoticePending) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (vehicle.manualUpdateNoticePending) FontWeight.ExtraBold else FontWeight.Normal,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onLoginLog) { Text("로그인 기록") }
                     if (onResetDevice != null) {
@@ -455,9 +506,9 @@ fun VehicleCardSections(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
-                            if (gpsOff && !notiOff && !vehicle.hasFcmToken) {
+                            if (gpsOff && !notiOff && !vehicle.hasPushChannel) {
                                 Text(
-                                    "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.",
+                                    "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error,
                                     fontWeight = FontWeight.Bold,
@@ -602,16 +653,16 @@ fun VehicleCardSections(
                     }
                 }
 
-                // ---- ⑥ v1.2.21: [재로그인 알림] — 로그아웃된 차량만 ----
+                // ---- ⑥ v1.2.21: [재로그인 알림] — 로그아웃된 차량만 · v1.2.31: FCM 토큰 또는 웹 푸시 보유 기준 ----
                 if (!vehicle.isLoggedIn) {
                     Spacer(Modifier.height(8.dp))
-                    if (vehicle.hasFcmToken) {
+                    if (vehicle.hasPushChannel) {
                         OutlinedButton(onClick = { sendReloginNotice() }, modifier = Modifier.fillMaxWidth()) {
                             Text("🔔 재로그인 알림 보내기", fontWeight = FontWeight.Bold)
                         }
                     } else {
                         Text(
-                            "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.",
+                            "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.Bold,

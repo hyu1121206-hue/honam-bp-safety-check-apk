@@ -10,7 +10,7 @@ import {
 import * as core from "./core.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { branchRoundSummary, branchStatusBadge, roundStatusSummary, roundsOfVehicle } from "./rounds.js";
-import { buildVehicleCardSections, setAllVehicleCardsExpanded } from "./vehiclecard.js";
+import { buildVehicleCardSections, setAllVehicleCardsExpanded, vehicleVersionInfo, buildTodayNoticeAccordion } from "./vehiclecard.js";
 import { renderChecklistEditor } from "./checklist.js";
 import { renderSecurityBlocksTab, renderSecurityAdminTab } from "./security.js";
 import { openSendLinkModal, buildManagerMessage, buildHqMessage } from "./messages.js";
@@ -21,7 +21,7 @@ import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 import { renderAdminScheduleTab } from "./adminschedule.js";
-import { buildBottomNav, buildSubTabs } from "./nav.js";
+import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
@@ -84,12 +84,19 @@ export async function renderAdmin(root, { session, onLogout }) {
     renderTabs(); switchTab();
   }
 
+  // v1.2.31: 세부 탭 좌우 스와이프 전환 (알림·점검·뉴스·관리 그룹의 2개 이상 세부 탭)
+  const detachSubTabSwipe = attachSubTabSwipe(root, {
+    getSubs: () => (NAV_GROUPS.find((x) => x.key === groupKey) || NAV_GROUPS[0]).subs,
+    getActiveKey: () => sub,
+    onSelect: (k) => selectSub(k),
+  });
+
   async function switchTab() {
     if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (sub === "overview") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken);
+    if (sub === "overview") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken, session, isMaster);
     else if (sub === "branches") cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
     else if (sub === "hqAdmins") cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
     else if (sub === "schedule") {
@@ -123,11 +130,11 @@ export async function renderAdmin(root, { session, onLogout }) {
   renderTabs();
   renderBottomNav();
   switchTab();
-  return () => { if (tabCleanup) { try { tabCleanup(); } catch {} } };
+  return () => { try { detachSubTabSwipe(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} } };
 }
 
 /* ================= 현황 (마스터·본부 공용) ================= */
-async function renderOverviewTab(host, token, isAlive = () => true) {
+async function renderOverviewTab(host, token, isAlive = () => true, session = {}, isMaster = false) {
   const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null,
     // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
     collapsed: new Set(), accordionInit: false,
@@ -366,6 +373,37 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
     sum.appendChild(el("div", { class: "mt10" }, [csvBlock(activeBranches, activeVehicles)]));
     rootEl.appendChild(sum);
 
+    // v1.2.31: 마스터·본부 수동 [🔄 업데이트 알림 보내기] — 현재 선택(소팀 필터 칩) 범위의 구버전 차량 전체에 일괄 요청
+    const outdatedAll = activeVehicles.filter((v) => vehicleVersionInfo(v).outdated);
+    const outdatedByBranch = activeBranches
+      .map((b) => ({ b, n: (state.vehiclesByBranch.get(b.id) || []).filter((v) => v.active && vehicleVersionInfo(v).outdated).length }))
+      .filter((x) => x.n > 0);
+    if (activeBranches.length) {
+      const scopeName = state.branchFilter === "all" ? "전체" : (activeBranches[0].displayTeamName || "선택 소팀");
+      const scopePrefix = state.branchFilter === "all" ? "" : `${scopeName} `;
+      const requestedBy = `${isMaster ? "마스터" : "본부 관리자"} ${session.name || ""}`.trim();
+      const bar = el("div", { class: "card noti-update-bar", id: "manual-update-bar" }, [
+        el("div", { class: "row row-between" }, [
+          el("span", { class: "small", style: { fontWeight: "800", color: outdatedAll.length ? "var(--amber)" : "var(--muted)" }, text: outdatedAll.length ? `구버전 차량 ${outdatedAll.length}대 · 소팀 ${outdatedByBranch.length}곳` : "구버전 차량 없음 (모두 최신 버전)" }),
+        ]),
+        outdatedByBranch.length ? el("div", { class: "small muted mt6", text: "구버전 보유 소팀: " + outdatedByBranch.map((x) => `${x.b.displayTeamName} ${x.n}대`).join(" · ") + " — 위 소팀 필터 칩으로 소팀별 선택" }) : null,
+        el("div", { class: "mt6" }, [button(
+          `🔄 ${scopePrefix}구버전 전체 업데이트 알림 (${outdatedAll.length}대)`,
+          async () => {
+            if (!outdatedAll.length) { toast("업데이트 알림을 보낼 구버전 차량이 없습니다.", "info"); return; }
+            const labels = outdatedAll.map((v) => vehicleTitle(v)).join(", ");
+            const ok = await confirmDialog("구버전 전체 업데이트 알림", `${scopeName} 구버전 차량 ${outdatedAll.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" });
+            if (!ok) return;
+            const r = await core.requestManualUpdateNotice(outdatedAll.map((v) => v.id), requestedBy);
+            if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
+            else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
+          },
+          "tonal", { class: "btn btn-tonal btn-block v-manual-update-all", disabled: !outdatedAll.length },
+        )]),
+      ]);
+      rootEl.appendChild(bar);
+    }
+
     // v1.2.21: 차량 카드 컴팩트 아코디언 — 기본 접힘 요약 · [전체 펼치기]/[전체 접기]
     if (activeVehicles.length) {
       rootEl.appendChild(el("div", { class: "row row-between", style: { marginBottom: "8px" } }, [
@@ -425,6 +463,12 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
       if (!collapsed) {
         c.appendChild(el("div", { class: "small muted", style: { marginTop: "4px" }, text: "정기점검(블랙박스·사다리 이번 달 · 소화기 이번 분기) 3종 모두 제출 시 '완료', 불량 1건 이상은 '불량'" }));
         c.appendChild(el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: (brSum.targetVehicles ? Math.round((brSum.submittedVehicles / brSum.targetVehicles) * 100) : 0) + "%" } }) ]));
+        // v1.2.31: 소팀별 오늘의 알림 카드 — 기본 접힘 아코디언(본부·마스터도 동일)
+        c.appendChild(el("div", { style: { marginTop: "8px" } }, [buildTodayNoticeAccordion(dayScheds, vehicles, {
+          key: `admin:${branch.id}:${state.date}`,
+          title: state.date === today() ? "오늘의 알림" : `${state.date}의 알림`,
+          isToday: state.date === today(),
+        })]));
         if (!vehicles.length) c.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다." }));
         for (const v of [...vehicles].sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)))) {
           const vCard = buildVehicleCardSections(v, {
@@ -433,6 +477,8 @@ async function renderOverviewTab(host, token, isAlive = () => true) {
             receipt: receiptByVehicle.get(v.id) || null,
             newsView: newsViewByVehicle.get(v.id) || null,
             inspections: inspByVehicle.get(v.id) || [],
+            // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 본부/마스터 요청자 표시
+            requestedBy: `${isMaster ? "마스터" : "본부 관리자"} ${session.name || ""}`.trim(),
             // v1.2.20: 본부/마스터 [기기 초기화] — 1차량=1기기 고정 해제(다음 로그인 기기 1대로 재고정)
             onResetDevice: async (veh) => {
               if (!veh || !veh.boundDeviceId) return;

@@ -16,14 +16,14 @@ import {
   monthLabel, formatCallSign,
 } from "./util.js";
 import * as core from "./core.js";
-import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPush, pushSupported, isIOS, isStandalone } from "./webpush.js";
+import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPush, pushSupported, isIOS, isStandalone, getCurrentSubscription } from "./webpush.js";
 import { openInspectionPhotoModal, openDeleteInspectionConfirm } from "./inspection.js";
 import { loadWeather, onWeatherChange, weatherCardEl, openWeatherDetailModal } from "./weather.js";
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
 // v1.2.25: ⚠️ 중대재해 알림 탭 (차량·소팀장·본부·마스터 공용 컴포넌트)
 import { renderDisasterTab } from "./disaster.js";
 // v1.2.30: 하단 고정 내비 5탭 + 상단 세부 탭 — 관리자(nav.js)와 같은 컴포넌트·디자인·동작
-import { buildBottomNav, buildSubTabs } from "./nav.js";
+import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 
 // v1.2.30: 대원(차량) 하단 고정 내비 5탭 — 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(3종) · 제출기록
 //  · 세부 탭이 있는 그룹만 상단에 세부 탭(buildSubTabs)을 표시하고, 그룹별 마지막 선택을 기억합니다.
@@ -149,6 +149,17 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       // v1.2.23: 차량 앱 버전 기록 — 로그인/홈 진입 시 appVersion · appVersionUpdatedAt 갱신(구버전이면 업데이트 안내 푸시 대상)
       if (v && v.appVersion !== APP_VERSION) {
         try { await core.reportVehicleAppVersion(vehicleId); state.vehicle = Object.assign({}, v, { appVersion: APP_VERSION, appVersionUpdatedAt: Date.now() }); } catch {}
+      }
+      // v1.2.31: 브라우저의 실제 웹 푸시 구독 상태를 vehicles/{id}.webPushActive 에 반영(값이 다를 때만 1회 쓰기 · 추가 읽기 0)
+      if (v) {
+        try {
+          const sub = pushSupported() ? await getCurrentSubscription() : null;
+          const activeNow = !!sub && (typeof Notification === "undefined" || Notification.permission === "granted");
+          if (activeNow !== !!v.webPushActive) {
+            await core.syncVehicleWebPushActive(vehicleId, activeNow, !!v.webPushActive);
+            state.vehicle = Object.assign({}, state.vehicle || v, { webPushActive: activeNow });
+          }
+        } catch {}
       }
       state.branchName = (branch && branch.name) || "";
       state.templates = (tAll || []).filter((x) => x.active).sort((a, b) => a.order - b.order);
@@ -1788,7 +1799,14 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
   });
 
+  // v1.2.31: 세부 탭 좌우 스와이프 전환 (뉴스·정기점검 그룹의 2개 이상 세부 탭)
+  const detachSubTabSwipe = attachSubTabSwipe(root, {
+    getSubs: () => groupOfTab(state.tab).subs,
+    getActiveKey: () => state.tab,
+    onSelect: (k) => selectTab(k),
+  });
   return () => {
+    try { detachSubTabSwipe(); } catch {}
     try { unsubVehicleDoc(); } catch {}
     try { unsubSchedules(); } catch {}
     try { unsubInspections(); } catch {}

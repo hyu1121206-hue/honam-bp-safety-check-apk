@@ -173,6 +173,14 @@ export function parseVehicle(id, d) {
     updateNoticeVersion: safeStr(d.updateNoticeVersion) || "",
     updateNoticeCount: Math.max(0, safeLong(d.updateNoticeCount) ?? 0),
     updateNoticeLastSentAt: safeLong(d.updateNoticeLastSentAt),
+    // v1.2.31: 웹 푸시 구독 활성 요약 플래그(웹앱 차량이 구독 성공/해제 시 기록 — 버튼·대기열 판단용, 추가 읽기 0)
+    webPushActive: safeBool(d.webPushActive) === true,
+    // v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] 요청 큐 — 스케줄러가 다음 실행에서 1회 즉시 발송 후 해제
+    manualUpdateNoticePending: safeBool(d.manualUpdateNoticePending) === true,
+    manualUpdateNoticeRequestedAtMs: safeLong(d.manualUpdateNoticeRequestedAtMs),
+    manualUpdateNoticeRequestedBy: safeStr(d.manualUpdateNoticeRequestedBy) || "",
+    manualUpdateNoticeSentAtMs: safeLong(d.manualUpdateNoticeSentAtMs),
+    manualUpdateNoticeTargetVersion: safeStr(d.manualUpdateNoticeTargetVersion) || "",
   };
   v.displayCallSign = v.area ? `${formatCallSign(v.callsign)} [${v.area}]` : formatCallSign(v.callsign);
   // v1.2.2: 호출부호와 대상자 이름이 같은 경우(예: 590호 [남원] · 590호) 중복 표기 제거 → 한 번만 표시
@@ -926,13 +934,38 @@ function addVehicleLoginLog({ branchId, vehicleId, callsign, action, platform, a
 }
 
 /**
+ * v1.2.31: 푸시 수신 채널 판단 — fcmToken(Android 앱) 또는 웹 푸시 구독(webPushActive/webPush) 보유 여부.
+ *  · 웹앱 PWA 전용 차량은 fcmToken 이 없어도 웹 푸시로 재로그인·GPS·업데이트 알림을 받을 수 있습니다.
+ *  · webPushActive 요약 플래그가 아직 없는 기존 웹 푸시 차량은 알림 권한 granted(그리고 fcmToken 없음)를 웹 푸시로 간주합니다.
+ *    (실제 구독 유무는 스케줄러가 발송 직전에 확인하고, 구독이 없으면 대기만 해제합니다.)
+ */
+export function hasVehicleWebPush(data) {
+  const d = data || {};
+  if (safeBool(d.webPushActive) === true || safeBool(d.webPush) === true) return true;
+  const hasFcm = !!safeStr(d.fcmToken).trim();
+  return !hasFcm && safeStr(d.notificationPermission) === "granted";
+}
+/** v1.2.31: 이 차량이 푸시를 받을 수 있는 채널(fcmToken · 웹 푸시)을 하나라도 가지고 있는지 */
+export function hasVehiclePushChannel(data) {
+  const d = data || {};
+  return !!safeStr(d.fcmToken).trim() || hasVehicleWebPush(d);
+}
+/** v1.2.31: 위치(GPS) 켜기 알림 가능 — FCM(토큰+알림 허용) 또는 웹 푸시 */
+export function hasGpsNoticeChannel(data) {
+  const d = data || {};
+  const fcmOk = !!safeStr(d.fcmToken).trim() && safeStr(d.notificationPermission) === "granted";
+  return fcmOk || hasVehicleWebPush(d);
+}
+
+/**
  * v1.2.21: 재로그인 안내 푸시 요청 필드 — 로그아웃/[기기 초기화]/관리자 [재로그인 알림] 때 기록.
  *  · fcmToken 이 있는 차량에만 기록합니다(토큰이 없으면 보낼 곳이 없음).
  *  · reloginNoticeDeviceId = 요청 당시 고정 기기(boundDeviceId) — 새 기기로 바뀐 뒤에는 잘못 쏘지 않도록 워커가 비교합니다.
+ *  v1.2.31: fcmToken 이 없어도 웹 푸시 구독(webPushActive)이 있는 웹앱 PWA 차량이면 기록합니다.
  */
 export function reloginNoticePatch(reason, vehicleData) {
   const d = vehicleData || {};
-  if (!safeStr(d.fcmToken)) return {};
+  if (!hasVehiclePushChannel(d)) return {};
   return {
     reloginNoticePending: true, reloginNoticeReason: reason === "reset" || reason === "logout" ? reason : "manual",
     reloginNoticeAt: Date.now(), reloginNoticeDeviceId: safeStr(d.boundDeviceId) || "",
@@ -1550,7 +1583,8 @@ export async function requestReloginNotice(vehicleId) {
     const snap = await getDoc(doc(db, "vehicles", vehicleId));
     if (!snap.exists()) throw new Error("차량 정보를 찾을 수 없습니다.");
     const d = snap.data();
-    if (!safeStr(d.fcmToken)) return { ok: false, noToken: true, message: "푸시 토큰이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요." };
+    // v1.2.31: fcmToken 이 없어도 웹 푸시 구독이 있는 웹앱 차량은 예약 가능
+    if (!hasVehiclePushChannel(d)) return { ok: false, noToken: true, message: "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 직접 전화(📞) 또는 안내 문자로 요청해 주세요." };
     if (safeBool(d.isLoggedIn) === true) return { ok: false, alreadyLoggedIn: true, message: "이 차량은 지금 로그인 상태입니다." };
     await updateDoc(doc(db, "vehicles", vehicleId), {
       ...reloginNoticePatch("manual", d), updatedAt: serverTimestamp(),
@@ -1760,15 +1794,49 @@ export async function requestGpsNotice(vehicleId) {
     const snap = await getDoc(doc(db, "vehicles", vehicleId));
     if (!snap.exists()) throw new Error("차량 정보를 찾을 수 없습니다.");
     const d = snap.data();
-    if (!safeStr(d.fcmToken)) return { ok: false, noToken: true, message: "푸시 토큰이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." };
+    // v1.2.31: FCM 토큰이 없어도 웹 푸시 구독이 있는 웹앱 PWA 차량은 GPS 켜기 알림을 보낼 수 있습니다.
     const np = safeStr(d.notificationPermission) || "";
-    if (np !== "granted") return { ok: false, notificationOff: true, message: "알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요." };
+    const webReady = hasVehicleWebPush(d);
+    const fcmReady = !!safeStr(d.fcmToken).trim();
+    if (!fcmReady && !webReady) {
+      if (np === "denied" || np === "default") return { ok: false, notificationOff: true, message: "알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요." };
+      return { ok: false, noToken: true, message: "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." };
+    }
+    if (fcmReady && !webReady && np && np !== "granted") return { ok: false, notificationOff: true, message: "알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요." };
+    if (!webReady && np !== "granted") return { ok: false, notificationOff: true, message: "알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요." };
     const lp = safeStr(d.locationPermission) || "";
     if (lp === "granted") return { ok: false, alreadyGranted: true, message: "이 차량은 이미 위치(GPS)가 허용되어 있습니다." };
     await updateDoc(doc(db, "vehicles", vehicleId), {
       gpsNoticePending: true, gpsNoticeAt: Date.now(), updatedAt: serverTimestamp(),
     });
     return { ok: true, queued: true };
+  } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/**
+ * v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] — 구버전 차량에 즉시 업데이트 요청 1회를 예약합니다.
+ *  · vehicles/{id}.manualUpdateNoticePending=true · manualUpdateNoticeRequestedAtMs · manualUpdateNoticeRequestedBy 기록
+ *  · 스케줄러(dispatch_pushes.py)가 다음 실행(1분 이내)에서 최신 버전(v app_release.latestVersionName) 업데이트 요청을
+ *    FCM + 웹 푸시로 1회 즉시 발송하고 manualUpdateNoticePending=false 로 해제합니다.
+ *  · 소팀장은 자기 지사 차량만, 본부·마스터는 전체 차량에 요청할 수 있습니다(firestore.rules).
+ */
+export async function requestManualUpdateNotice(vehicleIds, requestedBy = "") {
+  try {
+    const ids = (Array.isArray(vehicleIds) ? vehicleIds : [vehicleIds]).map((x) => String(x || "").trim()).filter(Boolean);
+    if (!ids.length) return { ok: false, message: "업데이트 알림을 보낼 차량이 없습니다." };
+    const by = String(requestedBy || "").trim().slice(0, 40);
+    const now = Date.now();
+    const batch = writeBatch(db);
+    for (const id of ids) {
+      batch.update(doc(db, "vehicles", id), {
+        manualUpdateNoticePending: true,
+        manualUpdateNoticeRequestedAtMs: now,
+        manualUpdateNoticeRequestedBy: by,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return { ok: true, queued: ids.length, requestedAtMs: now };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
@@ -2443,16 +2511,41 @@ export async function saveWebPushSubscription(session, sub) {
       userAgent: String(navigator.userAgent || "").slice(0, 300), platform: String(navigator.platform || "").slice(0, 40),
       active: true, createdAt: Date.now(), updatedAt: Date.now(),
     }, { merge: true });
+    // v1.2.31: 차량 문서에 웹 푸시 활성 요약 플래그 기록(관리자 버튼·대기열 판단용 — 추가 읽기 없음)
+    if (session.role === "vehicle" && session.vehicleId) {
+      await updateDoc(doc(db, "vehicles", session.vehicleId), {
+        webPushActive: true, updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
-export async function deactivateWebPushSubscription() {
+export async function deactivateWebPushSubscription(vehicleId = "") {
   try {
     const uid = await ensureSignedIn();
     if (!uid) return { ok: false };
     await setDoc(doc(db, "web_push_subscriptions", uid), { active: false, updatedAt: Date.now() }, { merge: true });
+    if (vehicleId) {
+      // v1.2.31: 차량 문서의 웹 푸시 활성 플래그도 해제(실패해도 구독 해제는 유지)
+      await updateDoc(doc(db, "vehicles", vehicleId), { webPushActive: false, updatedAt: serverTimestamp() }).catch(() => {});
+    }
     return { ok: true };
+  } catch { return { ok: false }; }
+}
+
+/**
+ * v1.2.31: 차량 앱이 열릴 때 브라우저의 실제 웹 푸시 구독 상태를 vehicles/{id}.webPushActive 에 맞춥니다.
+ *  · 이미 같은 값이면 아무것도 쓰지 않음(추가 읽기 0 · 상태가 다를 때만 1회 쓰기).
+ */
+export async function syncVehicleWebPushActive(vehicleId, active, prevActive = null) {
+  try {
+    if (!vehicleId) return { ok: false };
+    if (prevActive !== null && prevActive === !!active) return { ok: true, changed: false };
+    await updateDoc(doc(db, "vehicles", vehicleId), {
+      webPushActive: !!active, updatedAt: serverTimestamp(),
+    });
+    return { ok: true, changed: true };
   } catch { return { ok: false }; }
 }
 

@@ -318,6 +318,14 @@ data class Vehicle(
     val updateNoticeVersion: String = "",
     val updateNoticeCount: Int = 0,
     val updateNoticeLastSentAt: Long? = null,
+    /** v1.2.31: 웹 푸시 구독 활성 요약 플래그(웹앱 차량이 구독 성공/해제 시 기록 — 버튼·대기열 판단용) */
+    val webPushActive: Boolean = false,
+    /** v1.2.31: 관리자 수동 [🔄 업데이트 알림 보내기] 요청 큐 — 스케줄러가 다음 실행에서 1회 즉시 발송 후 해제 */
+    val manualUpdateNoticePending: Boolean = false,
+    val manualUpdateNoticeRequestedAtMs: Long? = null,
+    val manualUpdateNoticeRequestedBy: String = "",
+    val manualUpdateNoticeSentAtMs: Long? = null,
+    val manualUpdateNoticeTargetVersion: String = "",
 ) {
     /** v1.2.23: 앱 버전 기록이 없는(구버전) 차량인지 */
     val isAppVersionUnknown: Boolean get() = appVersion.isBlank()
@@ -346,10 +354,17 @@ data class Vehicle(
     /** v1.2.21: 푸시 토큰 보유 여부 — 재로그인 알림을 예약할 수 있는지 */
     val hasFcmToken: Boolean get() = !fcmToken.isNullOrBlank()
 
+    /** v1.2.31: 웹 푸시 구독 보유 여부 — webPushActive 요약 플래그 또는 기존 webPush 필드 */
+    val hasWebPushChannel: Boolean get() = webPushActive || webPush
+    /** v1.2.31: 푸시 수신 채널(FCM 토큰 또는 웹 푸시) 보유 — 재로그인 알림 가능 */
+    val hasPushChannel: Boolean get() = hasFcmToken || hasWebPushChannel
+    /** v1.2.31: [🔔 재로그인 알림] 가능 — 로그아웃 상태 + 푸시 수신 채널 보유 */
+    val canSendReloginNotice: Boolean get() = !isLoggedIn && hasPushChannel
+
     /** v1.2.22: 위치(GPS) 꺼짐 여부 — denied/prompt */
     val isGpsOff: Boolean get() = locationPermission == "denied" || locationPermission == "prompt"
-    /** v1.2.22: [📍 GPS 켜기 알림] 푸시 가능 — GPS 꺼짐 + 알림 허용(granted) + fcmToken 보유 */
-    val canSendGpsNotice: Boolean get() = isGpsOff && notificationPermission == "granted" && hasFcmToken
+    /** v1.2.22: [📍 GPS 켜기 알림] 푸시 가능 — GPS 꺼짐 + (FCM 토큰·알림 허용 또는 웹 푸시) (v1.2.31 웹 푸시 지원) */
+    val canSendGpsNotice: Boolean get() = isGpsOff && ((hasFcmToken && notificationPermission == "granted") || hasWebPushChannel)
     /** v1.2.22: 아직 권한 정보를 한 번도 보내지 않은 구버전(미갱신) 차량인지 */
     val isLegacyPermissionUnreported: Boolean get() = (permissionsUpdatedAt ?: 0L) <= 0L
 
@@ -443,6 +458,13 @@ data class Vehicle(
                 updateNoticeVersion = doc.safeString("updateNoticeVersion") ?: "",
                 updateNoticeCount = doc.safeLong("updateNoticeCount")?.toInt() ?: 0,
                 updateNoticeLastSentAt = doc.safeLong("updateNoticeLastSentAt"),
+                // v1.2.31: 웹 푸시 활성 요약 플래그 + 관리자 수동 업데이트 알림 요청 큐
+                webPushActive = doc.safeBool("webPushActive") ?: false,
+                manualUpdateNoticePending = doc.safeBool("manualUpdateNoticePending") ?: false,
+                manualUpdateNoticeRequestedAtMs = doc.safeLong("manualUpdateNoticeRequestedAtMs"),
+                manualUpdateNoticeRequestedBy = doc.safeString("manualUpdateNoticeRequestedBy") ?: "",
+                manualUpdateNoticeSentAtMs = doc.safeLong("manualUpdateNoticeSentAtMs"),
+                manualUpdateNoticeTargetVersion = doc.safeString("manualUpdateNoticeTargetVersion") ?: "",
             )
         }
     }
