@@ -39,14 +39,11 @@ def run_task(code: int) -> int:
         env["GOOGLE_APPLICATION_CREDENTIALS"] = sa_path
 
         if code == DEPLOY:
-            rc = _run(
-                ["npx", "--yes", "firebase-tools@13", "deploy", "--only", "hosting,firestore:rules",
-                 "--project", "honam-safety-on", "--non-interactive", "--force"],
-                env, "firebase deploy (hosting, firestore:rules)",
-            )
-            if rc != 0:
-                print("DEPLOY_FAILED — firebase deploy exit", rc, flush=True)
-                return rc
+            rc_h = _run(["npx", "--yes", "firebase-tools@13", "deploy", "--only", "hosting",
+                         "--project", "honam-safety-on", "--non-interactive", "--force"], env, "firebase deploy (hosting)")
+            rc_r = _run(["npx", "--yes", "firebase-tools@13", "deploy", "--only", "firestore:rules",
+                         "--project", "honam-safety-on", "--non-interactive", "--force"], env, "firebase deploy (firestore:rules)")
+            print(f"DEPLOY_RESULTS hosting={rc_h} rules={rc_r}", flush=True)
             rc = _run([sys.executable, "tools/apply_v1_2_36_release.py"], env, "app_release 갱신")
             if rc != 0:
                 print("APPLY_FAILED exit", rc, flush=True)
