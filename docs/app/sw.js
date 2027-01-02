@@ -85,6 +85,9 @@
            GPS 켜기 알림을 FCM(Android) 없이 웹앱(PWA) 구독만 있어도 발송 · 상단 새 버전(vX.X.X) 업데이트 배너 +
            원터치 [지금 적용] 버튼(팝업 [나중에] 뒤에도 유지) · 팝업 제목에 새 버전 번호 표시 · Android [즉시발송처리 결과]
            탭 CancellationException 에러 배너 제거(코루틴 정상 취소는 다시 던짐).
+   v1234-1: v1.2.34 — 홈 화면 아이콘 미확인 알림 배지(Badging API): 푸시 수신 시 로컬 카운트 +1 → self.registration.setAppBadge(count)
+           (push payload에 badgeCount가 있으면 우선 사용 · 미지원 브라우저는 조용히 no-op) · 앱에서 화면 복귀·상태 변경 시
+           정확한 미확인 개수로 재동기화(badge.js) · 로그아웃 시 clearAppBadge · 서비스워커 캐시 정리에서 배지 저장소 보존.
    v1233-1: v1.2.33 — Android 네이티브(Compose) 오늘안전다짐 구현·버전 동기화(v1.2.32 웹앱과 100% 동일 동작:
            차량 전체화면 필수 팝업 · 교대 판정 KST · 관리자 [오늘안전다짐] 탭·CSV · 안내 박스·카드 칩) · 앱 버전 표기만 1.2.33 동기화.
    v1232-1: v1.2.32 — 📋 오늘안전다짐: 교대(주간 07:00~18:59 · 정시 07:00~10:00 / 야간 19:00~익일 06:59 · 정시 19:00~21:00)
@@ -107,7 +110,7 @@
            폰 기종별 시스템 내비바 겹침 방지(viewport-fit=cover · env(safe-area-inset-bottom) · 본문 하단 패딩) ·
            마스터·본부 보안 잠금/감사 로그에 소팀명·호출부호 [지역] 표시(기존 기록 linkedUid 보조 매칭) ·
            595호 가입/입장 권한 오류 단계 표시(list/binding/update) + 바인딩 정리 1회 재시도. */
-const CACHE = 'honam-safety-on-pwa-v1233-1';
+const CACHE = 'honam-safety-on-pwa-v1234-1';
 const SHELL = [
   './',
   './index.html',
@@ -133,6 +136,7 @@ const SHELL = [
   './js/nav.js',
   './js/pledge.js',
   './js/pledgeui.js',
+  './js/badge.js',
   './js/app.js',
   './player.html',
   '../assets/icon-192.png',
@@ -165,7 +169,8 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    // v1.2.34: 배지 카운트 저장소(BADGE_STORE)는 캐시 교체 때 지우지 않고 보존합니다.
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== BADGE_STORE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -212,6 +217,65 @@ self.addEventListener('fetch', (event) => {
 /* ---------------- 웹 푸시: 잠금화면 알림 표시 (v1.2.3 재난문자급 긴급 스타일) ---------------- */
 const URGENT_VIBRATE = [500, 150, 500, 150, 500, 150, 800];
 
+/* ---------------- v1.2.34: 홈 화면 아이콘 미확인 알림 배지 (Badging API) ----------------
+   · 푸시가 오면 Cache Storage(BADGE_STORE)에 저장된 로컬 카운트를 +1 → self.registration.setAppBadge(next)
+   · push payload에 명시적 badgeCount(또는 data.badgeCount)가 있으면 그 값을 우선 사용
+   · 미지원 환경(구형 브라우저 등)은 조용히 no-op — 어떤 경우에도 throw 하지 않습니다.
+   · BADGE_STORE / BADGE_KEY 는 docs/app/js/badge.js 와 동일한 키입니다. */
+const BADGE_STORE = 'honam-badge-store-v1';
+const BADGE_KEY = 'https://honam-badge.local/count';
+const BADGE_MAX_COUNT = 999;
+
+function normalizeSwBadgeCount(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const i = Math.floor(n);
+  if (i <= 0) return 0;
+  return Math.min(i, BADGE_MAX_COUNT);
+}
+
+async function readBadgeCount() {
+  try {
+    const cache = await caches.open(BADGE_STORE);
+    const res = await cache.match(BADGE_KEY);
+    if (!res) return 0;
+    return normalizeSwBadgeCount(parseInt(await res.text(), 10));
+  } catch (e) { return 0; }
+}
+
+async function writeBadgeCount(count) {
+  try {
+    const cache = await caches.open(BADGE_STORE);
+    await cache.put(BADGE_KEY, new Response(String(normalizeSwBadgeCount(count)), { status: 200, headers: { 'Content-Type': 'text/plain' } }));
+    return true;
+  } catch (e) { return false; }
+}
+
+/** 다음 배지 카운트 — payload.badgeCount(명시) 우선, 없으면 저장된 카운트 +1 */
+async function nextBadgeCount(payload) {
+  const explicitFromData = payload && payload.data && typeof payload.data.badgeCount === 'number' ? payload.data.badgeCount : null;
+  const explicit = payload && typeof payload.badgeCount === 'number' ? payload.badgeCount : explicitFromData;
+  if (explicit != null && Number.isFinite(explicit) && explicit >= 0) return normalizeSwBadgeCount(explicit);
+  return normalizeSwBadgeCount((await readBadgeCount()) + 1);
+}
+
+/** 실제 아이콘 배지 반영 — ServiceWorkerRegistration.setAppBadge 우선, 없으면 self.setAppBadge, 미지원이면 no-op */
+async function applyBadge(count) {
+  const n = normalizeSwBadgeCount(count);
+  try {
+    const reg = self.registration;
+    if (reg && typeof reg.setAppBadge === 'function') {
+      if (n > 0) await reg.setAppBadge(n);
+      else if (typeof reg.clearAppBadge === 'function') await reg.clearAppBadge();
+      return;
+    }
+  } catch (e) { /* 배지 미지원/권한 없음 → 조용히 무시 */ }
+  try {
+    if (n > 0 && typeof self.setAppBadge === 'function') await self.setAppBadge(n);
+    else if (n <= 0 && typeof self.clearAppBadge === 'function') await self.clearAppBadge();
+  } catch (e) { /* 조용히 무시 */ }
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   try { payload = event.data ? event.data.json() : {}; }
@@ -235,8 +299,8 @@ self.addEventListener('push', (event) => {
     ? ('urgent-' + (data.msgId || 'msg') + '-' + (data.round || '1'))
     : ('honam-safety-' + (data.date || 'today') + '-' + (data.repeatRound || '1')));
 
-  event.waitUntil(
-    self.registration.showNotification(title, {
+  event.waitUntil((async () => {
+    await self.registration.showNotification(title, {
       body,
       icon: iconUrl,
       badge: iconUrl,
@@ -245,11 +309,19 @@ self.addEventListener('push', (event) => {
       requireInteraction: true,         // 사용자가 직접 누르기 전까지 상단 배너 유지
       renotify: true,                   // 재알림(같은 tag) 시 다시 진동·소리
       data: Object.assign({ url: targetUrl, title, body }, data),
-    })
-  );
+    });
+    // v1.2.34: 푸시 수신 → 미확인 카운트 +1(또는 payload.badgeCount) → 홈 화면 아이콘 배지 갱신
+    try {
+      const next = await nextBadgeCount(payload);
+      await writeBadgeCount(next);
+      await applyBadge(next);
+    } catch (e) { /* 배지 실패가 알림 표시를 막지 않음 */ }
+  })());
 });
 
-/* ---------------- 웹 푸시: 알림 탭 → 호남안전ON 열기/포커스 후 안전체크 탭 직행 ---------------- */
+/* ---------------- 웹 푸시: 알림 탭 → 호남안전ON 열기/포커스 후 안전체크 탭 직행 ----------------
+   v1.2.34: 알림을 눌러 앱을 열 때는 배지 카운트를 그대로 두고, 앱이 미확인 목록·오늘안전다짐 상태를 읽으면
+            badge.js 의 syncAppBadge(count) 로 정확한 개수(0이면 clearAppBadge)로 재동기화합니다. */
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};

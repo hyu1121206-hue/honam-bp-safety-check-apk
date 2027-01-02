@@ -131,6 +131,8 @@ import com.namwon.safetycheck.data.UrgentMessage
 import com.namwon.safetycheck.data.Vehicle
 import com.namwon.safetycheck.data.VEHICLE_DEVICE_LOCKED_MESSAGE
 import com.namwon.safetycheck.data.WEATHER_OPTIONS
+// v1.2.34: 홈 화면 아이콘 미확인 알림 배지 해제(긴급 확인 · 오늘안전다짐 제출)
+import com.namwon.safetycheck.service.BadgeHelper
 import com.namwon.safetycheck.data.isConfirmTextValid
 import com.namwon.safetycheck.util.PhotoUtils
 import com.namwon.safetycheck.util.josaIga
@@ -723,6 +725,8 @@ fun VehicleChecklistScreen(
                 if (r?.isSuccess == true) {
                     urgentAckInput = ""
                     info = "긴급 안전 메시지 확인 완료! 반복 알림이 중지됩니다."
+                    // v1.2.34: 긴급 메시지 확인 완료 → 모든 알림 취소 + 미확인 배지 카운트 0
+                    runCatching { BadgeHelper.clearAll(context) }
                 } else {
                     message = r?.exceptionOrNull()?.message ?: "확인 처리에 실패했습니다."
                 }
@@ -789,6 +793,8 @@ fun VehicleChecklistScreen(
                     message = null
                     info = "오늘안전다짐을 제출했습니다."
                     Toast.makeText(context, "오늘안전다짐을 제출했습니다. 안전한 하루 되세요!", Toast.LENGTH_SHORT).show()
+                    // v1.2.34: 오늘안전다짐 제출 완료 → 미확인 배지 카운트 0 · 알림 취소
+                    runCatching { BadgeHelper.clearAll(context) }
                     null
                 } else {
                     err?.message ?: "제출하지 못했습니다. 잠시 후 다시 시도해 주세요."

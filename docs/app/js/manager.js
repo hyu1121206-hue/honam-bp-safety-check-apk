@@ -22,8 +22,10 @@ import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재�
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 // v1.2.32: 오늘안전다짐(관리자 안내 박스 · 세부 탭 · 차량 카드 칩)
 import { buildPledgeNoticeCard, renderPledgeAdminTab } from "./pledgeui.js";
-import { mapPledges, pledgesForVehicleDay } from "./pledge.js";
+import { mapPledges, pledgesForVehicleDay, pledgeRoundAt } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
+// v1.2.34: 홈 화면 아이콘 미확인 알림 배지
+import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts } from "./badge.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
@@ -71,6 +73,8 @@ export async function renderManager(root, { session, onLogout }) {
   }
   function selectGroup(k) {
     if (k === groupKey) return;
+    // v1.2.34: 중대재해 탭을 떠나면 새 중대재해 알림 배지 몫을 0으로
+    try { if (sub === "disaster") { setManagerBadgeParts({ newDisasterAlerts: 0 }); refreshAppBadge(); } } catch {}
     groupKey = k;
     const g = NAV_GROUPS.find((x) => x.key === k) || NAV_GROUPS[0];
     sub = lastSubByGroup[k] || g.subs[0].key;
@@ -80,6 +84,7 @@ export async function renderManager(root, { session, onLogout }) {
   }
   function selectSub(k) {
     if (k === sub) return;
+    try { if (sub === "disaster") { setManagerBadgeParts({ newDisasterAlerts: 0 }); refreshAppBadge(); } } catch {}
     sub = k;
     lastSubByGroup[groupKey] = k;
     renderedKey = "";
@@ -90,6 +95,10 @@ export async function renderManager(root, { session, onLogout }) {
     contentEl.appendChild(card(el("p", { text: "지사 정보가 연결되어 있지 않습니다.\n마스터에게 지사팀장 권한을 다시 요청하세요." }), button("로그아웃", onLogout, "primary", { class: "btn btn-primary btn-block" })));
     return () => {};
   }
+
+  // v1.2.34: 홈 화면 아이콘 미확인 알림 배지 — 지금 불러온 데이터 기준(추가 Firestore 읽기 0)
+  const managerBadgeCounter = () => getManagerBadgeCount();
+  setBadgeCounter(managerBadgeCounter);
 
   // v1.2.31: 세부 탭 좌우 스와이프 전환 (현황·알림·점검·뉴스 그룹의 2개 이상 세부 탭)
   const detachSubTabSwipe = attachSubTabSwipe(root, {
@@ -403,6 +412,26 @@ export async function renderManager(root, { session, onLogout }) {
       joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
     };
     updateSummary();
+    // v1.2.34: 관리자 홈 화면 아이콘 배지 — 지금 불러온 오늘 데이터 기준 미제출 회차 + 현재 교대 오늘안전다짐 미작성(추가 읽기 0)
+    const updateBadge = () => {
+      if (token !== tabToken) return;
+      if (!isToday) { setManagerBadgeParts({ unsubmittedRounds: 0, missingPledges: 0 }); try { refreshAppBadge(); } catch {} return; }
+      let unsubmitted = 0;
+      for (const v of vehicles) {
+        const vSubs = subs.filter((s) => s.vehicleId === v.id);
+        const vRounds = roundsOfVehicle(branchId, viewDate, v.id, todaySchedules, vSubs);
+        unsubmitted += roundStatusSummary(vRounds).unsubmitted;
+      }
+      const round = pledgeRoundAt(new Date());
+      let missingPledges = 0;
+      if (round.shiftDate === viewDate) {
+        const pm = mapPledges(pledges);
+        for (const v of vehicles) if (!pm.get(`${branchId}_${v.id}_${round.shiftDate}_${round.shift}`)) missingPledges += 1;
+      }
+      setManagerBadgeParts({ unsubmittedRounds: unsubmitted, missingPledges });
+      try { refreshAppBadge(); } catch {}
+    };
+    updateBadge();
 
     // v1.2.2: 차량 카드 목록 — vehicles 실시간 구독(onSnapshot)으로 로그인 상태 배지가 새로고침 없이 바로 바뀜
     // v1.2.6: submissions 실시간 구독으로 현황이 새로고침 없이 즉시 갱신
@@ -447,6 +476,7 @@ export async function renderManager(root, { session, onLogout }) {
       if (token !== tabToken) { try { unsubVehicles(); } catch {} return; }
       vehicles = (list || []).filter((v) => v.active);
       updateSummary();
+      updateBadge();
       drawCards();
     });
     // v1.2.6: daily_schedules 실시간 구독 — 관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 줄어듦
@@ -455,6 +485,7 @@ export async function renderManager(root, { session, onLogout }) {
       todaySchedules = (list || []).filter((s) => s.date === viewDate).sort((a, b) => String(a.time).localeCompare(String(b.time)));
       drawScheduleCard();
       updateSummary();
+      updateBadge();
       drawCards();
     });
     // v1.2.6: submissions 실시간 구독 — 차량이 제출하면 제출 현황·카드가 즉시 갱신
@@ -462,6 +493,7 @@ export async function renderManager(root, { session, onLogout }) {
       if (token !== tabToken) { try { unsubSubs(); } catch {} return; }
       subs = list || [];
       updateSummary();
+      updateBadge();
       drawCards();
     });
     // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신 (지사 범위)
@@ -481,6 +513,7 @@ export async function renderManager(root, { session, onLogout }) {
     const unsubPledges = core.observePledgesOfBranchOnDate(branchId, viewDate, (list) => {
       if (token !== tabToken) { try { unsubPledges(); } catch {} return; }
       pledges = list || [];
+      updateBadge();
       drawCards();
     });
     return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} try { unsubInsps(); } catch {} try { unsubPledges(); } catch {} };
@@ -1162,5 +1195,5 @@ export async function renderManager(root, { session, onLogout }) {
   const unsub = core.observeBranch(branchId, (b) => { branch = b; loading = false; onBranchUpdate(); });
   // 첫 로드 실패(권한 등) 대비
   setTimeout(() => { if (loading) { loading = false; onBranchUpdate(); } }, 4000);
-  return () => { try { detachSubTabSwipe(); } catch {} try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
+  return () => { try { clearBadgeCounter(managerBadgeCounter); } catch {} try { resetManagerBadgeParts(); } catch {} try { detachSubTabSwipe(); } catch {} try { unsub(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } };
 }

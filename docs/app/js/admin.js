@@ -23,8 +23,10 @@ import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 import { renderAdminScheduleTab } from "./adminschedule.js";
 // v1.2.32: 오늘안전다짐(관리자 안내 박스 · 세부 탭 · 차량 카드 칩)
 import { buildPledgeNoticeCard, renderPledgeAdminTab } from "./pledgeui.js";
-import { mapPledges, pledgesForVehicleDay } from "./pledge.js";
+import { mapPledges, pledgesForVehicleDay, pledgeRoundAt } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
+// v1.2.34: 홈 화면 아이콘 미확인 알림 배지
+import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts } from "./badge.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
@@ -63,6 +65,10 @@ export async function renderAdmin(root, { session, onLogout }) {
   const bottomHost = el("div", {});
   root.appendChild(bar); root.appendChild(tabsEl); root.appendChild(contentEl); root.appendChild(bottomHost);
 
+  // v1.2.34: 홈 화면 아이콘 미확인 알림 배지 — 이미 불러온 데이터 기준(추가 Firestore 읽기 0)
+  const adminBadgeCounter = () => getManagerBadgeCount();
+  setBadgeCounter(adminBadgeCounter);
+
   function renderTabs() {
     const g = NAV_GROUPS.find((x) => x.key === groupKey) || NAV_GROUPS[0];
     clear(tabsEl);
@@ -74,6 +80,7 @@ export async function renderAdmin(root, { session, onLogout }) {
   }
   function selectGroup(k) {
     if (k === groupKey) return;
+    try { if (sub === "disaster") { setManagerBadgeParts({ newDisasterAlerts: 0 }); refreshAppBadge(); } } catch {}
     groupKey = k;
     const g = NAV_GROUPS.find((x) => x.key === k) || NAV_GROUPS[0];
     sub = lastSubByGroup[k] || g.subs[0].key;
@@ -82,6 +89,7 @@ export async function renderAdmin(root, { session, onLogout }) {
   }
   function selectSub(k) {
     if (k === sub) return;
+    try { if (sub === "disaster") { setManagerBadgeParts({ newDisasterAlerts: 0 }); refreshAppBadge(); } } catch {}
     sub = k;
     lastSubByGroup[groupKey] = k;
     renderTabs(); switchTab();
@@ -134,7 +142,7 @@ export async function renderAdmin(root, { session, onLogout }) {
   renderTabs();
   renderBottomNav();
   switchTab();
-  return () => { try { detachSubTabSwipe(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} } };
+  return () => { try { clearBadgeCounter(adminBadgeCounter); } catch {} try { resetManagerBadgeParts(); } catch {} try { detachSubTabSwipe(); } catch {} if (tabCleanup) { try { tabCleanup(); } catch {} } };
 }
 
 /* ================= 현황 (마스터·본부 공용) ================= */
@@ -372,6 +380,27 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
       if (!vRounds.length) { noAlarm += 1; continue; }
       if (vst.unsubmitted === 0 && vst.submittedAny > 0) done += 1;
     }
+    // v1.2.34: 관리자(본부·마스터) 홈 화면 아이콘 배지 — 지금 불러온 오늘 데이터 기준 미제출 회차 + 현재 교대 오늘안전다짐 미작성(추가 읽기 0)
+    try {
+      if (state.date !== today()) {
+        setManagerBadgeParts({ unsubmittedRounds: 0, missingPledges: 0 });
+      } else {
+        const allVeh = allActiveBranches.flatMap((b) => (state.vehiclesByBranch.get(b.id) || []).filter((v) => v.active));
+        const allPledgeMap = mapPledges(state.pledges || []);
+        let unsubTotal = 0;
+        for (const v of allVeh) {
+          const vRounds = roundsOfVehicle(v.branchId, state.date, v.id, state.schedules.get(v.branchId) || [], subsAllByVehicle.get(v.id) || []);
+          unsubTotal += roundStatusSummary(vRounds).unsubmitted;
+        }
+        const pr = pledgeRoundAt(new Date());
+        let missPledge = 0;
+        if (pr.shiftDate === state.date) {
+          for (const v of allVeh) if (!allPledgeMap.get(`${v.branchId}_${v.id}_${pr.shiftDate}_${pr.shift}`)) missPledge += 1;
+        }
+        setManagerBadgeParts({ unsubmittedRounds: unsubTotal, missingPledges: missPledge });
+      }
+      refreshAppBadge();
+    } catch {}
     const total = activeVehicles.length;
     const targetTotal = total - noAlarm;
     const receivedCount = activeVehicles.filter((v) => receiptByVehicle.has(v.id)).length;

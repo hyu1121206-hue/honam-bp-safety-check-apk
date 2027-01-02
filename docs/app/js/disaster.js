@@ -4,6 +4,8 @@
 //   · 맨 위: 최근 자동 갱신 시각 · 빈 상태 안내
 import { el, card, Pill, button, fullDateTime } from "./util.js";
 import * as core from "./core.js";
+// v1.2.34: 중대재해 새 알림(lastSeen 이후) 배지 반영
+import { markDisasterAlertsViewed, setManagerBadgeParts, refreshAppBadge } from "./badge.js";
 
 // 사고 유형별 배지 색상 — 6개 유형 모두 서로 다른 색 (추락=빨강 / 끼임=주황 / 감전=보라 / 질식=파랑 / 화재·폭발=주황빨강 / 기타=회색)
 export const DISASTER_TYPE_STYLE = {
@@ -109,6 +111,13 @@ export async function renderDisasterTab(host, { isAlive = () => true } = {}) {
     try {
       const feed = await core.getMajorDisasterAlerts();
       state.feed = feed || { alerts: [], updatedAt: 0 };
+      // v1.2.34: 중대재해 새 알림(lastSeen 이후) 건수를 관리자 아이콘 배지에 반영 — 이미 불러온 피드만 사용(추가 읽기 0)
+      try {
+        const alerts = (state.feed && Array.isArray(state.feed.alerts)) ? state.feed.alerts : [];
+        const newCount = markDisasterAlertsViewed(alerts);
+        setManagerBadgeParts({ newDisasterAlerts: newCount });
+        refreshAppBadge();
+      } catch {}
     } catch (e) {
       state.message = "중대재해 알림을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
     }

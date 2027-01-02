@@ -27,6 +27,8 @@ import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 // v1.2.32: 오늘안전다짐 — 교대(주간/야간) 미작성 시 전체화면 필수 팝업
 import { buildPledgeGate } from "./pledgeui.js";
 import { pledgeRoundAt, pledgeRoundDocId } from "./pledge.js";
+// v1.2.34: 홈 화면 아이콘 미확인 알림 배지
+import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, computeVehicleBadgeCount } from "./badge.js";
 
 // v1.2.30: 대원(차량) 하단 고정 내비 5탭 — 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(3종) · 제출기록
 //  · 세부 탭이 있는 그룹만 상단에 세부 탭(buildSubTabs)을 표시하고, 그룹별 마지막 선택을 기억합니다.
@@ -88,6 +90,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   // v1.2.5: 현재 열려 있는 회차 모달 { modal, scheduleId, close } — 관리자가 해당 알림을 삭제하면 안전하게 닫습니다.
   let activeDialog = null;
   let pushPromptChecked = false;
+  // v1.2.34: 미확인 긴급 메시지 목록(배지 계산과 팝업이 같이 사용) — 아래 구독 콜백에서 갱신
+  let urgentList = [];
   let newsCheckBusy = false;
   // v1.2.3: 알림 클릭 → '안전체크' 탭 직행 (?go=check · ?push=1 · SW postMessage)
   let pendingOpenCheck = !!openCheckOnStart;
@@ -135,6 +139,20 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   function roleLabel() { return managerRoleLabel(state.branchName); }
   function roleIga() { return josaIga(roleLabel()); }
+
+  /* ---------------- v1.2.34: 홈 화면 아이콘 미확인 알림 배지 (추가 Firestore 읽기 0) ----------------
+     차량(BP) 배지 = 미확인 긴급 메시지 수 + 최근 24시간 발송된 미제출 회차 수 + (현재 교대 오늘안전다짐 미제출 +1) */
+  function vehicleBadgeCount() {
+    if (state.loading) return 0;
+    let unsubmittedRounds = 0;
+    try {
+      unsubmittedRounds = roundsLast24h().filter((r) => r.schedule && !r.isSubmitted && (r.isSent || r.schedule.status === "sent")).length;
+    } catch { unsubmittedRounds = 0; }
+    const pledgeMissing = !!(pledgeState.round && !pledgeState.done);
+    return computeVehicleBadgeCount({ urgentPending: urgentList.length, unsubmittedRounds, pledgeMissing });
+  }
+  const vehicleBadgeCounter = () => vehicleBadgeCount();
+  setBadgeCounter(vehicleBadgeCounter);
 
   async function load() {
     state.loading = true;
@@ -571,6 +589,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   }
 
   function render() {
+    renderBody();
+    // v1.2.34: 화면 상태가 바뀔 때마다 지금 메모리 기준 미확인 개수로 아이콘 배지 재동기화(추가 Firestore 읽기 0)
+    try { refreshAppBadge(); } catch {}
+  }
+
+  function renderBody() {
     clear(bodyEl);
     drawNav();
     if (state.loading) { bodyEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" }), "불러오는 중…"])); return; }
@@ -1754,7 +1778,6 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
               ackMode === "text"(또는 필드 없음)이면 기존처럼 안내 문구를 직접 입력(공백 무관)해야 [확인 완료] 활성화
      · 차량이 대상(targetVehicleIds)이고 내 상태가 pending 인 긴급 메시지를 실시간 구독
      · 닫기(X) 없음 → acked 저장 → 팝업 닫힘 + 반복 푸시 중단 */
-  let urgentList = [];
   let urgentModal = null;
   let urgentModalMsgId = null;
   function closeUrgentModal() {
@@ -1786,6 +1809,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         closeUrgentModal();
         urgentList = urgentList.filter((m) => m.id !== msg.id);
         if (urgentList.length) openUrgentModal(urgentList[0]);
+        try { refreshAppBadge(); } catch {}
       } else {
         confirmBtn.textContent = "확인 완료";
         refresh();
@@ -1817,6 +1841,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   const unsubUrgent = core.observeUrgentMessagesForVehicle(vehicleId, branchId, (list) => {
     if (forceLoggedOut) return;
     syncUrgentModal(list);
+    // v1.2.34: 미확인 긴급 메시지 수가 바뀌면 아이콘 배지도 즉시 재동기화
+    try { refreshAppBadge(); } catch {}
   });
 
   await load();
@@ -1895,6 +1921,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     onSelect: (k) => selectTab(k),
   });
   return () => {
+    try { clearBadgeCounter(vehicleBadgeCounter); } catch {}
     try { clearInterval(pledgeTimer); } catch {}
     try { window.removeEventListener("popstate", onPledgePopState); } catch {}
     try { detachSubTabSwipe(); } catch {}

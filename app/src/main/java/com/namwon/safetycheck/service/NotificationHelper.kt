@@ -40,7 +40,7 @@ object NotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-            // 기존 채널(호환 유지)
+            // 기존 채널(호환 유지) — v1.2.34: .setShowBadge(true) 홈 화면 아이콘 배지 허용
             val legacy = NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.notification_channel_name),
@@ -48,6 +48,7 @@ object NotificationHelper {
             ).apply {
                 description = context.getString(R.string.notification_channel_desc)
                 enableVibration(true)
+                setShowBadge(true)
             }
             manager.createNotificationChannel(legacy)
 
@@ -68,6 +69,7 @@ object NotificationHelper {
                 enableVibration(true)
                 vibrationPattern = URGENT_VIBRATE
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setShowBadge(true) // v1.2.34: 홈 화면 아이콘 배지 허용
             }
             manager.createNotificationChannel(urgent)
         }
@@ -128,6 +130,8 @@ object NotificationHelper {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            // v1.2.34: 미확인 알림 카운트 +1 → 홈 화면 아이콘 배지 숫자(setNumber) 반영
+            .setNumber(BadgeHelper.incrementUnread(context))
             .setColor(ContextCompat.getColor(context, R.color.brand_navy))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -175,6 +179,8 @@ object NotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setVibrate(URGENT_VIBRATE)
+            // v1.2.34: 미확인 알림 카운트 +1 → 홈 화면 아이콘 배지 숫자(setNumber) 반영
+            .setNumber(BadgeHelper.incrementUnread(context))
             .setColor(ContextCompat.getColor(context, R.color.brand_navy))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

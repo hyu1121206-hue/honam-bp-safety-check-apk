@@ -7,6 +7,8 @@ import * as core from "./core.js";
 import { renderVehicle } from "./vehicle.js";
 import { renderManager } from "./manager.js";
 import { renderAdmin } from "./admin.js";
+// v1.2.34: 홈 화면 아이콘 미확인 알림 배지 (Badging API · 앱 복귀 시 재동기화 · 로그아웃 시 해제)
+import { bindBadgeLifecycle, clearAppBadgeNow } from "./badge.js";
 
 const root = document.getElementById("app");
 const bannerHost = document.getElementById("iosBannerHost");
@@ -245,7 +247,8 @@ async function route(force = false) {
   window.__honamOpenCheck = null;
   window.__honamOpenDisaster = null;
   if (maintenanceOn && (!session || session.role !== "master")) { renderMaintenance(); return; }
-  if (!session) { renderLogin(); return; }
+  // v1.2.34: 로그인 전(로그아웃 상태)에는 아이콘 배지를 항상 해제
+  if (!session) { try { clearAppBadgeNow(); } catch {} renderLogin(); return; }
   try {
     if (session.role === "vehicle") {
       const wantCheck = pendingOpenCheck || queryRequestsCheck();
@@ -263,6 +266,8 @@ async function route(force = false) {
 }
 
 async function doLogout() {
+  // v1.2.34: 로그아웃 시 홈 화면 아이콘 배지 즉시 해제(clearAppBadge · 저장 카운트 0)
+  try { await clearAppBadgeNow(); } catch {}
   try { await core.logout(); } catch {}
   session = null;
   lastRouteKey = "";
@@ -482,6 +487,8 @@ function renderLogin() {
 /* ---------------- 부트 ---------------- */
 async function boot() {
   registerSW();
+  // v1.2.34: 화면 복귀(visibilitychange · pageshow · focus) 시 현재 메모리 기준으로 아이콘 배지 재동기화
+  try { bindBadgeLifecycle(); } catch {}
   setupIosBanner();
   try {
     await core.ensureSignedIn();

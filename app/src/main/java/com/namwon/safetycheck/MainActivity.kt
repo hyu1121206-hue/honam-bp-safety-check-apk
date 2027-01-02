@@ -40,6 +40,7 @@ import com.namwon.safetycheck.data.Role
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.TimeUtils
+import com.namwon.safetycheck.service.BadgeHelper
 import com.namwon.safetycheck.service.NotificationHelper
 import com.namwon.safetycheck.service.PushReceiptWriter
 import com.namwon.safetycheck.ui.AppUpdateDialog
@@ -197,6 +198,8 @@ class MainActivity : ComponentActivity() {
                             repo = repo,
                             onLogout = {
                                 scope.launch {
+                                    // v1.2.34: 로그아웃 시 알림 취소 + 미확인 배지 카운트 0 (홈 아이콘 배지 해제)
+                                    runCatching { BadgeHelper.clearAll(applicationContext) }
                                     repo.logout()
                                     session = null
                                 }
@@ -208,6 +211,7 @@ class MainActivity : ComponentActivity() {
                                 session = current,
                                 onLogout = {
                                     scope.launch {
+                                        runCatching { BadgeHelper.clearAll(applicationContext) }
                                         repo.logout()
                                         session = null
                                     }
@@ -220,6 +224,7 @@ class MainActivity : ComponentActivity() {
                                 session = current,
                                 onLogout = {
                                     scope.launch {
+                                        runCatching { BadgeHelper.clearAll(applicationContext) }
                                         repo.logout()
                                         session = null
                                     }
@@ -232,6 +237,7 @@ class MainActivity : ComponentActivity() {
                                 session = current,
                                 onLogout = {
                                     scope.launch {
+                                        runCatching { BadgeHelper.clearAll(applicationContext) }
                                         repo.logout()
                                         session = null
                                     }
@@ -249,6 +255,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onLogout = {
                                     scope.launch {
+                                        runCatching { BadgeHelper.clearAll(applicationContext) }
                                         repo.logout()
                                         session = null
                                     }
@@ -256,6 +263,7 @@ class MainActivity : ComponentActivity() {
                                 // v1.2.4: 차량 삭제·비활성 감지 → 즉시 강제 로그아웃 + 로그인 화면에 안내 배너
                                 onForceLogout = { msg ->
                                     scope.launch {
+                                        runCatching { BadgeHelper.clearAll(applicationContext) }
                                         runCatching { repo.logout() }
                                         loginNotice = msg
                                         session = null
@@ -321,6 +329,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // v1.2.34: 앱으로 돌아오면 떠 있는 알림 개수 기준으로 미확인 배지 카운트 재동기화(알림이 없으면 0)
+        runCatching { BadgeHelper.reconcile(applicationContext) }
     }
 
     override fun onNewIntent(intent: Intent) {
