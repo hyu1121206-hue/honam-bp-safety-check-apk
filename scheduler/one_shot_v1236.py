@@ -13,6 +13,7 @@ import tempfile
 DEPLOY = 491236
 CLEANUP = 491237
 RULES_DIRECT = 491238
+SEED_ONLY = 491239
 
 
 def _run(cmd: list[str], env: dict, title: str) -> int:
@@ -92,6 +93,9 @@ def run_task(code: int) -> int:
                 return 1
             print("RULES_DIRECT_OK", rs_name, flush=True)
             return 0
+
+        if code == SEED_ONLY:
+            return _run([sys.executable, "tools/webcheck_v1236_seed.py", "create"], env, "임시 지사 시드 재생성(기기 연결 초기화)")
 
         if code == CLEANUP:
             rc = _run([sys.executable, "tools/webcheck_v1236_seed.py", "cleanup"], env, "임시 지사 정리")
