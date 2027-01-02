@@ -11,6 +11,7 @@ import {
 } from "./util.js";
 import * as core from "./core.js";
 import { buildBranchFilterChips } from "./inspection.js";
+import { SAFETY_AWARENESS_TEXT } from "./safetyculture.js";
 
 /* ======================= 관리자 오늘 현황 상단 간략 안내 박스 ======================= */
 /** 컴팩트 1~2줄 카드: 안내 문구 + [내역 보기 →] 버튼(오늘안전다짐 탭 바로 이동) */
@@ -24,6 +25,7 @@ export function buildPledgeNoticeCard({ onOpen } = {}) {
       class: "btn btn-outline btn-sm pledge-notice-link", "aria-label": "오늘안전다짐 내역 보기",
     }),
   ]));
+  wrap.appendChild(el("div", { class: "small pledge-awareness mt6", text: `💪 ${SAFETY_AWARENESS_TEXT}` }));
   return wrap;
 }
 
@@ -62,6 +64,7 @@ export function buildPledgeGate({ round, draft = {}, onSubmit } = {}) {
     el("div", { class: `pledge-late-note small mt6${late ? " is-late" : ""}`, text: late
       ? `⏰ 정시 작성 시간(${PLEDGE_ON_TIME_RANGE[round.shift]})이 지나 지각 제출로 접수됩니다.`
       : `정시 작성 시간: ${PLEDGE_ON_TIME_RANGE[round.shift]} (이후 작성하면 지각 제출로 접수됩니다)` }),
+    el("div", { class: "pledge-awareness small mt6", text: `💪 ${SAFETY_AWARENESS_TEXT}` }),
   ]);
   inner.appendChild(intro);
 

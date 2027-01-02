@@ -7,6 +7,14 @@ import { el } from "./util.js";
 
 export const PLEDGE_WINDOW_DAY = "07:00 ~ 10:00";
 export const PLEDGE_WINDOW_NIGHT = "19:00 ~ 21:00";
+// v1.2.36: 대원 안전의식 문구 (대원 홈 오늘의 안전문화 + 오늘안전다짐 안내 공통)
+export const SAFETY_AWARENESS_TEXT = "오늘의 안전확인은 꼼꼼히! 규칙적으로 수시로 안전앱을 확인하고 안전의식을 기억해 주세요.";
+// v1.2.36: 정기점검 확정 기준 안내 문구 (정기점검 각 탭·오늘의 안전문화·팝업 공통)
+export const INSPECTION_RULE_TEXT = {
+  ladder: "월 1회",
+  blackbox: "월 1회 · 해당 월로 업데이트 후 업로드",
+  extinguisher: "분기 점검 (1·4·7·10월) · 내용연한 + 게이지 녹색 확인",
+};
 
 export const SAFETY_SLOGANS = [
   "서두르지 않고, 출발 전 한 번 더 확인하기",
@@ -31,10 +39,10 @@ export function kstYmd(now = new Date()) {
 export function monthlyInspectionItems(now = new Date()) {
   const { m, d } = kstYmd(now);
   const out = [];
-  if ([1, 4, 7, 10].includes(m)) out.push({ key: "extinguisher", label: "소화기", text: `${m}월 전체 제출` });
-  if (d >= 15) out.push({ key: "blackbox", label: "블랙박스", text: "15일~말일 제출" });
-  if (d <= 2) out.push({ key: "ladder", label: "사다리", text: `${m}월 제출` });
-  if (!out.length) out.push({ key: "ladder", label: "사다리", text: "이번 달 상시 제출" });
+  if ([1, 4, 7, 10].includes(m)) out.push({ key: "extinguisher", label: "소화기", text: `분기 점검 (1·4·7·10월) · 내용연한+게이지 녹색` });
+  if (d >= 15) out.push({ key: "blackbox", label: "블랙박스", text: "월 1회 · 해당 월로 업데이트 후 업로드" });
+  if (d <= 2) out.push({ key: "ladder", label: "사다리", text: "월 1회" });
+  if (!out.length) out.push({ key: "ladder", label: "사다리", text: "월 1회 · 이번 달 상시 제출" });
   return out;
 }
 
@@ -85,6 +93,7 @@ export function buildSafetyCultureCard({ variant = "vehicle", onGoNews = null, c
   wrap.appendChild(rows);
 
   wrap.appendChild(el("div", { class: "sc-slogan", text: `💙 ${safetySloganFor(now)}` }));
+  wrap.appendChild(el("div", { class: "sc-awareness", text: `💪 ${SAFETY_AWARENESS_TEXT}` }));
 
   const newsLine = el(
     onGoNews ? "button" : "div",

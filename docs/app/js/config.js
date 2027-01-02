@@ -9,7 +9,7 @@ export const firebaseConfig = {
 };
 
 export const APP_NAME = "호남안전ON";
-export const APP_VERSION = "1.2.35";
+export const APP_VERSION = "1.2.36";
 
 // v1.2.23: 긴급 안전 메시지 — 즉시 발송 · 타이핑 확인 · 최대 10회 · 3분 간격 반복 푸시
 export const URGENT_ACK_TEXT = "확인했습니다 안전하게 근무하겠습니다";
@@ -31,7 +31,24 @@ export const INSPECTION_BAD_VALUES = ["불량", "미완료", "이상"];
 
 // 점검표 항목 (사진·비상연락 원문 그대로)
 //  kind: "text" = 직접 입력, "choice" = 선택(옵션)
+//  v1.2.36: 탭 순서 확정 — 사다리 → 블랙박스 → 소화기 (웹·Android 동일)
 export const INSPECTION_TYPES = [
+  {
+    key: "ladder",
+    label: "사다리",
+    menuLabel: "사다리 점검",
+    icon: "🪜",
+    items: [
+      { key: "bolts", kind: "choice", label: "사다리를 구성하는 볼트, 고정나사는 양호한가?", options: ["양호", "불량"] },
+      { key: "frame", kind: "choice", label: "사다리 프레임, 발판은 닳거나 깨지지 않았는가?", options: ["양호", "불량"] },
+      { key: "slip", kind: "choice", label: "발판 미끄럼방지 부분은 양호한가?", options: ["양호", "불량"] },
+      { key: "bent", kind: "choice", label: "사다리 프레임이나 발판은 구부러지지 않았는가?", options: ["양호", "불량"] },
+      { key: "hinge", kind: "choice", label: "사다리 안전장치(힌지/안전고리)는 잘 작동되는가?", options: ["양호", "불량"] },
+      { key: "loose", kind: "choice", label: "전체 부품이 느슨하고 흔들리지 않는가?", options: ["양호", "불량"] },
+      { key: "hingejoint", kind: "choice", label: "경첩 이음쇠는 양호한가?", options: ["양호", "불량"] },
+      { key: "boardwear", kind: "choice", label: "발판은 깨지거나 닳지 않았는가?", options: ["양호", "불량"] },
+    ],
+  },
   {
     key: "blackbox",
     label: "블랙박스",
@@ -52,27 +69,11 @@ export const INSPECTION_TYPES = [
     ],
   },
   {
-    key: "ladder",
-    label: "사다리",
-    menuLabel: "사다리 점검",
-    icon: "🪜",
-    items: [
-      { key: "bolts", kind: "choice", label: "사다리를 구성하는 볼트, 고정나사는 양호한가?", options: ["양호", "불량"] },
-      { key: "frame", kind: "choice", label: "사다리 프레임, 발판은 닳거나 깨지지 않았는가?", options: ["양호", "불량"] },
-      { key: "slip", kind: "choice", label: "발판 미끄럼방지 부분은 양호한가?", options: ["양호", "불량"] },
-      { key: "bent", kind: "choice", label: "사다리 프레임이나 발판은 구부러지지 않았는가?", options: ["양호", "불량"] },
-      { key: "hinge", kind: "choice", label: "사다리 안전장치(힌지/안전고리)는 잘 작동되는가?", options: ["양호", "불량"] },
-      { key: "loose", kind: "choice", label: "전체 부품이 느슨하고 흔들리지 않는가?", options: ["양호", "불량"] },
-      { key: "hingejoint", kind: "choice", label: "경첩 이음쇠는 양호한가?", options: ["양호", "불량"] },
-      { key: "boardwear", kind: "choice", label: "발판은 깨지거나 닳지 않았는가?", options: ["양호", "불량"] },
-    ],
-  },
-  {
     key: "extinguisher",
     label: "소화기",
     menuLabel: "차량용 소화기 점검",
     icon: "🧯",
-    period: "quarter", // 분기 1회 (1·4·7·10월 해당 월 전체 작성 · 1~2일 미제출 알림 팝업 KST)
+    period: "quarter", // 분기 점검 (1·4·7·10월 해당 월 전체 작성 · 1~10일 미제출 알림 팝업 KST · 내용연한+게이지 녹색 확인)
     items: [
       { key: "lost", kind: "choice", label: "소화기는 분실되지 않았는가?", options: ["양호", "불량"] },
       { key: "pin", kind: "choice", label: "소화기 안전핀은 빠지지 않고 고정되어 있는가?", options: ["양호", "불량"] },

@@ -13,7 +13,7 @@ import { renderChecklistEditor, buildSafetyMessageEditor } from "./checklist.js"
 import { renderSecurityBlocksTab } from "./security.js";
 import { openSendLinkModal, buildVehicleMessage } from "./messages.js";
 import { buildWebPushCard } from "./webpush.js";
-import { renderInspectionAdminTab, buildVehicleInspectionBadges } from "./inspection.js";
+import { renderInspectionAdminTab, buildVehicleInspectionBadges, vehicleInspectionStatuses } from "./inspection.js";
 import { vehicleJoinPill, vehicleLoginPill, vehicleDevicePill, vehicleLoginMeta, loginLogButton } from "./loginlog.js";
 import { roundsOfVehicle, roundStatusSummary, openRoundDetailModal } from "./rounds.js";
 import { buildVehicleCardSections, setAllVehicleCardsExpanded, vehicleVersionInfo, buildTodayNoticeAccordion } from "./vehiclecard.js";
@@ -27,7 +27,9 @@ import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 // v1.2.35: 오늘의 안전문화 컴팩트 카드 (주간/야간 작성 시간 · 이달 정기점검 · 슬로건 · 뉴스 확인)
 import { buildSafetyCultureCard } from "./safetyculture.js";
 // v1.2.34: 홈 화면 아이콘 미확인 알림 배지
-import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts } from "./badge.js";
+import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts, countBadgeUnsubmittedRounds, countPendingInspectionBadgesForVehicles } from "./badge.js";
+// v1.2.36: 현황 > 요약 오늘 날씨 1줄 (기존 GPS 날씨 모듈 재사용 · 추가 비용 0원)
+import { loadWeather, onWeatherChange, weatherOneLineEl, openWeatherDetailModal } from "./weather.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
@@ -35,17 +37,19 @@ export async function renderManager(root, { session, onLogout }) {
   // v1.2.35: 메뉴 정리 — 현황(오늘 현황·오늘안전다짐) / 알림(스케줄·긴급 발송·발송 내역) / 관리(차량 관리·보안 잠금)
   //  · 차량 관리: 현황 → 관리로 이동 · 요청 리스트 + 즉시발송처리 결과 → 발송 내역(상단 필터 칩 전체/점검 요청/긴급 결과)으로 통합
   const NAV_GROUPS = [
-    { key: "status", label: "현황", subs: [{ key: "today", label: "오늘 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
+    { key: "status", label: "현황", subs: [{ key: "summary", label: "요약" }, { key: "check", label: "안전체크" }, { key: "pledges", label: "오늘안전다짐" }] },
     { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "history", label: "발송 내역" }] },
-    { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
+    { key: "inspect", label: "점검", subs: [{ key: "ladder", label: "사다리 점검" }, { key: "blackbox", label: "블랙박스 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
     { key: "manage", label: "관리", subs: [{ key: "vehicles", label: "차량 관리" }, { key: "security", label: "보안 잠금" }] },
   ];
-  // v1.2.35: 발송 내역 필터 칩 상태 ("all" | "requests" | "urgent")
-  let historyFilter = "all";
+  // v1.2.36: 발송 내역 2탭 세그먼트 ("requests" 스케줄 발송 | "urgent" 긴급 발송)
+  let historyFilter = "requests";
+  // v1.2.36: 현황 > 안전체크 필터 칩 ("all" 전체 | "unsubmitted" 미제출 | "done" 완료)
+  let checkFilter = "all";
   const groupOfSub = (k) => NAV_GROUPS.find((g) => g.subs.some((s) => s.key === k)) || NAV_GROUPS[0];
   // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → 뉴스 > [중대재해] 직행
-  let initialSub = "today";
+  let initialSub = "summary";
   try { if (new URLSearchParams(location.search).get("go") === "disaster") initialSub = "disaster"; } catch {}
   let branch = null, loading = true, sub = initialSub, groupKey = groupOfSub(initialSub).key, lastPopupKey = null, renderedKey = "", tabToken = 0, tabCleanup = null;
   // v1.2.29: 오늘 현황 날짜 선택기에서 고른 날짜(기본 오늘 · null=오늘) — 상단 제출 현황·차량 카드·CSV 가 모두 이 날짜 기준
@@ -126,11 +130,12 @@ export async function renderManager(root, { session, onLogout }) {
 
   async function renderTabContent() {
     if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; }
-    if (sub !== "today") { todayViewDate = null; todayCsvMode = "daily"; } // v1.2.29: 다른 탭에 갔다 오면 오늘 현황 날짜·엑셀 모드는 기본값으로 초기화
+    if (sub !== "check") { todayViewDate = null; todayCsvMode = "daily"; } // v1.2.36: 안전체크 탭을 떠나면 날짜·엑셀 모드는 기본값으로 초기화
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (sub === "today") cleanup = await renderTodayTab(contentEl, token);
+    if (sub === "summary") cleanup = await renderSummaryTab(contentEl, token);
+    else if (sub === "check") cleanup = await renderCheckTab(contentEl, token);
     else if (sub === "schedule") await renderScheduleTab(contentEl, token, goRequestsTab);
     else if (sub === "requests") cleanup = await renderRequestsTab(contentEl, token);
     else if (sub === "history") cleanup = await renderHistoryTab(contentEl, token);
@@ -138,7 +143,7 @@ export async function renderManager(root, { session, onLogout }) {
     else if (sub === "urgentResults") cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (sub === "vehicles") cleanup = await renderVehiclesTab(contentEl, token);
     else if (sub === "pledges") cleanup = await renderPledgeAdminTab(contentEl, { isAlive: () => token === tabToken, onlyBranchId: branchId, branch });
-    else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: branchId, branch });
+    else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: branchId, branch, session, onReplyChanged: () => { renderedKey = ""; onBranchUpdate(); } });
     else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
     else await renderSecurityBlocksTab(contentEl, { session, isAlive: () => token === tabToken });
@@ -152,25 +157,26 @@ export async function renderManager(root, { session, onLogout }) {
     onBranchUpdate();
   }
 
-  // v1.2.35: 알림 > 발송 내역 — 기존 [요청 리스트]와 [즉시발송처리 결과]를 상단 필터 칩(전체 / 점검 요청 / 긴급 결과)으로 통합 (기능 손실 0)
+  // v1.2.36: 알림 > 발송 내역 — [스케줄 발송] | [긴급 발송] 2탭(세그먼트) + 긴급 발송 미확인 숫자 배지
   async function renderHistoryTab(host, token) {
-    const chips = el("div", { class: "wrap-gap hist-filter", role: "tablist", "aria-label": "발송 내역 필터" });
-    for (const [k, lb] of [["all", "전체"], ["requests", "점검 요청"], ["urgent", "긴급 결과"]]) {
-      chips.appendChild(el("button", {
-        type: "button", class: `chip${historyFilter === k ? " selected" : ""}`, text: lb, "data-history-filter": k,
+    const pendingUrgent = await core.countPendingUrgentOnDate(today(), branchId).catch(() => 0);
+    if (token !== tabToken) return;
+    const seg = el("div", { class: "seg-tabs", role: "tablist", "aria-label": "발송 내역 2탭" });
+    for (const [k, lb] of [["requests", "스케줄 발송"], ["urgent", "긴급 발송"]]) {
+      const btn = el("button", {
+        type: "button", class: `seg-tab${historyFilter === k ? " selected" : ""}`, "data-history-filter": k,
         "aria-selected": historyFilter === k ? "true" : "false",
         on: { click: () => { if (historyFilter === k) return; historyFilter = k; renderedKey = ""; onBranchUpdate(); } },
-      }));
+      }, [el("span", { text: lb })]);
+      if (k === "urgent" && pendingUrgent > 0) btn.appendChild(el("span", { class: "seg-badge", text: String(pendingUrgent), "data-urgent-pending": String(pendingUrgent) }));
+      seg.appendChild(btn);
     }
-    host.appendChild(chips);
+    host.appendChild(seg);
     const cleanups = [];
-    if (historyFilter === "all" || historyFilter === "requests") {
-      host.appendChild(el("div", { class: "section-title", text: "점검 요청 · 안전 알림" }));
+    if (historyFilter === "requests") {
       const c = await renderRequestsTab(host, token);
       if (typeof c === "function") cleanups.push(c);
-    }
-    if (historyFilter === "all" || historyFilter === "urgent") {
-      host.appendChild(el("div", { class: "section-title", text: "긴급 발송 처리 결과" }));
+    } else {
       const c = await renderUrgentResultsTab(host, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
       if (typeof c === "function") cleanups.push(c);
     }
@@ -291,10 +297,155 @@ export async function renderManager(root, { session, onLogout }) {
     renderTabContent();
   }
 
-  /* ================= 탭 1: 오늘 현황 (v1.2.6: daily_schedules·submissions 실시간 구독 + 회차 배지 카드 하단 컴팩트 시간순) =================
-   *  v1.2.29: 날짜 선택기(◀ 이전날 · 날짜 · 다음날 ▶)에서 고른 날짜(viewDate) 기준으로
-   *           상단 제출 현황(제목·숫자·진행률) · 알림 카드 · 차량 카드 · 일별/월별 엑셀(CSV) 이 모두 함께 바뀝니다. */
-  async function renderTodayTab(host, token) {
+  /* ================= 탭 1: 현황 — v1.2.36 소분류 3개 (요약 · 안전체크 · 오늘안전다짐) =================
+   *  · 요약: KPI 3칸(안전체크·안전다짐·구버전) + 오늘 날씨 1줄 + 오늘의 알림 1줄 접힘 + 오늘의 안전문화 (차량 카드 0장)
+   *  · 안전체크: 날짜 선택기 + 일별/월별 엑셀 + 필터 칩(미제출/완료/전체) + 깔끔한 접힘 차량 카드(회차별 표시)
+   *  · 오늘안전다짐: 기존 탭 유지 */
+  async function loadBranchDayData(viewDate) {
+    const [vehicles, subs, schedules, newsViews, inspections, receipts, pledges] = await Promise.all([
+      core.listVehicles(branchId).catch(() => []),
+      core.listSubmissionsOfBranchOnDate(branchId, viewDate).catch(() => []),
+      core.listSchedulesOnDate(branchId, viewDate).catch(() => []),
+      core.listNewsViewsOnDate(viewDate, branchId).catch(() => []),
+      core.listInspectionsForOverview(branchId).catch(() => []),
+      core.listPushReceiptsOfBranchOnDate(branchId, viewDate).catch(() => []),
+      core.listPledgesOfBranchOnDate(branchId, viewDate).catch(() => []),
+    ]);
+    return {
+      vehicles: (vehicles || []).filter((v) => v.active),
+      subs: subs || [],
+      schedules: (schedules || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time))),
+      newsViews: newsViews || [],
+      inspections: inspections || [],
+      receipts: receipts || [],
+      pledges: pledges || [],
+    };
+  }
+
+  function dayStats(vehicles, subs, schedules, viewDate, pledges, inspections, nowMs = Date.now()) {
+    const subsByVehicle = groupSubmissionsByVehicle(subs);
+    const byVehicle = new Map();
+    let doneV = 0, targetV = 0, unsubmittedV = 0, noAlarmV = 0;
+    for (const v of vehicles) {
+      const vRounds = roundsOfVehicle(branchId, viewDate, v.id, schedules, subsByVehicle.get(v.id) || []);
+      const vst = roundStatusSummary(vRounds);
+      let status = "none";
+      if (vRounds.length) {
+        targetV += 1;
+        if (vst.unsubmitted > 0) { status = "unsubmitted"; unsubmittedV += 1; }
+        else if (vst.submittedAny > 0) { status = "done"; doneV += 1; }
+        else status = "pending";
+      } else noAlarmV += 1;
+      byVehicle.set(v.id, { rounds: vRounds, st: vst, status });
+    }
+    const outdated = vehicles.filter((v) => vehicleVersionInfo(v).outdated);
+    const roundNow = pledgeRoundAt(new Date(nowMs));
+    const pm = mapPledges(pledges);
+    let pledgeDone = 0, pledgeTotal = 0;
+    const shifts = (viewDate === today() && roundNow.shiftDate === viewDate) ? [roundNow.shift] : ["day", "night"];
+    for (const v of vehicles) for (const sh of shifts) { pledgeTotal += 1; if (pm.get(`${branchId}_${v.id}_${viewDate}_${sh}`)) pledgeDone += 1; }
+    const missingInspections = viewDate === today() ? countPendingInspectionBadgesForVehicles(inspections, vehicles, nowMs) : 0;
+    return { doneV, targetV, unsubmittedV, noAlarmV, outdated, pledgeDone, pledgeTotal, missingInspections, byVehicle };
+  }
+
+  function applyManagerBadge(stats, vehicles, pledges, viewDate, nowMs = Date.now()) {
+    if (viewDate !== today()) {
+      setManagerBadgeParts({ unsubmittedRounds: 0, missingPledges: 0, missingInspections: 0 });
+      try { refreshAppBadge(); } catch {}
+      return;
+    }
+    let unsubmittedRounds = 0;
+    for (const v of vehicles) {
+      const info = stats.byVehicle.get(v.id);
+      if (!info) continue;
+      const sentRounds = info.rounds.filter((r) => r.schedule && !r.isSubmitted && r.schedule.status === "sent");
+      unsubmittedRounds += countBadgeUnsubmittedRounds(sentRounds, nowMs, viewDate); // v1.2.36: 주·야간 교대 시간 기준(19:00/07:00 리셋)
+    }
+    const round = pledgeRoundAt(new Date(nowMs));
+    let missingPledges = 0;
+    if (round.shiftDate === viewDate) {
+      const pm = mapPledges(pledges);
+      for (const v of vehicles) if (!pm.get(`${branchId}_${v.id}_${round.shiftDate}_${round.shift}`)) missingPledges += 1;
+    }
+    setManagerBadgeParts({ unsubmittedRounds, missingPledges, missingInspections: stats.missingInspections || 0 });
+    try { refreshAppBadge(); } catch {}
+  }
+
+  function buildKpiButton(key, label, value, subText, tone, onClick) {
+    return el("button", { type: "button", class: `kpi-box kpi-${tone}`, "data-kpi": key, on: { click: onClick } }, [
+      el("span", { class: "kpi-label", text: label }),
+      el("strong", { class: "kpi-value", text: value }),
+      subText ? el("span", { class: "kpi-sub", text: subText }) : null,
+    ]);
+  }
+
+  function confirmUpdateNotice(outdated, requestedBy) {
+    if (!outdated.length) { toast("모든 차량이 최신 버전입니다.", "info"); return; }
+    const labels = outdated.map((v) => vehicleTitle(v)).join(", ");
+    confirmDialog("구버전 업데이트 알림", `구버전 차량 ${outdated.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" }).then(async (ok) => {
+      if (!ok) return;
+      const r = await core.requestManualUpdateNotice(outdated.map((v) => v.id), requestedBy);
+      if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
+      else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
+    });
+  }
+
+  async function renderSummaryTab(host, token) {
+    const t0 = today();
+    let data = { vehicles: [], subs: [], schedules: [], newsViews: [], inspections: [], receipts: [], pledges: [] };
+    let message = null;
+    host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
+    try { data = await loadBranchDayData(t0); } catch (e) { message = routeError(e); }
+    if (token !== tabToken) return;
+    clear(host);
+    const { vehicles, subs, schedules, inspections, pledges } = data;
+    const stats = dayStats(vehicles, subs, schedules, t0, pledges, inspections);
+    const requestedByText = () => (branch ? `${branch.displayTeamName} 소팀장 ${session.name || ""}`.trim() : (session.name || "소팀장"));
+
+    host.appendChild(el("div", { class: "row row-between" }, [
+      el("div", { class: "title", style: { margin: 0 }, text: dayLabel(t0) + " 요약" }),
+      button("새로고침", () => { try { core.clearQueryCache(); } catch {} renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
+    ]));
+    if (message) host.appendChild(banner(message, "error"));
+
+    // v1.2.36(추가 확정): KPI 3칸 — 안전체크(→안전체크 탭+미제출 필터) · 안전다짐(→오늘안전다짐 탭) · 정기점검(이달 정기점검 완료 현황 → 점검 탭)
+    const kpiHost = el("div", { class: "kpi-row", "data-kpi-row": "1" });
+    kpiHost.appendChild(buildKpiButton("check", "안전체크", `${stats.doneV}/${stats.targetV}`, stats.targetV && stats.doneV < stats.targetV ? `미제출 ${stats.targetV - stats.doneV}` : "", "check", () => { checkFilter = "unsubmitted"; selectSub("check"); }));
+    kpiHost.appendChild(buildKpiButton("pledge", "안전다짐", `${stats.pledgeDone}/${stats.pledgeTotal}`, stats.pledgeTotal && stats.pledgeDone < stats.pledgeTotal ? `미작성 ${stats.pledgeTotal - stats.pledgeDone}` : "", "pledge", () => selectSub("pledges")));
+    const inspDoneNow = vehicles.filter((v) => vehicleInspectionStatuses(inspections.filter((i) => i.vehicleId === v.id)).every((x) => x.status === "done")).length;
+    const inspTotalNow = vehicles.length;
+    kpiHost.appendChild(buildKpiButton("inspect", "정기점검", `${inspDoneNow}/${inspTotalNow}`, inspTotalNow && inspDoneNow < inspTotalNow ? `미완료 ${inspTotalNow - inspDoneNow}` : "", "inspect", () => selectGroup("inspect")));
+    host.appendChild(kpiHost);
+
+    // 구버전 N대 — 1대 이상 있을 때만 KPI 아래 얇은 1줄 배너 (0대면 완전히 숨김)
+    if (stats.outdated.length > 0) {
+      host.appendChild(el("div", { class: "card noti-update-bar outdated-banner", "data-outdated-banner": "1", style: { padding: "8px 12px", marginBottom: "8px" } }, [
+        el("div", { class: "row row-between" }, [
+          el("span", { class: "small", style: { fontWeight: "800", color: "var(--amber)" }, text: `구버전 ${stats.outdated.length}대` }),
+          button("알림 보내기", () => confirmUpdateNotice(stats.outdated, requestedByText()), "tonal", { class: "btn btn-tonal btn-sm" }),
+        ]),
+      ]));
+    }
+
+    // v1.2.36(추가): 오늘 날씨 1줄 카드 — 대원 홈과 동일한 기존 GPS 날씨 모듈 재사용 (KPI 아래 · 안전문화 위)
+    const weatherHost = el("div", { "data-admin-weather": "1" });
+    const drawWeather = () => { clear(weatherHost); weatherHost.appendChild(weatherOneLineEl({ onDetail: openWeatherDetailModal })); };
+    drawWeather();
+    host.appendChild(weatherHost);
+    const unsubWeather = onWeatherChange(() => { if (token === tabToken) drawWeather(); });
+    loadWeather().catch(() => {});
+
+    // 오늘의 알림 — 기본 1줄 접힘 (완료 X · 예정 Y ▾)
+    host.appendChild(buildTodayNoticeAccordion(schedules, vehicles, { key: `manager:${branchId}:${t0}`, title: "오늘의 알림", isToday: true }));
+
+    // 오늘의 안전문화 컴팩트 카드
+    host.appendChild(buildSafetyCultureCard({ variant: "admin", compact: true, onGoNews: () => selectSub("news") }));
+
+    applyManagerBadge(stats, vehicles, pledges, t0);
+    return () => { try { unsubWeather(); } catch {} };
+  }
+
+  async function renderCheckTab(host, token) {
     const t0 = today();
     const viewDate = todayViewDate || t0;
     const isToday = viewDate === t0;
@@ -310,101 +461,38 @@ export async function renderManager(root, { session, onLogout }) {
     let message = null;
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
-      [vehicles, subs, todaySchedules, newsViews, inspections, receipts, pledges] = await Promise.all([
-        core.listVehicles(branchId).catch(() => []),
-        core.listSubmissionsOfBranchOnDate(branchId, viewDate).catch(() => []),
-        core.listSchedulesOnDate(branchId, viewDate).catch(() => []),
-        core.listNewsViewsOnDate(viewDate, branchId).catch(() => []),
-        core.listInspectionsForOverview(branchId).catch(() => []),
-        // v1.2.8: 확인(앱 열기)/수신 시각을 안전메시지 체크 구역 서브 정보로 표시(지사 범위 조회 — 규칙상 같은 지사만 허용)
-        core.listPushReceiptsOfBranchOnDate(branchId, viewDate).catch(() => []),
-        // v1.2.32: 오늘안전다짐(그 날짜 주간·야간) — 접힘 차량 카드 칩
-        core.listPledgesOfBranchOnDate(branchId, viewDate).catch(() => []),
-      ]);
+      const d = await loadBranchDayData(viewDate);
+      vehicles = d.vehicles; subs = d.subs; todaySchedules = d.schedules; newsViews = d.newsViews;
+      inspections = d.inspections; receipts = d.receipts; pledges = d.pledges;
     } catch (e) { message = routeError(e); }
     if (token !== tabToken) return;
-    vehicles = vehicles.filter((v) => v.active);
-    todaySchedules = (todaySchedules || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
     clear(host);
     if (message) host.appendChild(banner(message, "error"));
     const newsViewMap = new Map((newsViews || []).map((n) => [n.vehicleId, n]));
-    const inspByVehicle = new Map();
-    const rebuildInspByVehicle = () => {
-      inspByVehicle.clear();
-      for (const insp of inspections || []) {
-        if (!inspByVehicle.has(insp.vehicleId)) inspByVehicle.set(insp.vehicleId, []);
-        inspByVehicle.get(insp.vehicleId).push(insp);
-      }
-    };
-    rebuildInspByVehicle();
+    const requestedByText = () => (branch ? `${branch.displayTeamName} 소팀장 ${session.name || ""}`.trim() : (session.name || "소팀장"));
+
     host.appendChild(el("div", { class: "row row-between" }, [
-      el("div", { class: "title", style: { margin: 0 }, text: dayLabel(viewDate) + " 현황" }),
-      button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      el("div", { class: "title", style: { margin: 0 }, text: dayLabel(viewDate) + " 안전체크" }),
+      button("새로고침", () => { try { core.clearQueryCache(); } catch {} renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
 
-    // v1.2.35: 심플 배치 — 상단 핵심 숫자 KPI 3칸 (체크 X/Y · 다짐 X/Y · 구버전 N대) — 탭 시 바로 이동/알림 발송
-    const kpiHost = el("div", { class: "kpi-row", "data-kpi-row": "1" });
-    host.appendChild(kpiHost);
+    // ---- 날짜 선택기 (◀ 이전날 · 오늘 · 다음날 ▶) ----
+    host.appendChild(el("div", { class: "row mt6", style: { gap: "6px" } }, [
+      button("◀ 이전날", () => setViewDate(minusDay(viewDate)), "outline", { class: "btn btn-outline btn-sm grow" }),
+      button(isToday ? "오늘" : "오늘로", () => setViewDate(t0), isToday ? "tonal" : "outline", { class: "btn " + (isToday ? "btn-tonal" : "btn-outline") + " btn-sm grow", disabled: isToday }),
+      button("다음날 ▶", () => { if (viewDate < t0) setViewDate(plusDays(viewDate, 1)); }, "outline", { class: "btn btn-outline btn-sm grow", disabled: viewDate >= t0 }),
+    ]));
 
-    // 알림 — v1.2.31: 오늘의 알림 카드 기본 접힘 아코디언(공용 buildTodayNoticeAccordion · 회차별 1줄 요약 → 누르면 펼침)
-    const tcardHost = el("div", {});
-    host.appendChild(tcardHost);
-    const drawScheduleCard = () => {
-      clear(tcardHost);
-      const tcardTitle = isToday ? "오늘의 알림" : `${shortDay}의 알림`;
-      tcardHost.appendChild(buildTodayNoticeAccordion(todaySchedules, vehicles, {
-        key: `manager:${branchId}:${viewDate}`, title: tcardTitle, isToday,
-      }));
-    };
-    drawScheduleCard();
-
-    // v1.2.35: 오늘의 안전문화 컴팩트 칩 카드 (주간/야간 작성 시간 · 이달 정기점검 · 한 줄 슬로건 · 뉴스 확인→)
-    host.appendChild(buildSafetyCultureCard({
-      variant: "admin", compact: true,
-      onGoNews: () => selectSub("news"),
-    }));
-
-    // v1.2.31: 구버전 전체 업데이트 알림 일괄 버튼 (소팀장 · 자기 지사 구버전 차량만)
-    const updateBarHost = el("div", {});
-    host.appendChild(updateBarHost);
-    const requestedByText = () => (branch ? `${branch.displayTeamName} 소팀장 ${session.name || ""}`.trim() : (session.name || "소팀장"));
-    const drawUpdateNoticeBar = () => {
-      clear(updateBarHost);
-      const outdated = vehicles.filter((v) => vehicleVersionInfo(v).outdated);
-      if (!outdated.length) return;
-      const labels = outdated.map((v) => vehicleTitle(v)).join(", ");
-      updateBarHost.appendChild(el("div", { class: "card noti-update-bar" }, [
-        el("div", { class: "small", style: { fontWeight: "800", color: "var(--amber)" }, text: `구버전 차량 ${outdated.length}대` }),
-        el("div", { class: "mt6" }, [button(`🔄 구버전 전체 업데이트 알림 (${outdated.length}대)`, async () => {
-          const ok = await confirmDialog("구버전 전체 업데이트 알림", `구버전 차량 ${outdated.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" });
-          if (!ok) return;
-          const r = await core.requestManualUpdateNotice(outdated.map((v) => v.id), requestedByText());
-          if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
-          else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
-        }, "tonal", { class: "btn btn-tonal btn-sm v-manual-update-all", style: { width: "100%" } })]),
-      ]));
-    };
-
-    // 알림 받기 (웹 푸시 · 소팀장 본인 기기도 예약 시각 알림 수신)
-    host.appendChild(buildWebPushCard(session, { branchName: branch ? branch.name : "" }));
-
-    // 제출 현황 + CSV — v1.2.29: 날짜 선택기가 고른 날짜(viewDate) 하나로 현황·카드·엑셀이 함께 움직임
+    // ---- 제출 현황 + 일별/월별 엑셀(CSV) ----
     const csvState = { mode: todayCsvMode, busy: false, error: null };
     const csvArea = el("div", {});
     const renderCsvArea = () => {
       clear(csvArea);
-      const chips = el("div", { class: "wrap-gap" }, [
+      csvArea.appendChild(el("div", { class: "wrap-gap" }, [
         el("button", { type: "button", class: `chip${csvState.mode === "daily" ? " selected" : ""}`, text: "일별 엑셀", on: { click: () => { csvState.mode = "daily"; todayCsvMode = "daily"; csvState.error = null; renderCsvArea(); } } }),
         el("button", { type: "button", class: `chip${csvState.mode === "monthly" ? " selected" : ""}`, text: "월별 엑셀", on: { click: () => { csvState.mode = "monthly"; todayCsvMode = "monthly"; csvState.error = null; renderCsvArea(); } } }),
-      ]);
-      csvArea.appendChild(chips);
-      if (csvState.mode === "daily") {
-        csvArea.appendChild(el("div", { class: "row mt6" }, [
-          button("◀ 이전날", () => setViewDate(minusDay(viewDate)), "outline", { class: "btn btn-outline btn-sm" }),
-          el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(viewDate) }),
-          button("다음날 ▶", () => { if (viewDate < t0) setViewDate(plusDays(viewDate, 1)); }, "outline", { class: "btn btn-outline btn-sm", disabled: viewDate >= t0 }),
-        ]));
-      } else {
+      ]));
+      if (csvState.mode === "monthly") {
         const curMonth = monthKey(viewDate), thisMonth = monthKey(t0);
         csvArea.appendChild(el("div", { class: "row mt6" }, [
           button("◀ 이전 달", () => setViewDate(plusMonths(viewDate, -1)), "outline", { class: "btn btn-outline btn-sm" }),
@@ -420,9 +508,9 @@ export async function renderManager(root, { session, onLogout }) {
           if (!dates.length) { csvState.error = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."; renderCsvArea(); return; }
           csvState.busy = true; csvState.error = null; renderCsvArea();
           try {
-            const data = {};
-            for (const d of dates) data[d] = await core.loadCsvDayData(d, [branch], branchId);
-            const csv = buildPeriodCsv(dates, [branch], vehicles, data);
+            const csvData = {};
+            for (const d of dates) csvData[d] = await core.loadCsvDayData(d, [branch], branchId);
+            const csv = buildPeriodCsv(dates, [branch], vehicles, csvData);
             const key = monthly ? monthKey(viewDate) : viewDate;
             downloadBlob(periodFileName(branch, key), csv);
             toast("엑셀(CSV) 파일을 만들었습니다.", "ok");
@@ -434,17 +522,15 @@ export async function renderManager(root, { session, onLogout }) {
     const joinSummaryEl = el("div", { class: "small muted" });
     const sumTitleEl = el("strong");
     const sumBarEl = el("div", { class: "progress-bar", style: { width: "0%" } });
-    const sumCard = card(
-      sumTitleEl,
-      el("div", { class: "progress" }, [sumBarEl]),
-      joinSummaryEl,
-    );
+    const sumCard = card(sumTitleEl, el("div", { class: "progress" }, [sumBarEl]), joinSummaryEl);
     sumCard.appendChild(el("div", { class: "mt10" }, [csvArea]));
     renderCsvArea();
     host.appendChild(sumCard);
-    // v1.2.6: 제출 현황 요약을 실시간 데이터로 갱신 (v1.2.29: 선택한 날짜 viewDate 기준)
-    // v1.2.8: 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다
-    // v1.2.10: 대상 스케줄이 0건인 차량은 미제출이 아니라 '발송 알림 없음'(회색)으로 따로 집계
+
+    // ---- 필터 칩: 미제출 N · 완료 N · 전체 N ----
+    const filterHost = el("div", { class: "wrap-gap mt10", role: "tablist", "aria-label": "안전체크 필터" });
+    host.appendChild(filterHost);
+
     const updateSummary = () => {
       let doneNow = 0, noAlarmNow = 0;
       for (const v of vehicles) {
@@ -452,91 +538,34 @@ export async function renderManager(root, { session, onLogout }) {
         const vRounds = roundsOfVehicle(branchId, viewDate, v.id, todaySchedules, vSubs);
         if (!vRounds.length) { noAlarmNow += 1; continue; }
         const vst = roundStatusSummary(vRounds);
-        // v1.2.18: 삭제된 회차의 예전 제출은 제외 — 현재 회차에 scheduleId 가 짝지어진 제출만 완료로 인정
         if (vst.unsubmitted === 0 && vst.submittedAny > 0) doneNow += 1;
       }
       const targetNow = vehicles.length - noAlarmNow;
       const pctNow = targetNow ? Math.round((doneNow / targetNow) * 100) : 0;
       sumTitleEl.textContent = (isToday ? "오늘 제출 현황" : `${shortDay} 제출 현황`) + `  ${doneNow}/${targetNow}` + (noAlarmNow ? ` · 발송 알림 없음 ${noAlarmNow}대` : "");
-      try { drawKpi(); } catch {}
       sumBarEl.style.width = pctNow + "%";
       joinSummaryEl.textContent = `가입 완료 ${vehicles.filter((v) => v.joinCompleted).length}대 · 미가입 ${vehicles.filter((v) => !v.joinCompleted).length}대`;
     };
-    // v1.2.35: KPI 3칸 — 지금 불러온 데이터만 사용(추가 Firestore 읽기 0)
-    const drawKpi = () => {
-      clear(kpiHost);
-      let doneV = 0, targetV = 0;
-      for (const v of vehicles) {
-        const vRounds = roundsOfVehicle(branchId, viewDate, v.id, todaySchedules, subs.filter((s) => s.vehicleId === v.id));
-        if (!vRounds.length) continue;
-        targetV += 1;
-        const vst = roundStatusSummary(vRounds);
-        if (vst.unsubmitted === 0 && vst.submittedAny > 0) doneV += 1;
-      }
-      const outdated = vehicles.filter((v) => vehicleVersionInfo(v).outdated);
-      // 다짐: 그 날짜 주·야간 회차 중 작성된 교대 / 전체 교대 수 (오늘 날짜는 현재 교대까지)
-      const roundNow = pledgeRoundAt(new Date());
-      const pm = mapPledges(pledges);
-      let pledgeDone = 0, pledgeTotal = 0;
-      const shifts = (isToday && roundNow.shiftDate === viewDate) ? [roundNow.shift] : ["day", "night"];
-      for (const v of vehicles) for (const sh of shifts) { pledgeTotal += 1; if (pm.get(`${branchId}_${v.id}_${viewDate}_${sh}`)) pledgeDone += 1; }
 
-      const kpi = (key, label, value, subText, tone, onClick) => el("button", {
-        type: "button", class: `kpi-box kpi-${tone}`, "data-kpi": key,
-        on: { click: onClick },
-      }, [
-        el("span", { class: "kpi-label", text: label }),
-        el("strong", { class: "kpi-value", text: value }),
-        subText ? el("span", { class: "kpi-sub", text: subText }) : null,
-      ]);
-      kpiHost.appendChild(kpi("check", "체크", `${doneV}/${targetV}`, targetV && doneV < targetV ? `미제출 ${targetV - doneV}` : "", "check", () => {
-        try { cardsHost.scrollIntoView({ behavior: "smooth", block: "start" }); } catch {}
-      }));
-      kpiHost.appendChild(kpi("pledge", "다짐", `${pledgeDone}/${pledgeTotal}`, pledgeTotal && pledgeDone < pledgeTotal ? `미작성 ${pledgeTotal - pledgeDone}` : "", "pledge", () => selectSub("pledges")));
-      kpiHost.appendChild(kpi("update", "구버전", `${outdated.length}대`, outdated.length ? "알림 보내기" : "모두 최신", "update", async () => {
-        if (!outdated.length) { toast("모든 차량이 최신 버전입니다.", "info"); return; }
-        const labels = outdated.map((v) => vehicleTitle(v)).join(", ");
-        const ok = await confirmDialog("구버전 업데이트 알림", `구버전 차량 ${outdated.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" });
-        if (!ok) return;
-        const r = await core.requestManualUpdateNotice(outdated.map((v) => v.id), requestedByText());
-        if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
-        else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
-      }));
-    };
-    drawKpi();
-    updateSummary();
-    // v1.2.34: 관리자 홈 화면 아이콘 배지 — 지금 불러온 오늘 데이터 기준 미제출 회차 + 현재 교대 오늘안전다짐 미작성(추가 읽기 0)
-    const updateBadge = () => {
-      if (token !== tabToken) return;
-      if (!isToday) { setManagerBadgeParts({ unsubmittedRounds: 0, missingPledges: 0 }); try { refreshAppBadge(); } catch {} return; }
-      let unsubmitted = 0;
-      for (const v of vehicles) {
-        const vSubs = subs.filter((s) => s.vehicleId === v.id);
-        const vRounds = roundsOfVehicle(branchId, viewDate, v.id, todaySchedules, vSubs);
-        unsubmitted += roundStatusSummary(vRounds).unsubmitted;
-      }
-      const round = pledgeRoundAt(new Date());
-      let missingPledges = 0;
-      if (round.shiftDate === viewDate) {
-        const pm = mapPledges(pledges);
-        for (const v of vehicles) if (!pm.get(`${branchId}_${v.id}_${round.shiftDate}_${round.shift}`)) missingPledges += 1;
-      }
-      setManagerBadgeParts({ unsubmittedRounds: unsubmitted, missingPledges });
-      try { refreshAppBadge(); } catch {}
-    };
-    updateBadge();
+    const currentStats = () => dayStats(vehicles, subs, todaySchedules, viewDate, pledges, inspections);
 
-    // v1.2.2: 차량 카드 목록 — vehicles 실시간 구독(onSnapshot)으로 로그인 상태 배지가 새로고침 없이 바로 바뀜
-    // v1.2.6: submissions 실시간 구독으로 현황이 새로고침 없이 즉시 갱신
-    // v1.2.21: 컴팩트 아코디언 — 기본 접힘 요약 · [전체 펼치기]/[전체 접기]
-    host.appendChild(el("div", { class: "row row-between", style: { marginBottom: "8px" } }, [
-      el("span", { class: "small muted", text: "차량 카드 ▼ 상세" }),
-      el("div", { class: "row" }, [
-        button("전체 펼치기", () => { setAllVehicleCardsExpanded(vehicles.map((v) => v.id), true); drawCards(); }, "outline", { class: "btn btn-outline btn-sm" }),
-        button("전체 접기", () => { setAllVehicleCardsExpanded(vehicles.map((v) => v.id), false); drawCards(); }, "outline", { class: "btn btn-outline btn-sm" }),
-      ]),
-    ]));
-    const cardsHost = el("div", {});
+    const drawFilterChips = () => {
+      clear(filterHost);
+      const st = currentStats();
+      const total = vehicles.length;
+      const done = st.doneV;
+      const miss = st.unsubmittedV;
+      for (const [k, lb, n] of [["unsubmitted", "미제출", miss], ["done", "완료", done], ["all", "전체", total]]) {
+        filterHost.appendChild(el("button", {
+          type: "button", class: `chip${checkFilter === k ? " selected" : ""}`, text: `${lb} ${n}`, "data-check-filter": k,
+          "aria-selected": checkFilter === k ? "true" : "false",
+          on: { click: () => { if (checkFilter === k) return; checkFilter = k; drawFilterChips(); drawCards(); } },
+        }));
+      }
+    };
+
+    // v1.2.2/v1.2.6: 차량 카드 — 접힘 상태엔 차량명+상태 점+회차 표시만, 보조 칩은 펼쳤을 때만
+    const cardsHost = el("div", { class: "mt10" });
     host.appendChild(cardsHost);
 
     const drawCards = () => {
@@ -544,72 +573,67 @@ export async function renderManager(root, { session, onLogout }) {
       const subsByVehicle = groupSubmissionsByVehicle(subs);
       const receiptByVehicle = new Map((receipts || []).map((r) => [r.vehicleId, r]));
       if (!vehicles.length) cardsHost.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요." }));
+      const st = currentStats();
       const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
+      const filtered = sorted.filter((v) => {
+        if (checkFilter === "all") return true;
+        const info = st.byVehicle.get(v.id);
+        if (checkFilter === "unsubmitted") return info && info.status === "unsubmitted";
+        if (checkFilter === "done") return info && info.status === "done";
+        return true;
+      });
+      if (!filtered.length) cardsHost.appendChild(el("div", { class: "empty", text: checkFilter === "unsubmitted" ? "미제출 차량이 없습니다." : checkFilter === "done" ? "완료된 차량이 없습니다." : "표시할 차량이 없습니다." }));
       const pledgeMap = mapPledges(pledges);
-      for (const v of sorted) {
-        // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
-        const vc = card(buildVehicleCardSections(v, {
+      for (const v of filtered) {
+        cardsHost.appendChild(card(buildVehicleCardSections(v, {
           branchId, date: viewDate, branchName: branch ? branch.displayTeamName : "",
           schedules: todaySchedules, submissions: subsByVehicle.get(v.id) || [],
           receipt: receiptByVehicle.get(v.id) || null,
           newsView: newsViewMap.get(v.id) || null,
-          inspections: inspByVehicle.get(v.id) || [],
-          // v1.2.32: 접힘 카드 주간/야간 다짐 칩
+          inspections: inspections.filter((i) => i.vehicleId === v.id),
           pledges: pledgesForVehicleDay(pledgeMap, branchId, v.id, viewDate),
-          // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 소팀장 요청자 표시
           requestedBy: requestedByText(),
-        }));
-        cardsHost.appendChild(vc);
+          session,
+        })));
       }
-      drawUpdateNoticeBar();
     };
+    drawFilterChips();
     drawCards();
+
+    const redrawAll = () => { updateSummary(); drawFilterChips(); drawCards(); applyManagerBadge(currentStats(), vehicles, pledges, viewDate); };
 
     const unsubVehicles = core.observeVehicles(branchId, (list) => {
       if (token !== tabToken) { try { unsubVehicles(); } catch {} return; }
       vehicles = (list || []).filter((v) => v.active);
-      updateSummary();
-      updateBadge();
-      drawCards();
+      redrawAll();
     });
-    // v1.2.6: daily_schedules 실시간 구독 — 관리자가 발송 알림을 [삭제]하는 즉시 차량 카드의 X / N회·회차 배지가 새로고침 없이 줄어듦
     const unsubSchedules = core.observeSchedules(branchId, (list) => {
       if (token !== tabToken) { try { unsubSchedules(); } catch {} return; }
       todaySchedules = (list || []).filter((s) => s.date === viewDate).sort((a, b) => String(a.time).localeCompare(String(b.time)));
-      drawScheduleCard();
-      updateSummary();
-      updateBadge();
-      drawCards();
+      redrawAll();
     });
-    // v1.2.6: submissions 실시간 구독 — 차량이 제출하면 제출 현황·카드가 즉시 갱신
     const unsubSubs = core.observeSubmissionsOfBranchOnDate(branchId, viewDate, (list) => {
       if (token !== tabToken) { try { unsubSubs(); } catch {} return; }
       subs = list || [];
-      updateSummary();
-      updateBadge();
-      drawCards();
+      redrawAll();
     });
-    // v1.2.8: 푸시 수신 기록 실시간 구독 — 확인(앱 열기)·수신 시각 즉시 갱신 (지사 범위)
     const unsubReceipts = core.observePushReceiptsOfBranchOnDate(branchId, viewDate, (list) => {
       if (token !== tabToken) { try { unsubReceipts(); } catch {} return; }
       receipts = list || [];
       drawCards();
     });
-    // v1.2.26: 정기점검 3종 실시간 구독 — 관리자·차량이 점검 기록을 삭제/제출하면 차량 카드 정기점검 배지 즉시 갱신
     const unsubInsps = core.observeInspectionsForOverview(branchId, (list) => {
       if (token !== tabToken) { try { unsubInsps(); } catch {} return; }
       inspections = list || [];
-      rebuildInspByVehicle();
-      drawCards();
+      redrawAll();
     });
-    // v1.2.32: 오늘안전다짐 실시간 구독 — 차량이 다짐을 제출하면 접힘 카드 칩(주간 ✓ / 지각 / 미작성) 즉시 갱신
     const unsubPledges = core.observePledgesOfBranchOnDate(branchId, viewDate, (list) => {
       if (token !== tabToken) { try { unsubPledges(); } catch {} return; }
       pledges = list || [];
-      updateBadge();
-      drawKpi();
-      drawCards();
+      redrawAll();
     });
+    updateSummary();
+    applyManagerBadge(currentStats(), vehicles, pledges, viewDate);
     return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} try { unsubInsps(); } catch {} try { unsubPledges(); } catch {} };
   }
 
@@ -996,7 +1020,7 @@ export async function renderManager(root, { session, onLogout }) {
       clear(rootEl);
       const tNow = today();
       rootEl.appendChild(el("div", { class: "title", text: "요청 리스트" }));
-      rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜의 안전 알림 요청을 보여줍니다. ◀ 이전날 · 다음날 ▶ 또는 날짜를 눌러 다른 날짜의 요청도 확인하세요. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다." }));
+      rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜의 스케줄 발송 내역입니다. 예정은 [취소], 발송·놓침은 [삭제]할 수 있습니다." }));
       // ---- v1.2.15: 날짜 선택기 (◀ 이전날 · 날짜(달력) · 다음날 ▶ · 오늘) ----
       const dateIn = el("input", {
         type: "date", class: "input", value: state.date,

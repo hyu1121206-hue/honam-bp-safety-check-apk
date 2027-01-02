@@ -655,3 +655,18 @@ button.req-sub-row:focus-visible { outline: 2px solid var(--royal); outline-offs
 .noti-sum-line { font-size: 12px; font-weight: 800; color: #475569; margin-left: auto; margin-right: 6px; }
 .noti-collapsed-1line { display: flex; flex-wrap: wrap; gap: 6px; }
 .hist-filter { margin-bottom: 10px; }
+
+/* ================= v1.2.36: 현황 3탭(요약·안전체크·오늘안전다짐) · 발송 내역 2탭 · 정기점검 답변 말풍선 · 안전의식 ================= */
+.v-c-chips[hidden] { display: none !important; }
+.seg-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; background: #EEF2F7; border-radius: 12px; padding: 4px; }
+.seg-tab { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 10px 8px; border: 0; border-radius: 9px; background: transparent; color: #64748B; font-size: 13px; font-weight: 800; cursor: pointer; }
+.seg-tab.selected { background: #fff; color: #1D4ED8; box-shadow: 0 1px 4px rgba(9,32,73,.12); }
+.seg-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: #DC2626; color: #fff; font-size: 11px; font-weight: 900; line-height: 1; }
+.reply-bubble { padding: 9px 11px; border-radius: 11px; background: #EEF6FF; border: 1px solid #C9DCFA; }
+.reply-bubble-head { font-size: 11px; font-weight: 800; color: #1D4ED8; margin-bottom: 3px; }
+.reply-bubble-text { font-size: 13px; font-weight: 700; color: #0B1B3A; white-space: pre-wrap; line-height: 1.45; }
+.sc-awareness { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #F0F7FF; border: 1px solid #D6E6FB; font-size: 12px; font-weight: 800; color: #1D4ED8; line-height: 1.4; }
+.pledge-awareness { color: #1D4ED8; font-weight: 800; line-height: 1.4; }
+[data-admin-weather] { margin-bottom: 8px; }
+.kpi-inspect .kpi-sub { color: #047857; }
+.outdated-banner { border-color: #FDE3B5; background: #FFFBF2; }

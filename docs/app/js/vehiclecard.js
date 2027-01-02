@@ -221,6 +221,8 @@ export function buildVehicleCardSections(vehicle, {
   onResetDevice = null,
   // v1.2.31: 수동 [🔄 업데이트 알림 보내기] 요청자 표시(예: "남원BP소팀장 홍길동" · "본부 관리자 홍길동" · "마스터") — 넘길 때만 개별 버튼 표시
   requestedBy = null,
+  // v1.2.36: 정기점검 상세 모달의 관리자 답변 작성/수정에 쓸 로그인 세션
+  session = null,
 }) {
   const subs = submissions || [];
   const summary = vehicleCardSummary(vehicle, { branchId, date, schedules, submissions: subs, receipt, newsView, inspections });
@@ -267,6 +269,7 @@ export function buildVehicleCardSections(vehicle, {
       expanded = !expanded;
       setVehicleCardExpanded(vehicle.id, expanded);
       detail.hidden = !expanded;
+      if (row2) row2.hidden = !expanded;
       wrap.classList.toggle("expanded", expanded);
       toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
       toggleBtn.setAttribute("aria-label", `${vehicleTitle(vehicle)} ${expanded ? "상세 접기" : "상세 펼치기"}`);
@@ -301,7 +304,9 @@ export function buildVehicleCardSections(vehicle, {
   wrap.appendChild(row1);
 
   // ---- 2줄: 요약 칩 (정기점검 X/3 · 로그인 상태 · 뉴스 X/4(시청 시에만) · 권한 경고) ----
+  // v1.2.36: 접힘 상태엔 차량명+상태 점+회차 표시만 간결하게 — 보조 칩은 카드를 펼쳤을 때만 표시
   const row2 = el("div", { class: "v-c-chips" });
+  row2.hidden = !expanded;
   const inspCls = summary.inspIssue ? "pill-red" : (summary.inspTotal > 0 && summary.inspDone >= summary.inspTotal ? "pill-green" : "pill-gray");
   row2.appendChild(el("span", {
     class: `pill v-chip ${inspCls}`,
@@ -447,7 +452,7 @@ export function buildVehicleCardSections(vehicle, {
   inspSec.appendChild(el("div", { class: "v-section-head" }, [
     el("span", { class: "v-section-label", text: "정기점검" }),
   ]));
-  const inspRow = buildVehicleInspectionBadges(vehicle, inspections || [], { branchName });
+  const inspRow = buildVehicleInspectionBadges(vehicle, inspections || [], { branchName, session });
   inspRow.classList.add("v-grid3");
   inspSec.appendChild(inspRow);
   detail.appendChild(inspSec);

@@ -1445,6 +1445,19 @@ data class InspectionTypeDef(
 /** 점검표 원문 항목 (웹앱 INSPECTION_TYPES 와 100% 동일) */
 val INSPECTION_TYPES: List<InspectionTypeDef> = listOf(
     InspectionTypeDef(
+        key = "ladder", label = "사다리", menuLabel = "사다리 점검", icon = "🪜", period = "month",
+        items = listOf(
+            InspectionItemDef("bolts", "사다리를 구성하는 볼트, 고정나사는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("frame", "사다리 프레임, 발판은 닳거나 깨지지 않았는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("slip", "발판 미끄럼방지 부분은 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("bent", "사다리 프레임이나 발판은 구부러지지 않았는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("hinge", "사다리 안전장치(힌지/안전고리)는 잘 작동되는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("loose", "전체 부품이 느슨하고 흔들리지 않는가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("hingejoint", "경첩 이음쇠는 양호한가?", "choice", listOf("양호", "불량")),
+            InspectionItemDef("boardwear", "발판은 깨지거나 닳지 않았는가?", "choice", listOf("양호", "불량")),
+        ),
+    ),
+    InspectionTypeDef(
         key = "blackbox", label = "블랙박스", menuLabel = "블랙박스 점검", icon = "📹", period = "month",
         items = listOf(
             InspectionItemDef("type", "블랙박스 종류는 무엇인가?", "text", placeholder = "예: 스마트카로졸음", defaultValue = "스마트카로졸음"),
@@ -1458,19 +1471,6 @@ val INSPECTION_TYPES: List<InspectionTypeDef> = listOf(
             InspectionItemDef("sd", "예비 SD카드는 구비되어 있는가?", "choice", listOf("양호", "불량")),
             InspectionItemDef("update", "안전운전도우미 업데이트는 하였는가?", "choice", listOf("완료", "미완료")),
             InspectionItemDef("version", "안전운전도우미 버전 일자 작성", "text", placeholder = "예: 12월 14일"),
-        ),
-    ),
-    InspectionTypeDef(
-        key = "ladder", label = "사다리", menuLabel = "사다리 점검", icon = "🪜", period = "month",
-        items = listOf(
-            InspectionItemDef("bolts", "사다리를 구성하는 볼트, 고정나사는 양호한가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("frame", "사다리 프레임, 발판은 닳거나 깨지지 않았는가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("slip", "발판 미끄럼방지 부분은 양호한가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("bent", "사다리 프레임이나 발판은 구부러지지 않았는가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("hinge", "사다리 안전장치(힌지/안전고리)는 잘 작동되는가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("loose", "전체 부품이 느슨하고 흔들리지 않는가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("hingejoint", "경첩 이음쇠는 양호한가?", "choice", listOf("양호", "불량")),
-            InspectionItemDef("boardwear", "발판은 깨지거나 닳지 않았는가?", "choice", listOf("양호", "불량")),
         ),
     ),
     InspectionTypeDef(
@@ -1497,12 +1497,12 @@ object InspectionPeriod {
     fun quarterKey(date: LocalDate = kstNow()): String = "%04d-Q%d".format(date.year, (date.monthValue - 1) / 3 + 1)
     /** v1.2.10: 소화기 분기 점검 작성·업로드 가능 기간 — 1·4·7·10월 해당 월 전체(KST · 1일~말일) */
     fun isExtinguisherOpen(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS
-    /** v1.2.10: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월 1~2일(KST) */
-    fun isExtinguisherPopupDay(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && (date.dayOfMonth == 1 || date.dayOfMonth == 2)
+    /** v1.2.36: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월 1~10일(KST · 업로드할 때까지) */
+    fun isExtinguisherPopupDay(date: LocalDate = kstNow()): Boolean = date.monthValue in EXTINGUISHER_MONTHS && date.dayOfMonth in 1..10
     /** v1.2.19: 블랙박스 정기점검 미제출 자동 팝업 기간 — 매월 15일~말일(KST) · 작성·업로드는 매월 1일~말일 언제든 가능 */
     fun isBlackboxPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth >= 15
-    /** v1.2.13 / v1.2.19: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(사다리·소화기) + 매월 15일~말일(블랙박스) (KST) */
-    fun isMonthlyInspectionPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth == 1 || date.dayOfMonth == 2 || date.dayOfMonth >= 15
+    /** v1.2.36: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(사다리) + 1·4·7·10월 1~10일(소화기) + 매월 15일~말일(블랙박스) (KST) */
+    fun isMonthlyInspectionPopupDay(date: LocalDate = kstNow()): Boolean = date.dayOfMonth in 1..2 || date.dayOfMonth >= 15 || (date.monthValue in EXTINGUISHER_MONTHS && date.dayOfMonth in 1..10)
     /** 다음 분기 점검 기간 안내 (예: "4월(1~30일)" / "2027년 4월(1~30일)") — 해당 월 내내 작성 가능 */
     fun nextExtinguisherPeriodLabel(date: LocalDate = kstNow()): String {
         if (isExtinguisherOpen(date)) return "${date.monthValue}월 (진행 중)"
@@ -1549,6 +1549,10 @@ data class MonthlyInspection(
     val hasIssue: Boolean = false,
     val photos: List<String> = emptyList(),
     val inspectorName: String = "",
+    // v1.2.36: 관리자 답변(피드백) — 소팀장·본부·마스터만 수정 가능(차량은 규칙으로 차단)
+    val adminReply: String = "",
+    val adminReplyBy: String = "",
+    val adminReplyAtMs: Long = 0L,
 ) {
     val schema: InspectionTypeDef get() = inspectionTypeOf(type)
     /** 불량·미완료 항목 [{key,label,value}] */
@@ -1584,6 +1588,9 @@ data class MonthlyInspection(
                 hasIssue = doc.safeBool("hasIssue") ?: false,
                 photos = photos,
                 inspectorName = doc.safeString("inspectorName") ?: "",
+                adminReply = doc.safeString("adminReply") ?: "",
+                adminReplyBy = doc.safeString("adminReplyBy") ?: "",
+                adminReplyAtMs = doc.safeLong("adminReplyAtMs") ?: 0L,
             )
         }.getOrNull()
     }
@@ -1598,7 +1605,7 @@ fun List<MonthlyInspection>.inCurrentPeriod(type: String): List<MonthlyInspectio
 }
 
 /** v1.2.19: 팝업 내 블랙박스 항목 안내 문구(웹·Android 공통) */
-const val BLACKBOX_POPUP_NOTICE: String = "펌웨어 업데이트 확인 후 등록해 주세요 (이상 시 언제든 미리 등록 가능)"
+const val BLACKBOX_POPUP_NOTICE: String = "해당 월로 업데이트 후 업로드해 주세요 (펌웨어 업데이트 확인 후 등록 · 이상 시 언제든 미리 등록 가능)"
 
 /**
  * v1.2.13 / v1.2.19: 이번 달 통합 정기점검 팝업 대상(미제출 항목) — 웹 `pendingMonthlyInspectionTypes` 와 동일 규칙
@@ -1614,9 +1621,10 @@ fun List<MonthlyInspection>.pendingMonthlyInspectionTypes(date: LocalDate = Insp
         it.type == type && (if (type == "extinguisher") it.quarter == quarter else it.month == month)
     }
     val earlyPopupDay = date.dayOfMonth == 1 || date.dayOfMonth == 2
-    if (date.dayOfMonth >= 15 && !has("blackbox")) out.add("blackbox")
+    // v1.2.36: 탭 순서 사다리 → 블랙박스 → 소화기 · 소화기 팝업은 분기월 1~10일
     if (earlyPopupDay && !has("ladder")) out.add("ladder")
-    if (earlyPopupDay && date.monthValue in EXTINGUISHER_MONTHS && !has("extinguisher")) out.add("extinguisher")
+    if (date.dayOfMonth >= 15 && !has("blackbox")) out.add("blackbox")
+    if (InspectionPeriod.isExtinguisherPopupDay(date) && date.monthValue in EXTINGUISHER_MONTHS && !has("extinguisher")) out.add("extinguisher")
     return out
 }
 

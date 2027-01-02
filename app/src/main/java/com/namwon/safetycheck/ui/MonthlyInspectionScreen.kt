@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.namwon.safetycheck.data.Branch
@@ -107,6 +108,101 @@ private fun InspectionIssueBadge(insp: MonthlyInspection) {
     if (issues > 0) StatusPill("이상 ${issues}건", PillRedBg, PillRedFg) else StatusPill("양호", PillGreenBg, PillGreenFg)
 }
 
+/* ======================= v1.2.36: 정기점검 관리자 답변(피드백) ======================= */
+/** 답변이 있을 때만 깔끔한 말풍선 박스로 표시 (관리자·대원 공용) */
+@Composable
+fun InspectionReplyBubble(insp: MonthlyInspection, modifier: Modifier = Modifier) {
+    if (insp.adminReply.isBlank()) return
+    val meta = listOf(insp.adminReplyBy.ifBlank { "관리자" }, if (insp.adminReplyAtMs > 0L) TimeUtils.formatStamp(insp.adminReplyAtMs) else "").filter { it.isNotBlank() }.joinToString(" · ")
+    Surface(
+        color = Color(0xFFEEF6FF), shape = RoundedCornerShape(11.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFC9DCFA)),
+        modifier = modifier.fillMaxWidth().padding(top = 6.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+            Text("💬 관리자 답변 · $meta", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1D4ED8))
+            Spacer(Modifier.height(3.dp))
+            Text(insp.adminReply, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0B1B3A), lineHeight = 19.sp)
+        }
+    }
+}
+
+/** 관리자 답변 작성·수정·삭제 다이얼로그 — 소팀장·본부·마스터만 저장 가능(규칙이 서버에서도 강제) */
+@Composable
+fun InspectionReplyDialog(
+    repo: SafetyRepository,
+    session: Session,
+    insp: MonthlyInspection,
+    branchName: String = "",
+    onDismiss: () -> Unit,
+    onDone: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember(insp.id) { mutableStateOf(insp.adminReply) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    SafeDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = if (insp.adminReply.isNotBlank()) "정기점검 답변 수정" else "정기점검 답변 작성",
+        subtitle = listOf(branchName, inspectionCallsignLine(insp.callsign, insp.area), "${insp.date} ${insp.schema.menuLabel}").filter { it.isNotBlank() }.joinToString(" · "),
+        dismissable = !busy,
+        buttons = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (insp.adminReply.isNotBlank()) {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            if (busy) return@OutlinedButton
+                            busy = true; error = null
+                            scope.launch {
+                                val r = runCatching { repo.deleteInspectionReply(session, insp) }.getOrNull()
+                                busy = false
+                                if (r?.isSuccess == true) {
+                                    Toast.makeText(context, "답변을 삭제했습니다.", Toast.LENGTH_SHORT).show()
+                                    onDone?.invoke(); onDismiss()
+                                } else {
+                                    error = r?.exceptionOrNull()?.message ?: "답변을 삭제하지 못했습니다."
+                                }
+                            }
+                        },
+                    ) { Text("답변 삭제", color = PillRedFg, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(onClick = { if (!busy) onDismiss() }, enabled = !busy) { Text("취소") }
+                Button(
+                    enabled = !busy && text.isNotBlank(),
+                    onClick = {
+                        if (busy) return@Button
+                        busy = true; error = null
+                        scope.launch {
+                            val r = runCatching { repo.saveInspectionReply(session, insp, text) }.getOrNull()
+                            busy = false
+                            if (r?.isSuccess == true) {
+                                Toast.makeText(context, if (insp.adminReply.isNotBlank()) "답변을 수정했습니다." else "답변을 작성했습니다.", Toast.LENGTH_SHORT).show()
+                                onDone?.invoke(); onDismiss()
+                            } else {
+                                error = r?.exceptionOrNull()?.message ?: "답변을 저장하지 못했습니다."
+                            }
+                        }
+                    },
+                ) { Text(if (busy) "저장 중…" else "저장", fontWeight = FontWeight.Bold) }
+            }
+        },
+    ) {
+        OutlinedTextField(
+            value = text, onValueChange = { if (it.length <= 1000) text = it },
+            label = { Text("관리자 답변 (1000자 이내)") },
+            placeholder = { Text("점검 내용에 대한 답변·지시를 입력하세요") },
+            modifier = Modifier.fillMaxWidth(), minLines = 4,
+        )
+        if (error != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(error ?: "", color = PillRedFg, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 /** 점검 사진 확대 다이얼로그 — 다운로드(저장) · 공유 */
 @Composable
 fun InspectionPhotoDialog(insp: MonthlyInspection, index: Int, onDismiss: () -> Unit) {
@@ -160,8 +256,12 @@ fun InspectionDetailDialog(
     onDismiss: () -> Unit,
     onEdit: ((MonthlyInspection) -> Unit)? = null,
     onDelete: ((MonthlyInspection) -> Unit)? = null,
+    // v1.2.36: 관리자 답변 — 관리자 세션이 있으면 작성/수정 버튼 표시(차량은 말풍선만)
+    session: Session? = null,
+    repo: SafetyRepository? = null,
 ) {
     var photoTarget by remember { mutableStateOf<Pair<MonthlyInspection, Int>?>(null) }
+    var replyTarget by remember { mutableStateOf<MonthlyInspection?>(null) }
     val ctx = LocalContext.current
     val schemas = if (type != null) listOf(inspectionTypeOf(type)) else INSPECTION_TYPES
     // v1.2.18: SafeDialog — 제목·닫기 버튼 고정, 가운데 점검 상세만 스크롤
@@ -267,6 +367,14 @@ fun InspectionDetailDialog(
                                     }
                                 }
                             }
+                            // v1.2.36: 관리자 답변 말풍선 + (관리자면) 답변 작성/수정 버튼
+                            InspectionReplyBubble(insp)
+                            if (session != null && repo != null && session.role != Role.VEHICLE) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(onClick = { replyTarget = insp }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (insp.adminReply.isNotBlank()) "💬 답변 수정" else "💬 답변 작성", fontWeight = FontWeight.Bold)
+                                }
+                            }
                             if (onEdit != null) {
                                 Spacer(Modifier.height(8.dp))
                                 Button(onClick = { onEdit(insp) }, modifier = Modifier.fillMaxWidth()) { Text("내용 수정") }
@@ -283,6 +391,11 @@ fun InspectionDetailDialog(
                 }
     }
     photoTarget?.let { (insp, idx) -> InspectionPhotoDialog(insp, idx, onDismiss = { photoTarget = null }) }
+    replyTarget?.let { insp ->
+        if (session != null && repo != null) {
+            InspectionReplyDialog(repo = repo, session = session, insp = insp, branchName = branchName, onDismiss = { replyTarget = null })
+        }
+    }
 }
 
 /** v1.2.26: 정기점검 기록 [삭제] 확인 팝업 — 관리자(vehicleDelete=false) · 차량(vehicleDelete=true) 공용 (SafeDialog 안전 영역 준수) */
@@ -562,9 +675,9 @@ fun InspectionVehicleTab(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("${schema.icon} ${schema.menuLabel}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(
-            if (isExt) "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) · 차량용 소화기 점검표"
-            else if (type == "blackbox") "월 1회 정기점검 (매월 1~말일 작성 · 15일 이후 미제출 알림 팝업) · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)"
-            else "월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)",
+            if (isExt) "분기 점검 (1·4·7·10월) · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT["extinguisher"]} · 미제출 알림 팝업 1~10일 · 차량용 소화기 점검표"
+            else if (type == "blackbox") "월 1회 정기점검 · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT["blackbox"]} · 15일 이후 미제출 알림 팝업 · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)"
+            else "월 1회 정기점검 · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT["ladder"]} · 1~2일 미제출 알림 팝업 · ${schema.menuLabel} 점검표 (${schema.items.size}개 항목)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
@@ -667,6 +780,8 @@ fun InspectionVehicleTab(
                         style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold,
                         color = if (issues.isNotEmpty()) PillRedFg else PillGreenFg,
                     )
+                    // v1.2.36: 관리자 답변이 있으면 접힘 카드에도 말풍선 표시 (실시간 구독으로 즉시 반영)
+                    InspectionReplyBubble(insp)
                 } else {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(8.dp)) {
@@ -685,6 +800,8 @@ fun InspectionVehicleTab(
                         Spacer(Modifier.height(4.dp))
                         Text("기타: ${insp.notes}", style = MaterialTheme.typography.bodySmall)
                     }
+                    // v1.2.36: 관리자 답변 말풍선
+                    InspectionReplyBubble(insp)
                     if (insp.photos.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -753,7 +870,7 @@ private fun InspectionBanner(text: String, bg: Color, fg: Color) {
 /* ======================= 관리자: 점검 탭 (소팀장 · 본부 · 마스터 공용) ======================= */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: String? = null) {
+fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: String? = null, session: Session? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val schema = inspectionTypeOf(type)
@@ -770,6 +887,8 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
     // v1.2.26: [삭제] 확인 팝업 상태 — 삭제 성공 시 실시간 구독으로 목록·집계·차량 앱에 즉시 반영
     var deleteTarget by remember { mutableStateOf<MonthlyInspection?>(null) }
     var deleting by remember { mutableStateOf(false) }
+    // v1.2.36: 관리자 답변 작성/수정 다이얼로그 대상
+    var replyTarget by remember { mutableStateOf<MonthlyInspection?>(null) }
 
     LaunchedEffect(Unit) {
         runCatching {
@@ -840,8 +959,9 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                if (isQuarter) "분기 1회 정기점검(1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
-                else "월 1회 정기점검 기준 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다.",
+                if (isQuarter) "분기 점검 (1·4·7·10월) · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT["extinguisher"]} · 미제출 알림 팝업 1~10일 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
+                else if (type == "blackbox") "월 1회 정기점검 · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT["blackbox"]} · 미제출 알림 팝업 15일~말일 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다."
+                else "월 1회 정기점검 · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT["ladder"]} (매월 1~2일 미제출 알림 팝업) · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
@@ -945,9 +1065,17 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
                     } else {
                         Text("카드를 누르면 전체 항목·상세 보기", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    // v1.2.36: 관리자 답변 말풍선 + [답변 작성/수정] 버튼
+                    InspectionReplyBubble(insp)
                     // v1.2.26: 카드 우측 하단 [삭제] — 확인 팝업 후 삭제 (실시간 구독으로 목록·집계 즉시 갱신)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        if (session != null && session.role != Role.VEHICLE) {
+                            OutlinedButton(onClick = { replyTarget = insp }) {
+                                Text(if (insp.adminReply.isNotBlank()) "💬 답변 수정" else "💬 답변 작성", fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
                         OutlinedButton(onClick = { deleteTarget = insp }) { Text("삭제", color = PillRedFg, fontWeight = FontWeight.Bold) }
                     }
                 }
@@ -965,7 +1093,18 @@ fun InspectionAdminTab(repo: SafetyRepository, type: String, onlyBranchId: Strin
             type = type,
             onDismiss = { detailTarget = null; detailVehicleId = null },
             onDelete = { insp -> detailTarget = null; detailVehicleId = null; deleteTarget = insp },
+            session = session, repo = repo,
         )
+    }
+    // v1.2.36: 관리자 답변 작성/수정 다이얼로그
+    replyTarget?.let { target ->
+        if (session != null) {
+            InspectionReplyDialog(
+                repo = repo, session = session, insp = target,
+                branchName = scopeBranches.firstOrNull { it.id == target.branchId }?.displayTeamName ?: "",
+                onDismiss = { replyTarget = null },
+            )
+        }
     }
     // v1.2.26: 삭제 확인 팝업
     deleteTarget?.let { target ->
@@ -1012,6 +1151,9 @@ fun VehicleInspectionBadges(
     onOpenDetail: ((String) -> Unit)? = null,
     // v1.2.8: 현황 카드 정기점검 구역 — 3등분 그리드(가로 꽉 채움)
     fillWidth: Boolean = false,
+    // v1.2.36: 관리자 답변 작성/수정 — 관리자 화면에서 세션을 넘기면 상세 모달에서 편집 가능
+    session: Session? = null,
+    repo: SafetyRepository? = null,
 ) {
     var detailType by remember { mutableStateOf<String?>(null) }
     Row(
@@ -1045,6 +1187,7 @@ fun VehicleInspectionBadges(
             branchName = branchName, callsign = vehicle.callsign, area = vehicle.area,
             inspections = vehicleInspections, type = type,
             onDismiss = { detailType = null },
+            session = session, repo = repo,
         )
     }
 }

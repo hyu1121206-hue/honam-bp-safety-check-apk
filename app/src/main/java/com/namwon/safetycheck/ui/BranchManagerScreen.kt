@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.namwon.safetycheck.data.Branch
 import com.namwon.safetycheck.data.BUILT_IN_SAFETY_TEMPLATES
 import com.namwon.safetycheck.data.CheckSubmission
@@ -88,6 +90,10 @@ import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGE_LENGTH
 import com.namwon.safetycheck.data.MAX_SAFETY_MESSAGES
 import com.namwon.safetycheck.data.NewsView
 import com.namwon.safetycheck.data.MonthlyInspection
+import com.namwon.safetycheck.data.INSPECTION_TYPES
+import com.namwon.safetycheck.data.inCurrentPeriod
+import com.namwon.safetycheck.data.inspectionStatusOf
+import com.namwon.safetycheck.data.QueryCache
 import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.Role
@@ -129,11 +135,13 @@ fun BranchManagerScreen(
     val branchId = session.branchId
     var branch by remember { mutableStateOf<Branch?>(null) }
     // v1.2.27: 하단 내비 5탭(현황·알림·점검·뉴스·관리) + 상단 세부 탭 — 세부 탭은 문자열 key 로 관리
-    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "today") }
-    // v1.2.35: 알림 > 발송 내역 필터 칩 ("all" 전체 | "requests" 점검 요청 | "urgent" 긴급 결과)
-    var historyFilter by remember { mutableStateOf("all") }
+    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "summary") }
+    // v1.2.36: 알림 > 발송 내역 2탭 ("requests" 스케줄 발송 | "urgent" 긴급 발송)
+    var historyFilter by remember { mutableStateOf("requests") }
+    // v1.2.36: 현황 > 안전체크 필터 칩 ("all" 전체 | "unsubmitted" 미제출 | "done" 완료)
+    var checkFilter by remember { mutableStateOf("all") }
     var lastSub by remember {
-        mutableStateOf(mapOf("status" to "today", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "security"))
+        mutableStateOf(mapOf("status" to "summary", "alert" to "schedule", "inspect" to "ladder", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "security"))
     }
     var showGuide by remember { mutableStateOf(false) }
     // v1.0.6: 내 PIN 변경 다이얼로그 / 재승인 팝업 닫기 상태
@@ -214,9 +222,9 @@ fun BranchManagerScreen(
     // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
     // v1.2.35: 메뉴 정리 — 현황(오늘 현황·오늘안전다짐) / 알림(스케줄·긴급 발송·발송 내역) / 관리(차량 관리·보안 잠금)
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("today", "오늘 현황"), SubTabItem("pledges", "오늘안전다짐"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("summary", "요약"), SubTabItem("check", "안전체크"), SubTabItem("pledges", "오늘안전다짐"))),
         NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("history", "발송 내역"))),
-        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
+        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("ladder", "사다리 점검"), SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
         NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("vehicles", "차량 관리"), SubTabItem("security", "보안 잠금"))),
     )
@@ -254,7 +262,18 @@ fun BranchManagerScreen(
             modifier = Modifier.fillMaxSize().padding(inner),
         ) {
             when (sub) {
-                "today" -> BranchTodayTab(repo, branchId, b, onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") }, onOpenNews = { sub = "news"; lastSub = lastSub + ("news" to "news") })
+                "summary" -> BranchTodayTab(
+                    repo, branchId, b, session, mode = "summary",
+                    onOpenCheck = { checkFilter = "unsubmitted"; sub = "check"; lastSub = lastSub + ("status" to "check") },
+                    onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") },
+                    onOpenNews = { sub = "news"; lastSub = lastSub + ("news" to "news") },
+                    onOpenInspect = { sub = "ladder"; lastSub = lastSub + ("inspect" to "ladder") },
+                )
+                "check" -> BranchTodayTab(
+                    repo, branchId, b, session, mode = "check", checkFilter = checkFilter,
+                    onFilterChange = { checkFilter = it },
+                    onOpenNews = { sub = "news"; lastSub = lastSub + ("news" to "news") },
+                )
                 "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = branchId, branch = b)
                 "schedule" -> BranchScheduleTab(repo, branchId, onGoRequests = { historyFilter = "requests"; sub = "history"; lastSub = lastSub + ("alert" to "history") })
                 "requests" -> BranchRequestListTab(repo, branchId, branchName = b.displayTeamName)
@@ -262,9 +281,9 @@ fun BranchManagerScreen(
                 "urgentResults" -> UrgentResultsTab(repo, session, onlyBranchId = branchId)
                 "history" -> DispatchHistoryTab(repo, session, branchId, b.displayTeamName, historyFilter) { historyFilter = it }
                 "vehicles" -> BranchVehiclesTab(repo, branchId)
-                "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId)
-                "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId)
-                "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId)
+                "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = branchId, session = session)
+                "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = branchId, session = session)
+                "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = branchId, session = session)
                 "news" -> NewsPreviewTab(repo)
                 "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
                 else -> SecurityBlocksTab(repo, session)
@@ -554,7 +573,19 @@ private data class BranchTodayLoad(
 )
 
 @Composable
-private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Branch, onOpenPledges: () -> Unit = {}, onOpenNews: () -> Unit = {}) {
+private fun BranchTodayTab(
+    repo: SafetyRepository,
+    branchId: String,
+    branch: Branch,
+    session: Session,
+    mode: String = "check", // v1.2.36: "summary" 요약 | "check" 안전체크
+    checkFilter: String = "all", // "all" 전체 | "unsubmitted" 미제출 | "done" 완료
+    onFilterChange: (String) -> Unit = {},
+    onOpenCheck: () -> Unit = {},
+    onOpenPledges: () -> Unit = {},
+    onOpenNews: () -> Unit = {},
+    onOpenInspect: () -> Unit = {},
+) {
     val context = LocalContext.current
     val today = TimeUtils.today()
     // v1.2.29: 날짜 선택기(◀ 이전날 · 날짜 · 다음날 ▶)에서 고른 날짜 — 상단 제출 현황·알림·차량 카드·엑셀(CSV) 이 모두 이 날짜 기준
@@ -688,6 +719,12 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     val sortedVehicles = vehicles.sortedWith(compareBy({ !it.joinCompleted }, { it.callsign }))
     // v1.2.33: 접힘 차량 카드 주간/야간 오늘안전다짐 칩
     val pledgeMap = SafetyPledgeRules.mapPledges(pledges)
+    // v1.2.36: 이달 정기점검(3종) 완료 차량 수 — 이미 불러온 inspections 재사용(추가 읽기 0)
+    val inspectionDoneCount = vehicles.count { v ->
+        val mine = inspections.filter { it.vehicleId == v.id }
+        INSPECTION_TYPES.all { t -> inspectionStatusOf(mine.inCurrentPeriod(t.key)) == "done" }
+    }
+    val unsubmittedVehicleCount = vehicles.count { v -> roundStatusSummary(roundsByVehicle[v.id] ?: emptyList()).unsubmitted > 0 }
 
     Column(
         Modifier
@@ -697,12 +734,12 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                TimeUtils.dayLabel(viewDate) + " 현황",
+                TimeUtils.dayLabel(viewDate) + (if (mode == "summary") " 요약" else " 안전체크"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { reloadKey++ }) { Icon(Icons.Default.Refresh, contentDescription = "새로고침") }
+            IconButton(onClick = { QueryCache.clear(); reloadKey++ }) { Icon(Icons.Default.Refresh, contentDescription = "새로고침") }
         }
         MessageBanner(message)
         MessageBanner(info, isError = false)
@@ -711,8 +748,8 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             Spacer(Modifier.height(6.dp))
         }
 
-        // v1.2.35: 심플 배치 — 상단 핵심 숫자 KPI 3칸 (체크 X/Y · 다짐 X/Y · 구버전 N대) — 탭 시 바로 이동/알림 발송
-        run {
+        if (mode == "summary") {
+            // ---- v1.2.36: 현황 > 요약 — KPI 3칸(안전체크 · 안전다짐 · 정기점검) + 날씨 1줄 + 오늘의 알림 + 오늘의 안전문화 ----
             val nowRound = SafetyPledgeRules.roundAt(System.currentTimeMillis())
             val shifts = if (viewDate == today && nowRound.shiftDate == viewDate) listOf(nowRound.shift) else listOf("day", "night")
             var pDone = 0
@@ -723,177 +760,190 @@ private fun BranchTodayTab(repo: SafetyRepository, branchId: String, branch: Bra
             }
             ManagerKpiRow(
                 checkDone = done, checkTotal = targetTotal, pledgeDone = pDone, pledgeTotal = pTotal,
-                outdatedCount = outdatedVehicles.size,
-                onCheck = {},
+                inspectDone = inspectionDoneCount, inspectTotal = vehicles.size,
+                onCheck = onOpenCheck,
                 onPledge = onOpenPledges,
-                onUpdate = { if (outdatedVehicles.isNotEmpty()) showUpdateConfirm = true else info = "모든 차량이 최신 버전입니다." },
+                onInspect = onOpenInspect,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-        }
-
-        // 알림 + 안전 문구 — v1.2.31: 기본 접힘 아코디언(회차별 1줄 요약 · 누르면 발송 대상·안전 문구 전체 펼침)
-        TodayNoticeAccordion(
-            schedules = scs,
-            vehicles = vehicles,
-            title = if (viewDate == today) "오늘의 알림" else TimeUtils.dateTitle(viewDate) + "의 알림",
-            isToday = viewDate == today,
-            stateKey = "branch:$branchId:$viewDate",
-        )
-
-        // v1.2.35: 오늘의 안전문화 컴팩트 카드 (주간/야간 작성 시간 · 이달 정기점검 · 한 줄 슬로건 · 뉴스 확인→)
-        Spacer(Modifier.height(8.dp))
-        SafetyCultureCard(compact = true, onGoNews = onOpenNews)
-
-        // v1.2.31: 구버전 전체 업데이트 알림 일괄 버튼 (소팀장 · 자기 지사 구버전 차량만)
-        if (outdatedVehicles.isNotEmpty()) {
+            // 구버전 N대 — 1대 이상 있을 때만 얇은 1줄 배너 (0대면 완전히 숨김)
+            OutdatedOneLineBanner(
+                count = outdatedVehicles.size,
+                onSend = { showUpdateConfirm = true },
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            // v1.2.36(추가): 오늘 날씨 1줄 카드 — 대원 홈과 동일한 기존 GPS 날씨 모듈 재사용
+            val weather = rememberWeatherState()
+            var showWeatherDetail by remember { mutableStateOf(false) }
+            WeatherOneLineCard(state = weather, onOpenDetail = { showWeatherDetail = true }, modifier = Modifier.padding(bottom = 8.dp))
+            if (showWeatherDetail) WeatherDetailDialog(state = weather, onDismiss = { showWeatherDetail = false })
+            Spacer(Modifier.height(2.dp))
+            // 오늘의 알림 — 기본 1줄 접힘
+            TodayNoticeAccordion(
+                schedules = scs,
+                vehicles = vehicles,
+                title = if (viewDate == today) "오늘의 알림" else TimeUtils.dateTitle(viewDate) + "의 알림",
+                isToday = viewDate == today,
+                stateKey = "branch:$branchId:$viewDate",
+            )
+            Spacer(Modifier.height(8.dp))
+            // 오늘의 안전문화 컴팩트 카드
+            SafetyCultureCard(compact = true, onGoNews = onOpenNews)
+        } else {
+            // ---- v1.2.36: 현황 > 안전체크 — 날짜 · 엑셀(CSV) · 필터 칩(미제출/완료/전체) · 깔끔한 접힘 차량 카드 ----
             Spacer(Modifier.height(8.dp))
             SectionCard {
-                Text("구버전 차량 ${outdatedVehicles.size}대", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = PillAmberFg)
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(onClick = { showUpdateConfirm = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("🔄 구버전 전체 업데이트 알림 (${outdatedVehicles.size}대)", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-        SectionCard {
-            Text(
-                (if (viewDate == today) "오늘 제출 현황" else TimeUtils.dateTitle(viewDate) + " 제출 현황") +
-                    "  $done/$targetTotal" + (if (noAlarm > 0) " · 발송 알림 없음 ${noAlarm}대" else ""),
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { if (targetTotal == 0) 0f else done.toFloat() / targetTotal },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "가입 완료 ${vehicles.count { it.joinCompleted }}대 · 미가입 ${vehicles.count { !it.joinCompleted }}대",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                WeatherChip(text = "일별 엑셀", selected = csvMode == "daily", onClick = { csvMode = "daily"; csvError = null })
-                WeatherChip(text = "월별 엑셀", selected = csvMode == "monthly", onClick = { csvMode = "monthly"; csvError = null })
-            }
-            Spacer(Modifier.height(6.dp))
-            if (csvMode == "daily") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { viewDate = TimeUtils.minusDay(viewDate); csvError = null }) { Text("◀ 이전날") }
-                    Text(
-                        TimeUtils.dayLabel(viewDate),
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    OutlinedButton(onClick = { if (viewDate < today) viewDate = TimeUtils.plusDays(viewDate, 1); csvError = null }, enabled = viewDate < today) { Text("다음날 ▶") }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { viewDate = TimeUtils.plusMonths(viewDate, -1); csvError = null }) { Text("◀ 이전 달") }
-                    Text(
-                        TimeUtils.monthLabel(viewDate),
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    OutlinedButton(
-                        onClick = { if (TimeUtils.monthKey(viewDate) < TimeUtils.monthKey(today)) viewDate = TimeUtils.plusMonths(viewDate, 1); csvError = null },
-                        enabled = TimeUtils.monthKey(viewDate) < TimeUtils.monthKey(today),
-                    ) { Text("다음 달 ▶") }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(
-                enabled = !csvBusy,
-                onClick = {
-                    val monthly = csvMode == "monthly"
-                    val dates = if (monthly) {
-                        TimeUtils.daysOfMonth(viewDate).filter { it <= today }
-                    } else listOf(viewDate)
-                    if (dates.isEmpty()) {
-                        csvError = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."
-                        return@OutlinedButton
-                    }
-                    csvBusy = true
-                    csvError = null
-                    scope.launch {
-                        runCatching {
-                            val bList = listOf(branch)
-                            val data = coroutineScope {
-                                dates.map { d -> async { d to repo.loadCsvDayData(d, bList, onlyBranchId = branchId) } }.awaitAll().toMap()
-                            }
-                            val csv = CsvExporter.buildPeriodCsv(dates, bList, vehicles, data)
-                            val key = if (monthly) TimeUtils.monthKey(viewDate) else viewDate
-                            CsvExporter.shareCsv(context, CsvExporter.periodFileName(branch, key), csv)
-                        }.onFailure { csvError = it.message ?: "CSV를 만들지 못했습니다." }
-                        csvBusy = false
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
                 Text(
-                    when {
-                        csvBusy -> "엑셀(CSV) 만드는 중…"
-                        csvMode == "monthly" -> "${TimeUtils.monthLabel(viewDate)} 월별 엑셀(CSV) 다운로드"
-                        else -> "$viewDate 일별 엑셀(CSV) 다운로드"
-                    } + " · " + CsvExporter.branchDisplayName(branch)
+                    (if (viewDate == today) "오늘 제출 현황" else TimeUtils.dateTitle(viewDate) + " 제출 현황") +
+                        "  $done/$targetTotal" + (if (noAlarm > 0) " · 발송 알림 없음 ${noAlarm}대" else ""),
+                    fontWeight = FontWeight.Bold,
                 )
-            }
-            MessageBanner(csvError)
-        }
-
-        if (!loading && vehicles.isEmpty()) {
-            EmptyHint("등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요.")
-        }
-
-        // v1.2.21: 컴팩트 아코디언 — 기본 접힘(요약 2줄) · [전체 펼치기]/[전체 접기]
-        if (sortedVehicles.isNotEmpty()) {
-            val allExpanded = sortedVehicles.all { it.id in expandedVehicleIds }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { if (targetTotal == 0) 0f else done.toFloat() / targetTotal },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "차량 카드 — 접힌 요약 · ▼ 누르면 상세",
+                    "가입 완료 ${vehicles.count { it.joinCompleted }}대 · 미가입 ${vehicles.count { !it.joinCompleted }}대",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
                 )
-                OutlinedButton(onClick = {
-                    expandedVehicleIds = if (allExpanded) emptySet() else sortedVehicles.map { it.id }.toSet()
-                }) { Text(if (allExpanded) "전체 접기" else "전체 펼치기") }
-            }
-        }
-
-        sortedVehicles.forEach { v ->
-            Spacer(Modifier.height(8.dp))
-            SectionCard {
-                // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
-                // v1.2.21: 기본 접힘(컴팩트) · ▼/▲ 토글로 상세 펼침
-                VehicleCardSections(
-                    repo = repo,
-                    branchId = branchId,
-                    date = viewDate,
-                    branchName = branch.displayTeamName,
-                    vehicle = v,
-                    schedules = scs,
-                    submissions = subsByVehicle[v.id] ?: emptyList(),
-                    receipt = receiptByVehicle[v.id],
-                    newsView = newsViewByVehicle[v.id],
-                    inspections = inspections.filter { it.vehicleId == v.id },
-                    onLoginLog = { logTarget = v },
-                    onPhotoZoom = { zoomPhoto = it },
-                    expanded = v.id in expandedVehicleIds,
-                    onToggle = {
-                        expandedVehicleIds = if (v.id in expandedVehicleIds) expandedVehicleIds - v.id else expandedVehicleIds + v.id
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WeatherChip(text = "일별 엑셀", selected = csvMode == "daily", onClick = { csvMode = "daily"; csvError = null })
+                    WeatherChip(text = "월별 엑셀", selected = csvMode == "monthly", onClick = { csvMode = "monthly"; csvError = null })
+                }
+                Spacer(Modifier.height(6.dp))
+                if (csvMode == "daily") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { viewDate = TimeUtils.minusDay(viewDate); csvError = null }) { Text("◀ 이전날") }
+                        Text(
+                            TimeUtils.dayLabel(viewDate),
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        OutlinedButton(onClick = { if (viewDate < today) viewDate = TimeUtils.plusDays(viewDate, 1); csvError = null }, enabled = viewDate < today) { Text("다음날 ▶") }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { viewDate = TimeUtils.plusMonths(viewDate, -1); csvError = null }) { Text("◀ 이전 달") }
+                        Text(
+                            TimeUtils.monthLabel(viewDate),
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        OutlinedButton(
+                            onClick = { if (TimeUtils.monthKey(viewDate) < TimeUtils.monthKey(today)) viewDate = TimeUtils.plusMonths(viewDate, 1); csvError = null },
+                            enabled = TimeUtils.monthKey(viewDate) < TimeUtils.monthKey(today),
+                        ) { Text("다음 달 ▶") }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    enabled = !csvBusy,
+                    onClick = {
+                        val monthly = csvMode == "monthly"
+                        val dates = if (monthly) {
+                            TimeUtils.daysOfMonth(viewDate).filter { it <= today }
+                        } else listOf(viewDate)
+                        if (dates.isEmpty()) {
+                            csvError = "아직 데이터가 없는 달입니다. [이전 달]을 눌러 지난달을 선택하세요."
+                            return@OutlinedButton
+                        }
+                        csvBusy = true
+                        csvError = null
+                        scope.launch {
+                            runCatching {
+                                val bList = listOf(branch)
+                                val data = coroutineScope {
+                                    dates.map { d -> async { d to repo.loadCsvDayData(d, bList, onlyBranchId = branchId) } }.awaitAll().toMap()
+                                }
+                                val csv = CsvExporter.buildPeriodCsv(dates, bList, vehicles, data)
+                                val key = if (monthly) TimeUtils.monthKey(viewDate) else viewDate
+                                CsvExporter.shareCsv(context, CsvExporter.periodFileName(branch, key), csv)
+                            }.onFailure { csvError = it.message ?: "CSV를 만들지 못했습니다." }
+                            csvBusy = false
+                        }
                     },
-                    onReloginNotice = { ok, text -> info = text; message = null },
-                    // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 소팀장 요청자 표시
-                    requestedBy = requestedBy,
-                    // v1.2.33: 접힘 카드 주간/야간 다짐 칩
-                    pledges = SafetyPledgeRules.pledgesForVehicleDay(pledgeMap, branchId, v.id, viewDate),
-                )
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        when {
+                            csvBusy -> "엑셀(CSV) 만드는 중…"
+                            csvMode == "monthly" -> "${TimeUtils.monthLabel(viewDate)} 월별 엑셀(CSV) 다운로드"
+                            else -> "$viewDate 일별 엑셀(CSV) 다운로드"
+                        } + " · " + CsvExporter.branchDisplayName(branch)
+                    )
+                }
+                MessageBanner(csvError)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            // 필터 칩: 미제출 N · 완료 N · 전체 N
+            val filterList = listOf("unsubmitted" to "미제출 $unsubmittedVehicleCount", "done" to "완료 $done", "all" to "전체 ${vehicles.size}")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                filterList.forEach { (k, label) ->
+                    WeatherChip(text = label, selected = checkFilter == k, onClick = { onFilterChange(k) })
+                }
+            }
+
+            if (!loading && vehicles.isEmpty()) {
+                EmptyHint("등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요.")
+            }
+            val checkVehicles = sortedVehicles.filter { v ->
+                val rr = roundsByVehicle[v.id] ?: emptyList()
+                val st = roundStatusSummary(rr)
+                when (checkFilter) {
+                    "unsubmitted" -> st.unsubmitted > 0
+                    "done" -> rr.isNotEmpty() && st.unsubmitted == 0 && st.submittedAny > 0
+                    else -> true
+                }
+            }
+            if (checkVehicles.isNotEmpty()) {
+                val allExpanded = checkVehicles.all { it.id in expandedVehicleIds }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(
+                        "차량 카드 — 접힌 요약 · ▼ 누르면 상세",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = {
+                        expandedVehicleIds = if (allExpanded) emptySet() else checkVehicles.map { it.id }.toSet()
+                    }) { Text(if (allExpanded) "전체 접기" else "전체 펼치기") }
+                }
+            } else if (!loading && vehicles.isNotEmpty()) {
+                EmptyHint(if (checkFilter == "unsubmitted") "미제출 차량이 없습니다." else "완료된 차량이 없습니다.")
+            }
+            checkVehicles.forEach { v ->
+                Spacer(Modifier.height(8.dp))
+                SectionCard {
+                    VehicleCardSections(
+                        repo = repo,
+                        branchId = branchId,
+                        date = viewDate,
+                        branchName = branch.displayTeamName,
+                        vehicle = v,
+                        schedules = scs,
+                        submissions = subsByVehicle[v.id] ?: emptyList(),
+                        receipt = receiptByVehicle[v.id],
+                        newsView = newsViewByVehicle[v.id],
+                        inspections = inspections.filter { it.vehicleId == v.id },
+                        onLoginLog = { logTarget = v },
+                        onPhotoZoom = { zoomPhoto = it },
+                        expanded = v.id in expandedVehicleIds,
+                        onToggle = {
+                            expandedVehicleIds = if (v.id in expandedVehicleIds) expandedVehicleIds - v.id else expandedVehicleIds + v.id
+                        },
+                        onReloginNotice = { ok, text -> info = text; message = null },
+                        requestedBy = requestedBy,
+                        pledges = SafetyPledgeRules.pledgesForVehicleDay(pledgeMap, branchId, v.id, viewDate),
+                        session = session,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1404,7 +1454,7 @@ private fun BranchScheduleTab(repo: SafetyRepository, branchId: String, onGoRequ
 //   - 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제] (확인 팝업)
 //   - daily_schedules 실시간 구독(addSnapshotListener)으로 등록·취소·삭제 즉시 반영
 // =====================================================================
-/** v1.2.35: 알림 > 발송 내역 — [요청 리스트]와 [즉시발송처리 결과]를 상단 필터 칩(전체/점검 요청/긴급 결과)으로 통합 */
+/** v1.2.36: 알림 > 발송 내역 — [스케줄 발송] | [긴급 발송] 2탭(세그먼트) + 긴급 발송 미확인 숫자 배지 */
 @Composable
 private fun DispatchHistoryTab(
     repo: SafetyRepository,
@@ -1414,22 +1464,39 @@ private fun DispatchHistoryTab(
     filter: String,
     onFilterChange: (String) -> Unit,
 ) {
+    var pendingUrgent by remember { mutableIntStateOf(0) }
+    LaunchedEffect(branchId) {
+        runCatching {
+            repo.observeUrgentMessagesForManager(TimeUtils.today(), branchId).collect { list ->
+                pendingUrgent = list.filter { !it.deleted }.sumOf { maxOf(0, it.totalCount - it.ackedCount) }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("all" to "전체", "requests" to "점검 요청", "urgent" to "긴급 결과").forEach { (k, label) ->
-                WeatherChip(text = label, selected = filter == k, onClick = { onFilterChange(k) })
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFEEF2F7)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("requests" to "스케줄 발송", "urgent" to "긴급 발송").forEach { (k, label) ->
+                val sel = filter == k
+                Row(
+                    Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
+                        .background(if (sel) Color.White else Color.Transparent)
+                        .clickable { onFilterChange(k) }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold, color = if (sel) Color(0xFF1D4ED8) else Color(0xFF64748B), fontSize = 13.sp)
+                    if (k == "urgent" && pendingUrgent > 0) {
+                        Spacer(Modifier.width(5.dp))
+                        Surface(color = Color(0xFFDC2626), contentColor = Color.White, shape = RoundedCornerShape(999.dp)) {
+                            Text("$pendingUrgent", modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
-        if (filter == "all" || filter == "requests") {
-            Text("점검 요청 · 안전 알림", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
+        if (filter == "requests") {
             BranchRequestListTab(repo, branchId, branchName = branchName, embedded = true)
-        }
-        if (filter == "all" || filter == "urgent") {
-            Spacer(Modifier.height(12.dp))
-            Text("긴급 발송 처리 결과", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
+        } else {
             UrgentResultsTab(repo, session, onlyBranchId = branchId, embedded = true)
         }
     }
@@ -1509,7 +1576,7 @@ private fun BranchRequestListTab(repo: SafetyRepository, branchId: String, branc
         Text("요청 리스트", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(2.dp))
         Text(
-            "선택한 날짜의 안전 알림 요청을 보여줍니다. ◀ 이전날 · 다음날 ▶ 또는 날짜를 눌러 다른 날짜의 요청도 확인하세요. 발송 전(예정) 예약은 [취소], 발송 완료·놓침 알림은 [삭제]로 지울 수 있습니다. 목록은 실시간으로 갱신됩니다.",
+            "선택한 날짜의 스케줄 발송 내역입니다. 예정은 [취소], 발송·놓침은 [삭제]할 수 있습니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

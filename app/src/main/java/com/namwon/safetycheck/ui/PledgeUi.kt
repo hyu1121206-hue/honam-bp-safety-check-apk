@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,6 +86,9 @@ fun PledgeNoticeCard(onOpen: () -> Unit, modifier: Modifier = Modifier) {
                 Text("내역 보기 →", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
+        Spacer(Modifier.height(6.dp))
+        // v1.2.36: 대원 안전의식 문구
+        Text("💪 ${com.namwon.safetycheck.data.SafetyCulture.AWARENESS_TEXT}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1D4ED8))
     }
 }
 
@@ -196,6 +200,14 @@ fun PledgeGateScreen(
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold,
                     color = if (late) PillOrangeFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                // v1.2.36: 대원 안전의식 문구
+                Text(
+                    "💪 ${com.namwon.safetycheck.data.SafetyCulture.AWARENESS_TEXT}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF1D4ED8),
                 )
             }
 

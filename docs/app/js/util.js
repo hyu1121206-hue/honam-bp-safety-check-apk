@@ -667,8 +667,8 @@ export function inspectionPhotoFileName(insp, index) {
   const key = sanitizeFileName(`${insp && insp.callsign ? insp.callsign : "차량"}_${String((insp && insp.date) || "").replace(/-/g, "")}_${insp ? insp.type : ""}_${index + 1}`);
   return `정기점검_${key}.jpg`;
 }
-/* ---------------- v1.2.0 / v1.2.10: 소화기 분기 점검 기간 (KST 1·4·7·10월) ----------------
-   v1.2.10: ① 작성·업로드 가능 기간 = 1·4·7·10월 해당 월 전체(1일~말일) · ② 미제출 자동 팝업 기간 = 1~2일 로 분리 */
+/* ---------------- v1.2.0 / v1.2.10 / v1.2.36: 소화기 분기 점검 기간 (KST 1·4·7·10월) ----------------
+   v1.2.36: ① 작성·업로드 가능 기간 = 1·4·7·10월 해당 월 전체(1일~말일) · ② 미제출 자동 팝업 기간 = 1~10일(업로드할 때까지) */
 /** KST(UTC+9) 기준 연·월·일 — 기기 시간대와 무관하게 한국 시간으로 판단 */
 export function kstParts(d = new Date()) {
   const t = new Date(d.getTime() + 9 * 3600 * 1000);
@@ -680,28 +680,29 @@ export function isExtinguisherOpen(d = new Date()) {
   const p = kstParts(d);
   return EXTINGUISHER_MONTHS.includes(p.m);
 }
-/** v1.2.10: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월의 1일~2일(KST) */
+/** v1.2.36: 소화기 분기 점검 미제출 자동 팝업 기간 — 1·4·7·10월의 1일~10일(KST · 업로드할 때까지) */
 export function isExtinguisherPopupDay(d = new Date()) {
   const p = kstParts(d);
-  return EXTINGUISHER_MONTHS.includes(p.m) && (p.d === 1 || p.d === 2);
+  return EXTINGUISHER_MONTHS.includes(p.m) && p.d >= 1 && p.d <= 10;
 }
-/** (이전 이름 호환) isExtinguisherActive = 미제출 자동 팝업 기간 (1·4·7·10월 1~2일) */
+/** (이전 이름 호환) isExtinguisherActive = 미제출 자동 팝업 기간 (1·4·7·10월 1~10일) */
 export function isExtinguisherActive(d = new Date()) { return isExtinguisherPopupDay(d); }
 /** v1.2.19: 블랙박스 정기점검 미제출 자동 팝업 기간 — 매월 15일~말일(KST) · 작성·업로드는 매월 1일~말일 언제든 가능 */
 export function isBlackboxPopupDay(d = new Date()) {
   return kstParts(d).d >= 15;
 }
-/** v1.2.13 / v1.2.19: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(사다리·소화기) + 매월 15일~말일(블랙박스) (KST) */
+/** v1.2.13 / v1.2.19 / v1.2.36: 정기점검 통합 미제출 알림 팝업 기간 — 매월 1~2일(사다리) + 1·4·7·10월 1~10일(소화기) + 매월 15일~말일(블랙박스) (KST) */
 export function isMonthlyInspectionPopupDay(d = new Date()) {
   const p = kstParts(d);
-  return p.d === 1 || p.d === 2 || p.d >= 15;
+  return p.d === 1 || p.d === 2 || p.d >= 15 || (EXTINGUISHER_MONTHS.includes(p.m) && p.d >= 1 && p.d <= 10);
 }
-/** v1.2.19: 팝업 내 블랙박스 항목 안내 문구(웹·Android 공통) */
-export const BLACKBOX_POPUP_NOTICE = "펌웨어 업데이트 확인 후 등록해 주세요 (이상 시 언제든 미리 등록 가능)";
-/** v1.2.13 / v1.2.19: 이번 달 통합 팝업 대상(미제출 항목)
- *  - 매월 1~2일: 사다리(해당 월 미제출) + 1·4·7·10월만 소화기(해당 분기 미제출)
- *  - 매월 15일~말일: 블랙박스(해당 월 미제출 · 펌웨어 업데이트 확인 후 등록 안내 · 이상 시 언제든 미리 등록 가능)
- *  - 그 외 날짜(3~14일): 팝업 없음 */
+/** v1.2.19: 팝업 내 블랙박스 항목 안내 문구(웹·Android 공통) — 해당 월로 업데이트 후 업로드 */
+export const BLACKBOX_POPUP_NOTICE = "해당 월로 업데이트 후 업로드해 주세요 (펌웨어 업데이트 확인 후 등록 · 이상 시 언제든 미리 등록 가능)";
+/** v1.2.13 / v1.2.19 / v1.2.36: 이번 달 통합 팝업 대상(미제출 항목) — 탭 순서 사다리 → 블랙박스 → 소화기
+ *  - 매월 1~2일: 사다리(해당 월 미제출 · 월 1회)
+ *  - 매월 15일~말일: 블랙박스(해당 월 미제출 · 월 1회 · 해당 월로 업데이트 후 업로드)
+ *  - 1·4·7·10월 1~10일: 소화기(해당 분기 미제출 · 분기 점검 · 내용연한 + 게이지 녹색 확인)
+ *  - 그 외 날짜: 팝업 없음 */
 export function pendingMonthlyInspectionTypes(inspections, d = new Date()) {
   const list = Array.isArray(inspections) ? inspections : [];
   const p = kstParts(d);
@@ -710,9 +711,9 @@ export function pendingMonthlyInspectionTypes(inspections, d = new Date()) {
   const has = (type) => list.some((i) => i && i.type === type && (type === "extinguisher" ? i.quarter === q : i.month === month));
   const out = [];
   const earlyPopupDay = p.d === 1 || p.d === 2;
-  if (isBlackboxPopupDay(d) && !has("blackbox")) out.push("blackbox");
   if (earlyPopupDay && !has("ladder")) out.push("ladder");
-  if (earlyPopupDay && EXTINGUISHER_MONTHS.includes(p.m) && !has("extinguisher")) out.push("extinguisher");
+  if (isBlackboxPopupDay(d) && !has("blackbox")) out.push("blackbox");
+  if (isExtinguisherPopupDay(d) && EXTINGUISHER_MONTHS.includes(p.m) && !has("extinguisher")) out.push("extinguisher");
   return out;
 }
 /** 날짜 문자열("YYYY-MM-DD") → 분기 키 "YYYY-Q1" */

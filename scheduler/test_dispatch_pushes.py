@@ -1226,6 +1226,21 @@ class ReadOptimizationTest(_BaseTest):
         self.assertFalse(dp.periodic_check_due(mk(2), 30, 2))
         self.assertTrue(dp.periodic_check_due(mk(7), 0))  # 0 = 항상
 
+    def test_daily_refresh_due_v1236(self):
+        """v1.2.36: 안전뉴스·중대재해 갱신은 하루 3회 KST 07:00·13:00·19:00 경계(+2분 지연 허용)에만."""
+        def at(h, m):
+            return datetime(2027, 1, 2, h, m, tzinfo=dp.KST)
+        # 경계 시각 (정각 + 시작 지연 1분까지 허용)
+        for h in (7, 13, 19):
+            self.assertTrue(dp.daily_refresh_due(at(h, 0)), f"{h}:00 경계")
+            self.assertTrue(dp.daily_refresh_due(at(h, 1)), f"{h}:01 지연 허용")
+            self.assertFalse(dp.daily_refresh_due(at(h, 2)), f"{h}:02 경계 밖")
+        # 30분 경계 포함 비경계 시각은 모두 스킵
+        for h, m in ((0, 0), (6, 59), (7, 30), (9, 0), (12, 0), (13, 30), (16, 0), (18, 59), (19, 30), (23, 0)):
+            self.assertFalse(dp.daily_refresh_due(at(h, m)), f"{h:02d}:{m:02d} 스킵")
+        self.assertEqual(tuple(dp.NEWS_REFRESH_HOURS_KST), (7, 13, 19))
+        self.assertTrue(dp.daily_refresh_due(at(3, 17), ()))  # 빈 시간대 = 항상
+
     def test_idle_minute_reads_only_minimum_queries(self):
         """할 일 없는 분: 예정·재알림·재로그인·GPS·긴급 쿼리 각 1 read + v1.2.31 수동 업데이트 대기열 1 read = 6 (자동 업데이트 안내는 5분 경계만)."""
         self._fresh()
@@ -1350,8 +1365,8 @@ class ReadOptimizationTest(_BaseTest):
         self.assertEqual([s["_id"] for s in subs], ["s_mgr"])
         self.assertEqual(meter.total, 1, "다른 지사 구독은 읽지 않음")
 
-    def test_news_and_disaster_checks_only_at_30_min_boundary(self):
-        """v1.2.30: 안전뉴스·중대재해 문서 확인은 30분 경계(매시 00·30분)에서만 — 매분 2 reads 낭비 제거."""
+    def test_news_and_disaster_checks_only_at_daily_3_boundaries(self):
+        """v1.2.36: 안전뉴스·중대재해 문서 확인은 하루 3회 KST 07:00·13:00·19:00 경계에서만 — 30분 경계 확인 제거."""
         from unittest import mock
         import update_safety_news
         import update_major_disasters
@@ -1367,12 +1382,20 @@ class ReadOptimizationTest(_BaseTest):
 
         with mock.patch.object(update_safety_news, "refresh_safety_news", side_effect=fake_news), \
                 mock.patch.object(update_major_disasters, "refresh_major_disaster_alerts", side_effect=fake_disaster):
-            dp.main(["--date", "2026-12-31", "--now", "09:02", "--grace-minutes", "180"])
-            self.assertEqual((calls["news"], calls["disaster"]), (0, 0), "30분 경계 아님 → 문서를 읽지 않음")
             dp.main(["--date", "2026-12-31", "--now", "09:30", "--grace-minutes", "180"])
-            self.assertEqual((calls["news"], calls["disaster"]), (1, 1), "30분 경계 → 확인 실행")
-            dp.main(["--date", "2026-12-31", "--now", "09:31", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (0, 0), "30분 경계는 더 이상 확인하지 않음 → 읽기 0")
+            dp.main(["--date", "2026-12-31", "--now", "06:59", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (0, 0), "07:00 직전 → 문서를 읽지 않음")
+            dp.main(["--date", "2026-12-31", "--now", "07:00", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (1, 1), "07:00 경계 → 확인 실행")
+            dp.main(["--date", "2026-12-31", "--now", "07:01", "--grace-minutes", "180"])
             self.assertEqual((calls["news"], calls["disaster"]), (2, 2), "경계 뒤 1분(지연)도 확인 실행")
+            dp.main(["--date", "2026-12-31", "--now", "07:02", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (2, 2), "경계 뒤 2분부터 스킵")
+            dp.main(["--date", "2026-12-31", "--now", "13:00", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (3, 3), "13:00 경계 → 확인 실행")
+            dp.main(["--date", "2026-12-31", "--now", "19:00", "--grace-minutes", "180"])
+            self.assertEqual((calls["news"], calls["disaster"]), (4, 4), "19:00 경계 → 확인 실행")
 
 
 class ManualUpdateNoticeTest(_BaseTest):

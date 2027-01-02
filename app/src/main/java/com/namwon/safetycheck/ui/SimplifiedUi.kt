@@ -17,6 +17,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -197,6 +198,11 @@ fun SafetyCultureCard(
         Surface(color = Color(0xFFFBFCFF), shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)), modifier = Modifier.fillMaxWidth()) {
             Text("💙 $slogan", modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0B1B3A))
         }
+        Spacer(Modifier.height(7.dp))
+        // v1.2.36: 대원 안전의식 문구
+        Surface(color = Color(0xFFF0F7FF), shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFD6E6FB)), modifier = Modifier.fillMaxWidth()) {
+            Text("💪 ${SafetyCulture.AWARENESS_TEXT}", modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1D4ED8))
+        }
         Spacer(Modifier.height(8.dp))
         Surface(
             color = Color(0xFFFFF5F5),
@@ -232,16 +238,36 @@ fun ManagerKpiRow(
     checkTotal: Int,
     pledgeDone: Int,
     pledgeTotal: Int,
-    outdatedCount: Int,
+    inspectDone: Int,
+    inspectTotal: Int,
     onCheck: () -> Unit,
     onPledge: () -> Unit,
-    onUpdate: () -> Unit,
+    onInspect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KpiBox("체크", "$checkDone/$checkTotal", if (checkTotal > 0 && checkDone < checkTotal) "미제출 ${checkTotal - checkDone}" else "", Color(0xFFB42318), onCheck, Modifier.weight(1f))
-        KpiBox("다짐", "$pledgeDone/$pledgeTotal", if (pledgeTotal > 0 && pledgeDone < pledgeTotal) "미작성 ${pledgeTotal - pledgeDone}" else "", Color(0xFFB54708), onPledge, Modifier.weight(1f))
-        KpiBox("구버전", "${outdatedCount}대", if (outdatedCount > 0) "알림 보내기" else "모두 최신", Color(0xFF1D4ED8), onUpdate, Modifier.weight(1f), tinted = true)
+        KpiBox("안전체크", "$checkDone/$checkTotal", if (checkTotal > 0 && checkDone < checkTotal) "미제출 ${checkTotal - checkDone}" else "", Color(0xFFB42318), onCheck, Modifier.weight(1f))
+        KpiBox("안전다짐", "$pledgeDone/$pledgeTotal", if (pledgeTotal > 0 && pledgeDone < pledgeTotal) "미작성 ${pledgeTotal - pledgeDone}" else "", Color(0xFFB54708), onPledge, Modifier.weight(1f))
+        KpiBox("정기점검", "$inspectDone/$inspectTotal", if (inspectTotal > 0 && inspectDone < inspectTotal) "미완료 ${inspectTotal - inspectDone}" else "", Color(0xFF047857), onInspect, Modifier.weight(1f), tinted = true)
+    }
+}
+
+/** v1.2.36: 구버전 N대 — 1대 이상 있을 때만 보여 주는 얇은 1줄 배너 (0대면 화면에서 완전히 숨김) */
+@Composable
+fun OutdatedOneLineBanner(count: Int, onSend: () -> Unit, modifier: Modifier = Modifier) {
+    if (count <= 0) return
+    Surface(
+        color = Color(0xFFFFFBF2),
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFDE3B5)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("구버전 ${count}대", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = PillAmberFg, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = onSend, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                Text("알림 보내기", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 

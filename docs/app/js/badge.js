@@ -121,22 +121,123 @@ export function bindBadgeLifecycle(env = defaultEnv()) {
 }
 
 /* ---------------- 배지 개수 산정 (추가 Firestore 읽기 0 — 이미 메모리에 있는 값만) ---------------- */
-/** 차량(BP): 미확인 긴급 메시지 + 발송된 미제출 회차 + (현재 교대 오늘안전다짐 미제출이면 +1) */
-export function computeVehicleBadgeCount({ urgentPending = 0, unsubmittedRounds = 0, pledgeMissing = false } = {}) {
+/** v1.2.36: 교대 시간 기준 — 주간(07:00~18:59) 알림은 19:00까지 · 야간(19:00~06:59) 알림은 07:00까지 배지에 포함 */
+function toMs(value) {
+  if (value instanceof Date) return value.getTime();
+  const n = Number(value);
+  return Number.isFinite(n) ? n : Date.now();
+}
+function kstYmd(ms) {
+  const t = new Date(ms + 9 * 3600 * 1000);
+  return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+}
+const pad2 = (n) => String(n).padStart(2, "0");
+function dateStrKst(ms) { const p = kstYmd(ms); return `${p.y}-${pad2(p.m)}-${pad2(p.d)}`; }
+function addDaysStr(dateStr, delta) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ""));
+  if (!m) return "";
+  const t = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + delta));
+  return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`;
+}
+/**
+ * 회차 예정 시각(날짜+HH:mm)의 교대 구간 { shift: "day"|"night", startMs, endMs }
+ *  · 주간 07:00~18:59 → 같은 날 07:00 ~ 19:00
+ *  · 야간 19:00~06:59 → 19:00~다음 날 07:00 (00:00~06:59는 전날 19:00 시작)
+ */
+export function shiftWindowFor(dateStr, time) {
+  const t = /^(\d{1,2}):(\d{2})$/.exec(String(time || "").trim());
+  if (!t || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return null;
+  const mins = Number(t[1]) * 60 + Number(t[2]);
+  const ts = (d, hm) => Date.parse(`${d}T${hm}:00+09:00`);
+  if (mins >= 420 && mins < 1140) {
+    return { shift: "day", startMs: ts(dateStr, "07:00"), endMs: ts(dateStr, "19:00") };
+  }
+  if (mins >= 1140) {
+    const next = addDaysStr(dateStr, 1);
+    return { shift: "night", startMs: ts(dateStr, "19:00"), endMs: ts(next, "07:00") };
+  }
+  const prev = addDaysStr(dateStr, -1);
+  return { shift: "night", startMs: ts(prev, "19:00"), endMs: ts(dateStr, "07:00") };
+}
+/** 지금이 이 회차의 교대 배지 구간 안인지 (구간이 끝나면 배지에서 리셋 · 기록엔 미제출로 남음) */
+export function isRoundBadgeActive(nowMs, dateStr, time) {
+  const w = shiftWindowFor(dateStr, time);
+  if (!w) return false;
+  const n = toMs(nowMs);
+  return n >= w.startMs && n < w.endMs;
+}
+/**
+ * 배지에 포함할 미제출 회차 수 — 발송 완료(또는 오늘 예약) & 미제출 & 교대 구간 안
+ *  rounds: [{ time, schedule: {status}, isSubmitted, roundDate|date }]
+ */
+export function countBadgeUnsubmittedRounds(rounds, nowMs, todayStr = "") {
+  let n = 0;
+  const today = todayStr || dateStrKst(toMs(nowMs));
+  for (const r of rounds || []) {
+    const sc = r && r.schedule;
+    if (!sc || r.isSubmitted) continue;
+    const date = r.roundDate || r.date || sc.date || today;
+    const sentish = sc.status === "sent" || r.isSent || (date === today && sc.status === "scheduled");
+    if (!sentish) continue;
+    const time = r.time || sc.time || "";
+    if (isRoundBadgeActive(nowMs, date, time)) n += 1;
+  }
+  return n;
+}
+/** v1.2.36: 지금 배지에 잡히는 정기점검 종류 — 소화기(1·4·7·10월 1~10일) · 블랙박스(매월 15일~말일) */
+export function dueInspectionBadgeKinds(nowMs) {
+  const p = kstYmd(toMs(nowMs));
+  const out = [];
+  if ([1, 4, 7, 10].includes(p.m) && p.d >= 1 && p.d <= 10) out.push("extinguisher");
+  if (p.d >= 15) out.push("blackbox");
+  return out;
+}
+/** 이번 기간 점검 기록 존재 여부 (소화기=분기 · 블랙박스=월) */
+export function hasInspectionForBadge(inspections, type, nowMs) {
+  const p = kstYmd(toMs(nowMs));
+  const month = `${p.y}-${pad2(p.m)}`;
+  const quarter = `${p.y}-Q${Math.floor((p.m - 1) / 3) + 1}`;
+  return (inspections || []).some((i) => i && i.type === type && (type === "extinguisher" ? i.quarter === quarter : i.month === month));
+}
+/** 차량 1대 — 미제출 정기점검 배지 +1 (소화기 +1 · 블랙박스 +1 · 업로드 시 즉시 해제) */
+export function countPendingInspectionBadges(inspections, nowMs) {
+  let n = 0;
+  for (const k of dueInspectionBadgeKinds(nowMs)) if (!hasInspectionForBadge(inspections, k, nowMs)) n += 1;
+  return n;
+}
+/** 관리자 범위 — 미제출 차량이 1대라도 있는 점검 종류마다 +1 (소화기 +1 · 블랙박스 +1) */
+export function countPendingInspectionBadgesForVehicles(inspections, vehicles, nowMs) {
+  const list = vehicles || [];
+  let n = 0;
+  for (const k of dueInspectionBadgeKinds(nowMs)) {
+    const byV = new Map();
+    for (const i of inspections || []) {
+      if (!i || i.type !== k) continue;
+      if (!byV.has(i.vehicleId)) byV.set(i.vehicleId, []);
+      byV.get(i.vehicleId).push(i);
+    }
+    if (list.some((v) => !hasInspectionForBadge(byV.get(v.id) || [], k, nowMs))) n += 1;
+  }
+  return n;
+}
+/** 차량(BP): 미확인 긴급 메시지 + 교대 기준 미제출 회차 + (현재 교대 오늘안전다짐 미제출이면 +1) + 미제출 정기점검 */
+export function computeVehicleBadgeCount({ urgentPending = 0, unsubmittedRounds = 0, pledgeMissing = false, missingInspections = 0 } = {}) {
   const u = Math.max(0, Math.floor(Number(urgentPending) || 0));
   const r = Math.max(0, Math.floor(Number(unsubmittedRounds) || 0));
-  return normalizeBadgeCount(u + r + (pledgeMissing ? 1 : 0));
+  const m = Math.max(0, Math.floor(Number(missingInspections) || 0));
+  return normalizeBadgeCount(u + r + m + (pledgeMissing ? 1 : 0));
 }
 
-/** 관리자(소팀장·본부·마스터): 미제출 회차 + 현재 교대 오늘안전다짐 미작성 + 새 중대재해 알림(로컬 lastSeen 이후) */
-export function computeManagerBadgeCount({ unsubmittedRounds = 0, missingPledges = 0, newDisasterAlerts = 0 } = {}) {
+/** 관리자(소팀장·본부·마스터): 미제출 회차 + 현재 교대 오늘안전다짐 미작성 + 새 중대재해 알림(로컬 lastSeen 이후) + 미제출 정기점검 */
+export function computeManagerBadgeCount({ unsubmittedRounds = 0, missingPledges = 0, newDisasterAlerts = 0, missingInspections = 0 } = {}) {
   const a = Math.max(0, Math.floor(Number(unsubmittedRounds) || 0));
   const b = Math.max(0, Math.floor(Number(missingPledges) || 0));
   const c = Math.max(0, Math.floor(Number(newDisasterAlerts) || 0));
-  return normalizeBadgeCount(a + b + c);
+  const d = Math.max(0, Math.floor(Number(missingInspections) || 0));
+  return normalizeBadgeCount(a + b + c + d);
 }
 
-const managerParts = { unsubmittedRounds: 0, missingPledges: 0, newDisasterAlerts: 0 };
+const managerParts = { unsubmittedRounds: 0, missingPledges: 0, newDisasterAlerts: 0, missingInspections: 0 };
 
 /** 관리자 배지 구성값 갱신(넘긴 키만 반영) → 합계 반환 */
 export function setManagerBadgeParts(parts = {}) {
@@ -153,6 +254,7 @@ export function resetManagerBadgeParts() {
   managerParts.unsubmittedRounds = 0;
   managerParts.missingPledges = 0;
   managerParts.newDisasterAlerts = 0;
+  managerParts.missingInspections = 0;
   return 0;
 }
 

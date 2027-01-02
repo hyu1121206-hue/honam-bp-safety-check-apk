@@ -18,6 +18,11 @@ import {
 import {
   PLEDGE_COLLECTION, pledgeDocId, parsePledge, validatePledgeName, validatePledgeText,
 } from "./pledge.js";
+// v1.2.36: 메모리 조회 캐시(3분) — 날짜·탭 왕복 시 동일 조회 재사용(추가 Firestore 읽기 0)
+import { cachedQuery, cacheClear, cacheInvalidate } from "./cache.js";
+/** v1.2.36: 명시적 [↻ 새로고침]·쓰기 시 조회 캐시 즉시 무효화 */
+export function clearQueryCache() { return cacheClear(); }
+export function invalidateQueryCache(prefix = "") { return cacheInvalidate(prefix); }
 import {
   safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
   formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidContactPhone, isValidDate,
@@ -442,6 +447,10 @@ export function parseInspection(id, d) {
     quarter: safeStr(d.quarter) || "",
     photos: safeStrList(d.photos).slice(0, MAX_INSPECTION_PHOTOS),
     inspectorName: safeStr(d.inspectorName) || "",
+    // v1.2.36: 관리자 답변(피드백) — 소팀장·본부·마스터만 수정 가능(차량은 규칙으로 차단)
+    adminReply: safeStr(d.adminReply) || "",
+    adminReplyBy: safeStr(d.adminReplyBy) || "",
+    adminReplyAtMs: safeLong(d.adminReplyAtMs) ?? 0,
   };
 }
 
@@ -449,15 +458,17 @@ export const inspectionDocId = (branchId, type, month, vehicleId, ts) => `${bran
 
 /** 내 차량의 정기점검 기록 (최신순) */
 export async function listVehicleInspections(branchId, vehicleId, type = null) {
-  try {
-    const base = collection(db, "monthly_inspections");
-    const qy = type
-      ? query(base, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId), where("type", "==", type))
-      : query(base, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId));
-    const snap = await getDocs(qy);
-    return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
-      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-  } catch { return []; }
+  return cachedQuery(`insp:vehicle:${branchId}:${vehicleId}:${type || "all"}`, async () => {
+    try {
+      const base = collection(db, "monthly_inspections");
+      const qy = type
+        ? query(base, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId), where("type", "==", type))
+        : query(base, where("branchId", "==", branchId), where("vehicleId", "==", vehicleId));
+      const snap = await getDocs(qy);
+      return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    } catch { return []; }
+  });
 }
 
 /** v1.2.26: 내 차량의 정기점검 기록 실시간 구독 — 관리자 [삭제]·차량 제출/수정/삭제가 새로고침 없이 즉시 반영 */
@@ -477,28 +488,32 @@ export function observeVehicleInspections(branchId, vehicleId, cb, onError) {
 
 /** 해당 월·종류의 정기점검 기록 (소팀장은 자기 지사만 · 본부/마스터는 전체) */
 export async function listInspectionsByMonth(month, type, onlyBranchId = null) {
-  try {
-    const base = collection(db, "monthly_inspections");
-    const qy = onlyBranchId
-      ? query(base, where("month", "==", month), where("type", "==", type), where("branchId", "==", onlyBranchId))
-      : query(base, where("month", "==", month), where("type", "==", type));
-    const snap = await getDocs(qy);
-    return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
-      .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
-  } catch { return []; }
+  return cachedQuery(`insp:month:${month}:${type}:${onlyBranchId || "all"}`, async () => {
+    try {
+      const base = collection(db, "monthly_inspections");
+      const qy = onlyBranchId
+        ? query(base, where("month", "==", month), where("type", "==", type), where("branchId", "==", onlyBranchId))
+        : query(base, where("month", "==", month), where("type", "==", type));
+      const snap = await getDocs(qy);
+      return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+    } catch { return []; }
+  });
 }
 
 /** 해당 분기·종류의 정기점검 기록 (소화기: 분기 1회 · 소팀장은 자기 지사만 · 본부/마스터는 전체) */
 export async function listInspectionsByQuarter(quarter, type, onlyBranchId = null) {
-  try {
-    const base = collection(db, "monthly_inspections");
-    const qy = onlyBranchId
-      ? query(base, where("quarter", "==", quarter), where("type", "==", type), where("branchId", "==", onlyBranchId))
-      : query(base, where("quarter", "==", quarter), where("type", "==", type));
-    const snap = await getDocs(qy);
-    return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
-      .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
-  } catch { return []; }
+  return cachedQuery(`insp:quarter:${quarter}:${type}:${onlyBranchId || "all"}`, async () => {
+    try {
+      const base = collection(db, "monthly_inspections");
+      const qy = onlyBranchId
+        ? query(base, where("quarter", "==", quarter), where("type", "==", type), where("branchId", "==", onlyBranchId))
+        : query(base, where("quarter", "==", quarter), where("type", "==", type));
+      const snap = await getDocs(qy);
+      return snap.docs.map((d) => parseInspection(d.id, d.data())).filter(Boolean)
+        .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+    } catch { return []; }
+  });
 }
 
 /** v1.2.26: 해당 월·종류 정기점검 실시간 구독 — 관리자 삭제·차량 제출/삭제 즉시 목록·집계 반영 */
@@ -539,17 +554,19 @@ export function observeInspectionsByQuarter(quarter, type, onlyBranchId, cb, onE
 
 /** v1.2.0 현황 탭용: 이번 달(블랙박스·사다리) + 이번 분기(소화기) 정기점검 기록 통합 조회 */
 export async function listInspectionsForOverview(onlyBranchId = null) {
-  const now = new Date();
-  const t = new Date(now.getTime() + 9 * 3600 * 1000);
-  const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1;
-  const month = `${y}-${String(m).padStart(2, "0")}`;
-  const quarter = `${y}-Q${Math.floor((m - 1) / 3) + 1}`;
-  const [bb, ld, ext] = await Promise.all([
-    listInspectionsByMonth(month, "blackbox", onlyBranchId),
-    listInspectionsByMonth(month, "ladder", onlyBranchId),
-    listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId),
-  ]);
-  return [...bb, ...ld, ...ext];
+  return cachedQuery(`insp:overview:${onlyBranchId || "all"}:${kstDateStr()}`, async () => {
+    const now = new Date();
+    const t = new Date(now.getTime() + 9 * 3600 * 1000);
+    const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1;
+    const month = `${y}-${String(m).padStart(2, "0")}`;
+    const quarter = `${y}-Q${Math.floor((m - 1) / 3) + 1}`;
+    const [bb, ld, ext] = await Promise.all([
+      listInspectionsByMonth(month, "blackbox", onlyBranchId),
+      listInspectionsByMonth(month, "ladder", onlyBranchId),
+      listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId),
+    ]);
+    return [...ld, ...bb, ...ext];
+  });
 }
 
 /** v1.2.26: 현황 탭용 정기점검 3종 실시간 구독 — 관리자·차량 삭제 즉시 상태 배지·집계 갱신 */
@@ -612,6 +629,7 @@ export async function submitInspection(session, payload) {
       inspectorName: String(payload.callsign || session.name || "").trim().slice(0, 40),
     };
     await setDoc(doc(db, "monthly_inspections", docId), data);
+    cacheClear();
     return { ok: true, inspection: parseInspection(docId, data) };
   } catch (e) { return { ok: false, message: routeError(e, "정기점검을 제출하지 못했습니다.") }; }
 }
@@ -650,6 +668,7 @@ export async function updateInspection(session, existing, payload) {
       inspectorName: existing.inspectorName || existing.callsign || session.name || "",
     };
     await setDoc(doc(db, "monthly_inspections", existing.id), data);
+    cacheClear();
     return { ok: true, inspection: parseInspection(existing.id, data) };
   } catch (e) { return { ok: false, message: routeError(e, "정기점검을 수정하지 못했습니다.") }; }
 }
@@ -671,8 +690,41 @@ export async function deleteInspection(session, insp) {
       }
     }
     await deleteDoc(doc(db, "monthly_inspections", id));
+    cacheClear();
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e, "정기점검 기록을 삭제하지 못했습니다.") }; }
+}
+
+/**
+ * v1.2.36: 정기점검 관리자 답변(피드백) 작성·수정 — 소팀장(본인 지사)·본부·마스터만 가능
+ *  · Firestore 규칙: adminReply · adminReplyBy · adminReplyAtMs 3개 필드만 update 허용(차량은 변조 불가)
+ *  · 차량은 이미 열려 있는 실시간 구독(observeVehicleInspections)으로 새로고침 없이 즉시 반영됩니다.
+ */
+export async function saveInspectionReply(session, insp, replyText, roleLabel = "") {
+  try {
+    if (!insp || !insp.id) throw new Error("답변을 저장할 점검 기록이 없습니다.");
+    if (!session || !session.role || session.role === "vehicle") throw new Error("관리자만 점검 답변을 작성할 수 있습니다.");
+    if (session.role === "branch_manager" && session.branchId && insp.branchId !== session.branchId) throw new Error("자기 지사 점검 기록에만 답변할 수 있습니다.");
+    const text = String(replyText || "").trim();
+    if (!text) throw new Error("답변 내용을 입력하세요.");
+    if (text.length > 1000) throw new Error("답변은 1000자 이하로 입력하세요.");
+    const by = [roleLabel || (session.role === "master" ? "마스터" : session.role === "hq" ? "본부 관리자" : "소팀장"), session.name || ""].filter(Boolean).join(" ").trim();
+    const patch = { adminReply: text, adminReplyBy: by.slice(0, 60), adminReplyAtMs: Date.now() };
+    await updateDoc(doc(db, "monthly_inspections", insp.id), patch);
+    cacheClear();
+    return { ok: true, patch };
+  } catch (e) { return { ok: false, message: routeError(e, "점검 답변을 저장하지 못했습니다.") }; }
+}
+/** v1.2.36: 정기점검 관리자 답변 삭제 — 3개 필드를 빈 값으로 초기화 */
+export async function deleteInspectionReply(session, insp) {
+  try {
+    if (!insp || !insp.id) throw new Error("삭제할 답변의 점검 기록이 없습니다.");
+    if (!session || !session.role || session.role === "vehicle") throw new Error("관리자만 점검 답변을 삭제할 수 있습니다.");
+    if (session.role === "branch_manager" && session.branchId && insp.branchId !== session.branchId) throw new Error("자기 지사 점검 기록의 답변만 삭제할 수 있습니다.");
+    await updateDoc(doc(db, "monthly_inspections", insp.id), { adminReply: "", adminReplyBy: "", adminReplyAtMs: 0 });
+    cacheClear();
+    return { ok: true };
+  } catch (e) { return { ok: false, message: routeError(e, "점검 답변을 삭제하지 못했습니다.") }; }
 }
 
 /* ---------------- 인증 ---------------- */
@@ -1345,8 +1397,10 @@ export async function removeHqAdmin(phone, selfPhone) {
 
 /* ---------------- 지사 / 소팀장 ---------------- */
 export async function listBranches() {
-  const snap = await getDocs(collection(db, "branches"));
-  return snap.docs.map((d) => parseBranch(d.id, d.data())).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  return cachedQuery("branches:all", async () => {
+    const snap = await getDocs(collection(db, "branches"));
+    return snap.docs.map((d) => parseBranch(d.id, d.data())).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  });
 }
 export async function getBranch(branchId) {
   const snap = await getDoc(doc(db, "branches", branchId));
@@ -1408,6 +1462,7 @@ export async function saveBranch(branchId, nameInput, managerTitleInput, manager
     data.approvalStatus = approvalStatus; data.requestedAt = requestedAt; data.requestedPhone = requestedPhone;
     data.phoneMatched = phoneMatched; data.approvedAt = approvedAt;
     await setDoc(ref, data, { merge: true });
+    cacheClear();
     return { ok: true, branch: { id: ref.id, name: branchName, displayTeamName: toTeamName(branchName), managerTitle: savedTitle } };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -1469,14 +1524,16 @@ export async function rejectManager(branchId) {
   catch (e) { return { ok: false, message: routeError(e) }; }
 }
 export async function deleteBranch(branchId) {
-  try { await deleteDoc(doc(db, "branches", branchId)); return { ok: true }; }
+  try { await deleteDoc(doc(db, "branches", branchId)); cacheClear(); return { ok: true }; }
   catch (e) { return { ok: false, message: routeError(e) }; }
 }
 
 /* ---------------- 차량 ---------------- */
 export async function listVehicles(branchId) {
-  const snap = await getDocs(query(collection(db, "vehicles"), where("branchId", "==", branchId)));
-  return snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)));
+  return cachedQuery(`vehicles:${branchId}`, async () => {
+    const snap = await getDocs(query(collection(db, "vehicles"), where("branchId", "==", branchId)));
+    return snap.docs.map((d) => parseVehicle(d.id, d.data())).filter(Boolean).sort((a, b) => String(a.callsign).localeCompare(String(b.callsign)));
+  });
 }
 /** v1.2.2: 지사 차량 목록 실시간 구독 (로그인 상태 배지 자동 반영) */
 export function observeVehicles(branchId, cb) {
@@ -1553,12 +1610,13 @@ export async function saveVehicle(branchId, vehicleId, callsignInput, areaInput,
       data.boundDeviceId = null; data.boundAt = null;
     }
     await setDoc(ref, data, { merge: true });
+    cacheClear();
     // v1.2.14: 방금 지정한 PIN 평문을 가입 안내 문자에만 쓸 수 있도록 새 문서 id를 돌려줍니다(저장은 pinHash만).
     return { ok: true, id: ref.id };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
 export async function deleteVehicle(vehicleId) {
-  try { await deleteDoc(doc(db, "vehicles", vehicleId)); return { ok: true }; }
+  try { await deleteDoc(doc(db, "vehicles", vehicleId)); cacheClear(); return { ok: true }; }
   catch (e) { return { ok: false, message: routeError(e) }; }
 }
 /**
@@ -1574,6 +1632,7 @@ export async function resetVehicleDevice(vehicleId) {
     await updateDoc(doc(db, "vehicles", vehicleId), {
       boundDeviceId: null, boundAt: null, isLoggedIn: false, lastLogoutAtMs: Date.now(), updatedAt: serverTimestamp(), ...pending,
     });
+    cacheClear();
     return { ok: true, reloginQueued: !!pending.reloginNoticePending };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -1760,6 +1819,26 @@ export function observeUrgentMessagesForManager(dateKey, branchId, cb, onError) 
     (err) => { if (onError) onError(err); else console.warn("observeUrgentMessagesForManager", err && err.code); }
   );
 }
+/** v1.2.36: 발송 내역 [긴급 발송] 탭 옆 미확인 건수 배지 — 그 날짜 긴급 메시지의 미확인 대상 수 (추가 비용 최소 · 조회 실패 시 0) */
+export async function countPendingUrgentOnDate(dateKey, branchId = null) {
+  try {
+    const base = collection(db, "urgent_messages");
+    const qy = branchId
+      ? query(base, where("branchId", "==", branchId), where("dateKey", "==", dateKey))
+      : query(base, where("dateKey", "==", dateKey));
+    const snap = await getDocs(qy);
+    let n = 0;
+    for (const d of snap.docs) {
+      const m = parseUrgentMessage(d.id, d.data());
+      if (!m || m.deleted || m.dateKey !== dateKey) continue;
+      for (const vid of m.targetVehicleIds) {
+        const t = m.targets[vid];
+        if (!t || t.status !== "acked") n += 1;
+      }
+    }
+    return n;
+  } catch { return 0; }
+}
 
 /** 차량 — 확인 완료: 내 차량 대상 상태를 acked · ackedAt · ackText 로 저장(규칙: 본인 것만 허용)
  *  v1.2.24: ackMode === "button" 이면 문구 검증 없이 ackText = "버튼 확인", "text"(기본)는 문구 일치 검증 후 입력 원문 저장 */
@@ -1906,12 +1985,16 @@ export function pickScheduleOnDate(list) {
   return upcoming || [...list].sort((a, b) => a.time.localeCompare(b.time))[0];
 }
 export async function listSchedules(branchId) {
-  const snap = await getDocs(query(collection(db, "daily_schedules"), where("branchId", "==", branchId)));
-  return snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean);
+  return cachedQuery(`schedules:branch:${branchId}`, async () => {
+    const snap = await getDocs(query(collection(db, "daily_schedules"), where("branchId", "==", branchId)));
+    return snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean);
+  });
 }
 export async function listSchedulesOnDate(branchId, date) {
-  const snap = await getDocs(query(collection(db, "daily_schedules"), where("branchId", "==", branchId), where("date", "==", date)));
-  return snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean).sort((a, b) => a.time.localeCompare(b.time));
+  return cachedQuery(`schedules:${branchId}:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, "daily_schedules"), where("branchId", "==", branchId), where("date", "==", date)));
+    return snap.docs.map((d) => parseSchedule(d.id, d.data())).filter(Boolean).sort((a, b) => a.time.localeCompare(b.time));
+  });
 }
 export async function getActiveScheduleOnDate(branchId, date) {
   return pickScheduleOnDate(await listSchedulesOnDate(branchId, date));
@@ -1993,6 +2076,7 @@ export async function requestSchedule(branchId, date, time, safetyMessages, repe
       repeatIntervalMinutes, maxRepeatCount, repeatCount: 0, status: "scheduled", sentAt: null, sentCount: null,
       createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
+    cacheClear();
     return { ok: true, id: targetId, targetVehicleIds: targetIds };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -2001,6 +2085,7 @@ export async function deleteSchedule(schedule) {
   try {
     if (!schedule || !schedule.id) throw new Error("예약 정보가 없습니다.");
     await deleteDoc(doc(db, "daily_schedules", schedule.id));
+    cacheClear();
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -2090,7 +2175,7 @@ export async function generateRandomSchedules(branchId, startTime, endTime, from
       writes++;
       created.push({ date, time: t });
     }
-    if (writes > 0) await batch.commit();
+    if (writes > 0) { await batch.commit(); cacheClear(); }
     if (!created.length) throw new Error("생성한 일정이 없습니다. 오늘은 남은 시간이 없거나 모든 날짜가 이미 발송되었습니다.");
     return { ok: true, created };
   } catch (e) { return { ok: false, message: routeError(e) }; }
@@ -2103,12 +2188,16 @@ export async function getSubmission(branchId, date, vehicleId) {
   return snap.exists() ? parseSubmission(snap.id, snap.data()) : null;
 }
 export async function listVehicleSubmissions(branchId, vehicleId, maxCount = 14) {
-  const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("vehicleId", "==", vehicleId)));
-  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean).sort((a, b) => b.date.localeCompare(a.date)).slice(0, maxCount);
+  return cachedQuery(`subs:vehicle:${branchId}:${vehicleId}:${maxCount}`, async () => {
+    const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("vehicleId", "==", vehicleId)));
+    return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean).sort((a, b) => b.date.localeCompare(a.date)).slice(0, maxCount);
+  });
 }
 export async function listSubmissionsOfBranchOnDate(branchId, date) {
-  const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("date", "==", date)));
-  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+  return cachedQuery(`subs:branch:${branchId}:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, "submissions"), where("branchId", "==", branchId), where("date", "==", date)));
+    return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+  });
 }
 /** v1.2.6: 지사 제출 실시간 구독 (특정 날짜) — 오늘 현황의 X / N회·회차 배지 즉시 갱신 */
 export function observeSubmissionsOfBranchOnDate(branchId, date, cb, onError) {
@@ -2120,8 +2209,10 @@ export function observeSubmissionsOfBranchOnDate(branchId, date, cb, onError) {
   );
 }
 export async function listSubmissionsOnDate(date) {
-  const snap = await getDocs(query(collection(db, "submissions"), where("date", "==", date)));
-  return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+  return cachedQuery(`subs:date:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, "submissions"), where("date", "==", date)));
+    return snap.docs.map((d) => parseSubmission(d.id, d.data())).filter(Boolean);
+  });
 }
 /** v1.2.6: 전체 제출 실시간 구독 (특정 날짜, 본부·마스터 현황) */
 export function observeSubmissionsOnDate(date, cb, onError) {
@@ -2255,6 +2346,7 @@ export async function submitChecklist(session, payload) {
       submittedAt: Date.now(), weather, photoBase64: photo, workerName: worker,
     }, { merge: true });
     await updateDoc(doc(db, "vehicles", vehicleId), { workerName: worker, updatedAt: serverTimestamp() }).catch(() => {});
+    cacheClear();
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -2315,8 +2407,10 @@ export async function listPushLogs(maxCount = 30) {
 /* ---------------- 푸시 수신 기록 ---------------- */
 const receiptId = (date, branchId, vehicleId) => `${date}_${branchId}_${vehicleId}`;
 export async function listPushReceiptsOnDate(date) {
-  const snap = await getDocs(query(collection(db, "push_receipts"), where("date", "==", date)));
-  return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+  return cachedQuery(`receipts:date:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, "push_receipts"), where("date", "==", date)));
+    return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+  });
 }
 /** v1.2.6: 푸시 수신 기록 실시간 구독 (특정 날짜, 본부·마스터 현황) */
 export function observePushReceiptsOnDate(date, cb, onError) {
@@ -2329,8 +2423,10 @@ export function observePushReceiptsOnDate(date, cb, onError) {
 }
 /** v1.2.8: 지사 범위 푸시 수신 기록 — 소팀장 오늘 현황(규칙상 같은 지사만 목록 조회 허용) */
 export async function listPushReceiptsOfBranchOnDate(branchId, date) {
-  const snap = await getDocs(query(collection(db, "push_receipts"), where("branchId", "==", branchId), where("date", "==", date)));
-  return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+  return cachedQuery(`receipts:branch:${branchId}:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, "push_receipts"), where("branchId", "==", branchId), where("date", "==", date)));
+    return snap.docs.map((d) => parsePushReceipt(d.id, d.data())).filter(Boolean);
+  });
 }
 /** v1.2.8: 지사 범위 푸시 수신 기록 실시간 구독 — 소팀장 오늘 현황 */
 export function observePushReceiptsOfBranchOnDate(branchId, date, cb, onError) {
@@ -2374,6 +2470,7 @@ export async function recordPushReceipt(session, date, scheduledTime, source, op
       if (opened && safeLong(d.openedAtMs) == null) { updates.openedAtMs = now; changed = true; }
       if (changed) await updateDoc(ref, updates);
     }
+    cacheClear();
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }
@@ -2402,6 +2499,7 @@ export async function submitSafetyPledge({ branchId, vehicleId, callsign, round,
   };
   try {
     await setDoc(doc(db, PLEDGE_COLLECTION, id), data);
+    cacheClear();
     return { ok: true, pledge: Object.assign({ id }, data) };
   } catch (e) {
     // 같은 회차 문서가 이미 있으면(다른 기기·재시도) 생성은 거부되지만 이미 제출된 것이므로 성공으로 안내
@@ -2417,13 +2515,17 @@ function parsePledgeDocs(snap) {
 }
 export async function listPledgesOnDate(date) {
   if (!date) return [];
-  const snap = await getDocs(query(collection(db, PLEDGE_COLLECTION), where("shiftDate", "==", date)));
-  return parsePledgeDocs(snap);
+  return cachedQuery(`pledges:date:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, PLEDGE_COLLECTION), where("shiftDate", "==", date)));
+    return parsePledgeDocs(snap);
+  });
 }
 export async function listPledgesOfBranchOnDate(branchId, date) {
   if (!branchId || !date) return [];
-  const snap = await getDocs(query(collection(db, PLEDGE_COLLECTION), where("branchId", "==", branchId), where("shiftDate", "==", date)));
-  return parsePledgeDocs(snap);
+  return cachedQuery(`pledges:branch:${branchId}:${date}`, async () => {
+    const snap = await getDocs(query(collection(db, PLEDGE_COLLECTION), where("branchId", "==", branchId), where("shiftDate", "==", date)));
+    return parsePledgeDocs(snap);
+  });
 }
 /** v1.2.32: 오늘안전다짐 실시간 구독 (본부·마스터 — 그 날짜 전체) */
 export function observePledgesOnDate(date, cb, onError) {
@@ -2531,14 +2633,16 @@ export async function getNewsView(date, branchId, vehicleId) {
 }
 /** 해당 날짜의 안전 뉴스 시청 기록 (onlyBranchId 있으면 그 지사만 · 마스터/본부는 전체) */
 export async function listNewsViewsOnDate(date, onlyBranchId = null) {
-  try {
-    const base = collection(db, "news_views");
-    const qy = onlyBranchId
-      ? query(base, where("branchId", "==", onlyBranchId), where("date", "==", date))
-      : query(base, where("date", "==", date));
-    const snap = await getDocs(qy);
-    return snap.docs.map((d) => parseNewsView(d.id, d.data())).filter(Boolean);
-  } catch { return []; }
+  return cachedQuery(`newsviews:${date}:${onlyBranchId || "all"}`, async () => {
+    try {
+      const base = collection(db, "news_views");
+      const qy = onlyBranchId
+        ? query(base, where("branchId", "==", onlyBranchId), where("date", "==", date))
+        : query(base, where("date", "==", date));
+      const snap = await getDocs(qy);
+      return snap.docs.map((d) => parseNewsView(d.id, d.data())).filter(Boolean);
+    } catch { return []; }
+  });
 }
 /**
  * 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 시청 기록을 +1 합니다.
@@ -2567,6 +2671,7 @@ export async function recordNewsView(session, { date, videoId, title, callsign }
       lastVideoTitle: (String(title || "").trim() || (prev ? prev.lastVideoTitle : "")).slice(0, 200),
     };
     await setDoc(ref, data);
+    cacheClear();
     return { ok: true, view: parseNewsView(id, data) };
   } catch (e) { return { ok: false, message: routeError(e) }; }
 }

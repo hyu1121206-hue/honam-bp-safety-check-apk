@@ -944,21 +944,40 @@ service cloud.firestore {
         || (isActiveVehicle() && resource.data.get('branchId', '') == branchOf()
             && resource.data.get('vehicleId', '') == vehicleOf()));
 
+      // v1.2.36: 차량은 관리자 답변(adminReply*) 필드를 만들거나 바꿀 수 없습니다(빈 값만 허용)
       allow create: if dataAccessAllowed() && isActiveVehicle()
         && validInspectionData(request.resource.data, docId)
         && request.resource.data.branchId == branchOf()
-        && request.resource.data.vehicleId == vehicleOf();
+        && request.resource.data.vehicleId == vehicleOf()
+        && request.resource.data.get('adminReply', '') == ''
+        && request.resource.data.get('adminReplyBy', '') == ''
+        && request.resource.data.get('adminReplyAtMs', 0) == 0;
 
       // v1.2.0: 제출기록 상세 → [내용 수정] — 차량 본인 문서만 항목·메모·사진 재저장 허용 (타 차량·타 지사 403)
-      allow update: if dataAccessAllowed() && isActiveVehicle()
-        && resource.data.get('branchId', '') == branchOf()
-        && resource.data.get('vehicleId', '') == vehicleOf()
-        && validInspectionData(request.resource.data, docId)
-        && request.resource.data.type == resource.data.get('type', '')
-        && request.resource.data.month == resource.data.get('month', '')
-        && request.resource.data.quarter == resource.data.get('quarter', '')
-        && request.resource.data.date == resource.data.get('date', '')
-        && request.resource.data.createdAtMs == resource.data.get('createdAtMs', 0);
+      // v1.2.36: 차량은 관리자 답변 필드(adminReply·adminReplyBy·adminReplyAtMs)를 수정·삭제할 수 없습니다(기존 값 유지 강제)
+      // v1.2.36: 관리자 답변 — 해당 지사 소팀장 · 본부 · 마스터만 adminReply* 3개 필드 update 허용
+      allow update: if dataAccessAllowed() && (
+        (isActiveVehicle()
+          && resource.data.get('branchId', '') == branchOf()
+          && resource.data.get('vehicleId', '') == vehicleOf()
+          && validInspectionData(request.resource.data, docId)
+          && request.resource.data.type == resource.data.get('type', '')
+          && request.resource.data.month == resource.data.get('month', '')
+          && request.resource.data.quarter == resource.data.get('quarter', '')
+          && request.resource.data.date == resource.data.get('date', '')
+          && request.resource.data.createdAtMs == resource.data.get('createdAtMs', 0)
+          && request.resource.data.get('adminReply', '') == resource.data.get('adminReply', '')
+          && request.resource.data.get('adminReplyBy', '') == resource.data.get('adminReplyBy', '')
+          && request.resource.data.get('adminReplyAtMs', 0) == resource.data.get('adminReplyAtMs', 0))
+        || (
+          (isActiveMaster() || isActiveHq()
+            || (isActiveManager() && resource.data.get('branchId', '') != '' && resource.data.get('branchId', '') == branchOf()))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['adminReply', 'adminReplyBy', 'adminReplyAtMs'])
+          && request.resource.data.adminReply is string && request.resource.data.adminReply.size() <= 1000
+          && request.resource.data.adminReplyBy is string && request.resource.data.adminReplyBy.size() <= 60
+          && request.resource.data.adminReplyAtMs is int && request.resource.data.adminReplyAtMs >= 0
+        )
+      );
 
       // v1.2.26: [삭제] — 차량(본인 차량 문서만) · 소팀장(본인 지사만) · 본부·마스터(전체)
       //  다른 차량·다른 지사의 점검 기록은 차량 계정이 삭제할 수 없습니다(403).

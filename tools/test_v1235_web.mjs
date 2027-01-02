@@ -144,12 +144,12 @@ if (P) {
 
 /* ---------- 4) 메뉴 정리 · 홈 · 배지 유지 ---------- */
 const mgr = SRC("manager.js");
-ok("소팀장 현황 = 오늘 현황 · 오늘안전다짐 (2개)", /key: "status", label: "현황", subs: \[\{ key: "today", label: "오늘 현황" \}, \{ key: "pledges", label: "오늘안전다짐" \}\]/.test(mgr));
+ok("소팀장 현황 = 요약 · 안전체크 · 오늘안전다짐 (3개, v1.2.36)", /key: "status", label: "현황", subs: \[\{ key: "summary", label: "요약" \}, \{ key: "check", label: "안전체크" \}, \{ key: "pledges", label: "오늘안전다짐" \}\]/.test(mgr));
 ok("소팀장 관리 = 차량 관리 · 보안 잠금", /key: "manage", label: "관리", subs: \[\{ key: "vehicles", label: "차량 관리" \}, \{ key: "security", label: "보안 잠금" \}\]/.test(mgr));
 ok("소팀장 알림 = 스케줄 · 긴급 발송 · 발송 내역", /key: "alert", label: "알림", subs: \[\{ key: "schedule", label: "안전 점검스케줄" \}, \{ key: "urgentSend", label: "🚨 긴급 발송" \}, \{ key: "history", label: "발송 내역" \}\]/.test(mgr));
-ok("발송 내역 필터 칩 전체/점검 요청/긴급 결과", mgr.includes('["all", "전체"], ["requests", "점검 요청"], ["urgent", "긴급 결과"]'));
+ok("발송 내역 2탭(스케줄 발송 | 긴급 발송) — v1.2.36", mgr.includes('"requests", "스케줄 발송"') && mgr.includes('"urgent", "긴급 발송"') && mgr.includes('seg-badge') && !mgr.includes('["all", "전체"], ["requests", "점검 요청"]'));
 ok("소팀장 상단 더보기(≡) 메뉴에 PIN 변경·로그아웃", mgr.includes("bar-more-btn") && mgr.includes('text: "PIN 변경"') && mgr.includes('text: "로그아웃"'));
-ok("오늘 현황 KPI 3칸(체크·다짐·구버전)", mgr.includes('data-kpi-row') && mgr.includes('kpi("check"') && mgr.includes('kpi("pledge"') && mgr.includes('kpi("update"'));
+ok("현황 요약 KPI 3칸(안전체크·안전다짐·정기점검) + 구버전 조건부 배너 (v1.2.36)", mgr.includes('data-kpi-row') && mgr.includes('buildKpiButton("check", "안전체크"') && mgr.includes('buildKpiButton("pledge", "안전다짐"') && mgr.includes('buildKpiButton("inspect", "정기점검"') && mgr.includes('data-outdated-banner') && mgr.includes('stats.outdated.length > 0'));
 ok("오늘 현황에 오늘의 안전문화 카드", mgr.includes('variant: "admin", compact: true'));
 const adm = SRC("admin.js");
 ok("관리자 알림 = 발송 내역 통합(긴급 결과/발송 로그 칩)", adm.includes('{ key: "history", label: "발송 내역" }') && adm.includes('["urgent", "긴급 결과"], ["logs", "발송 로그"]'));
@@ -163,8 +163,8 @@ ok("배지 유지 — 예약 예정 회차도 제출 전까지 포함", veh.incl
 ok("예약 시각 도달 자동 새로고침 타이머", veh.includes("upcomingTimer") && veh.includes("12 * 3600 * 1000"));
 
 /* ---------- 5) 버전 · 캐시 ---------- */
-ok("config.js APP_VERSION = 1.2.35", /export const APP_VERSION = "1\.2\.35";/.test(SRC("config.js")));
-ok("sw.js CACHE = honam-safety-on-pwa-v1235-1", /const CACHE = 'honam-safety-on-pwa-v1235-1';/.test(SW));
+ok("config.js APP_VERSION = 1.2.36", /export const APP_VERSION = "1\.2\.36";/.test(SRC("config.js")));
+ok("sw.js CACHE = honam-safety-on-pwa-v1236-1", /const CACHE = 'honam-safety-on-pwa-v1236-1';/.test(SW));
 ok("sw.js SHELL 에 safetyculture.js 포함", SW.includes("'./js/safetyculture.js'"));
 ok("모든 화면 JS 문법 검사 통과(원문 로드 가능)", ["vehicle.js", "manager.js", "admin.js", "vehiclecard.js", "weather.js", "safetyculture.js", "util.js", "nav.js"].every((f) => SRC(f).length > 100));
 

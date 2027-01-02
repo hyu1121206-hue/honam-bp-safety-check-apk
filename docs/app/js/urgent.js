@@ -314,7 +314,7 @@ export async function renderUrgentResultsTab(host, { session, onlyBranchId = nul
     clear(rootEl);
     const tNow = kstToday();
     rootEl.appendChild(el("div", { class: "title", text: "즉시발송처리 결과" }));
-    rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜에 발송한 긴급 안전 메시지와 차량별 확인 상태를 보여줍니다. 차량이 [확인 완료]를 누르면 즉시 '✅ 확인 완료'로 바뀌고 반복 푸시가 중단됩니다. 카드의 [버튼 확인]/[문구 입력] 배지는 그 메시지의 확인 방식입니다. [삭제]는 확인 팝업 후 진행 중인 반복 푸시까지 즉시 중단합니다." }));
+    rootEl.appendChild(el("div", { class: "small muted mb6", text: "선택한 날짜의 긴급 발송과 차량별 확인 상태입니다. [삭제] 시 반복 푸시가 중단됩니다." }));
     // ---- 날짜 선택기 (◀ 이전날 · 달력 · 다음날 ▶ · 오늘, 기본 오늘 KST) ----
     const dateIn = el("input", {
       type: "date", class: "input", value: state.date, "aria-label": "즉시발송처리 결과 날짜 선택",

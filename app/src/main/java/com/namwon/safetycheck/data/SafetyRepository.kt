@@ -988,8 +988,10 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     // ======================= 지사 / 지사팀장 권한 =======================
 
-    suspend fun listBranches(): List<Branch> =
+    // v1.2.36: 메모리 조회 캐시(3분) — 날짜·탭 왕복 시 동일 조회 재사용(추가 Firestore 읽기 0)
+    suspend fun listBranches(): List<Branch> = QueryCache.getOrLoad("branches:all") {
         col("branches").get().await().documents.mapNotNull { Branch.fromDoc(it) }.sortedBy { it.name }
+    }
 
     suspend fun getBranch(branchId: String): Branch? =
         Branch.fromDoc(col("branches").document(branchId).get().await())
@@ -1106,6 +1108,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         data["phoneMatched"] = phoneMatched
         data["approvedAt"] = approvedAt
         ref.set(data, SetOptions.merge()).await()
+        QueryCache.clear()
 
         Branch(
             id = ref.id,
@@ -1202,10 +1205,11 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     // ======================= 차량 (사전 등록 화이트리스트) =======================
 
-    suspend fun listVehicles(branchId: String): List<Vehicle> =
+    suspend fun listVehicles(branchId: String): List<Vehicle> = QueryCache.getOrLoad("vehicles:$branchId") {
         col("vehicles").whereEqualTo("branchId", branchId).get().await()
             .documents.mapNotNull { Vehicle.fromDoc(it) }
             .sortedBy { it.callsign }
+    }
 
     /** v1.2.2: 지사 차량 목록 실시간 구독 (로그인 상태 배지 자동 반영) */
     fun observeVehicles(branchId: String): Flow<List<Vehicle>> = callbackFlow {
@@ -1321,6 +1325,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             data["boundAt"] = null
         }
         ref.set(data, SetOptions.merge()).await()
+        QueryCache.clear()
         val saved = ref.get().await()
         Vehicle.fromDoc(saved) ?: error("저장한 차량 정보를 불러오지 못했습니다.")
     }
@@ -1329,6 +1334,7 @@ class SafetyRepository(private val appContext: Context? = null) {
 
     suspend fun deleteVehicle(vehicleId: String): Result<Unit> = runCatching {
         col("vehicles").document(vehicleId).delete().await()
+        QueryCache.clear()
     }
 
     /**
@@ -1355,6 +1361,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         }
         // update() 는 null 값을 받지 않으므로 set(merge) 로 기록합니다(웹 updateDoc 과 같은 결과: null 로 초기화).
         col("vehicles").document(vehicleId).set(patch, SetOptions.merge()).await()
+        QueryCache.clear()
     }
 
     /**
@@ -1610,6 +1617,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         )
         if (itemId.isNullOrBlank()) data["createdAt"] = FieldValue.serverTimestamp()
         ref.set(data, SetOptions.merge()).await()
+        QueryCache.clear()
     }
 
     /**
@@ -1660,15 +1668,17 @@ class SafetyRepository(private val appContext: Context? = null) {
     private fun scheduleSlotId(branchId: String, date: String, time: String) = "${branchId}_${date}_$time"
 
     /** 한 지사의 모든 예약(오늘 이후 예약 + 지난 내역). 정렬은 화면에서 한다. */
-    suspend fun listSchedules(branchId: String): List<DailySchedule> =
+    suspend fun listSchedules(branchId: String): List<DailySchedule> = QueryCache.getOrLoad("schedules:branch:$branchId") {
         col("daily_schedules").whereEqualTo("branchId", branchId).get().await()
             .documents.mapNotNull { DailySchedule.fromDoc(it) }
+    }
 
     /** 특정 날짜의 모든 예약(그날 주간·야간 여러 건 포함), 시각 오름차순 */
-    suspend fun listSchedulesOnDate(branchId: String, date: String): List<DailySchedule> =
+    suspend fun listSchedulesOnDate(branchId: String, date: String): List<DailySchedule> = QueryCache.getOrLoad("schedules:$branchId:$date") {
         col("daily_schedules").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
             .documents.mapNotNull { DailySchedule.fromDoc(it) }
             .sortedBy { it.time }
+    }
 
     /**
      * v1.2.5: 지사 알림 일정 실시간 구독 — 관리자가 발송 알림을 [삭제]·변경하면
@@ -1788,6 +1798,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
         ).await()
+        QueryCache.clear() // v1.2.36: 쓰기 후 조회 캐시 즉시 무효화
         DailySchedule(
             id = targetId,
             branchId = branchId,
@@ -1807,6 +1818,7 @@ class SafetyRepository(private val appContext: Context? = null) {
     /** v1.2.4: 예약 취소·삭제 — 예정은 [취소], 발송 완료(sent)·놓침 포함 모든 상태는 [삭제]로 지울 수 있다. */
     suspend fun deleteSchedule(schedule: DailySchedule): Result<Unit> = runCatching {
         col("daily_schedules").document(schedule.id).delete().await()
+        QueryCache.clear()
     }
 
     /** 주간(07:00~18:59) / 야간(19:00~06:59) 구분 — 표시용 배지 (v1.2.2 기준 변경) */
@@ -2047,11 +2059,12 @@ class SafetyRepository(private val appContext: Context? = null) {
     suspend fun getSubmission(branchId: String, date: String, vehicleId: String): CheckSubmission? =
         CheckSubmission.fromDoc(col("submissions").document(submissionId(branchId, date, vehicleId)).get().await())
 
-    suspend fun listVehicleSubmissions(branchId: String, vehicleId: String, limit: Int = 14): List<CheckSubmission> =
+    suspend fun listVehicleSubmissions(branchId: String, vehicleId: String, limit: Int = 14): List<CheckSubmission> = QueryCache.getOrLoad("subs:vehicle:$branchId:$vehicleId:$limit") {
         col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId).get().await()
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
             .sortedByDescending { it.date }
             .take(limit)
+    }
 
     /** v1.2.4: 내 제출 문서 전체(최근 24시간·날짜별 넘김 화면용 — 제한 없음) */
     suspend fun listVehicleSubmissionsAll(branchId: String, vehicleId: String): List<CheckSubmission> =
@@ -2130,13 +2143,15 @@ class SafetyRepository(private val appContext: Context? = null) {
         return upcoming ?: rounds.minByOrNull { it.time }
     }
 
-    suspend fun listSubmissionsOfBranchOnDate(branchId: String, date: String): List<CheckSubmission> =
+    suspend fun listSubmissionsOfBranchOnDate(branchId: String, date: String): List<CheckSubmission> = QueryCache.getOrLoad("subs:branch:$branchId:$date") {
         col("submissions").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
+    }
 
-    suspend fun listSubmissionsOnDate(date: String): List<CheckSubmission> =
+    suspend fun listSubmissionsOnDate(date: String): List<CheckSubmission> = QueryCache.getOrLoad("subs:date:$date") {
         col("submissions").whereEqualTo("date", date).get().await()
             .documents.mapNotNull { CheckSubmission.fromDoc(it) }
+    }
 
     /** v1.2.6: 지사 제출 실시간 구독 (특정 날짜) — 소팀장 [오늘 현황] X / N회·회차 배지 즉시 갱신 */
     fun observeSubmissionsOfBranchOnDate(branchId: String, date: String): Flow<List<CheckSubmission>> = callbackFlow {
@@ -2236,6 +2251,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             ),
             SetOptions.merge(),
         ).await()
+        QueryCache.clear() // v1.2.36: 쓰기 후 조회 캐시 즉시 무효화
         // 참고용: 차량 문서에도 마지막 BP근무자 이름 기록 (실패해도 제출은 유지)
         runCatching {
             col("vehicles").document(vehicleId).update(
@@ -2324,9 +2340,10 @@ class SafetyRepository(private val appContext: Context? = null) {
     // ======================= 푸시 수신 기록 (push_receipts/{date}_{branchId}_{vehicleId}) =======================
 
     /** 해당 날짜의 모든 차량 수신 기록 (마스터·본부·같은 지사 팀장만 규칙상 조회 가능) */
-    suspend fun listPushReceiptsOnDate(date: String): List<PushReceipt> =
+    suspend fun listPushReceiptsOnDate(date: String): List<PushReceipt> = QueryCache.getOrLoad("receipts:date:$date") {
         col("push_receipts").whereEqualTo("date", date).get().await()
             .documents.mapNotNull { PushReceipt.fromDoc(it) }
+    }
 
     /** v1.2.6: 푸시 수신 기록 실시간 구독 (특정 날짜) — 본부·마스터 [현황] 탭 */
     fun observePushReceiptsOnDate(date: String): Flow<List<PushReceipt>> = callbackFlow {
@@ -2344,9 +2361,10 @@ class SafetyRepository(private val appContext: Context? = null) {
         PushReceipt.fromDoc(col("push_receipts").document(receiptId(date, branchId, vehicleId)).get().await())
 
     /** v1.2.8: 지사 범위 푸시 수신 기록 — 소팀장 오늘 현황(규칙상 같은 지사만 목록 조회 허용) */
-    suspend fun listPushReceiptsOfBranchOnDate(branchId: String, date: String): List<PushReceipt> =
+    suspend fun listPushReceiptsOfBranchOnDate(branchId: String, date: String): List<PushReceipt> = QueryCache.getOrLoad("receipts:branch:$branchId:$date") {
         col("push_receipts").whereEqualTo("branchId", branchId).whereEqualTo("date", date).get().await()
             .documents.mapNotNull { PushReceipt.fromDoc(it) }
+    }
 
     /** v1.2.8: 지사 범위 푸시 수신 기록 실시간 구독 — 소팀장 오늘 현황 */
     fun observePushReceiptsOfBranchOnDate(branchId: String, date: String): Flow<List<PushReceipt>> = callbackFlow {
@@ -2409,6 +2427,7 @@ class SafetyRepository(private val appContext: Context? = null) {
         val ref = col(SafetyPledgeRules.COLLECTION).document(id)
         try {
             ref.set(data).await()
+            QueryCache.clear() // v1.2.36: 쓰기 후 조회 캐시 즉시 무효화
             SafetyPledge.fromMap(id, data) ?: error("제출 내용을 확인하지 못했습니다.")
         } catch (e: Exception) {
             // 같은 회차 문서가 이미 있으면(다른 기기·재시도) 생성은 거부되지만 이미 제출된 것이므로 성공으로 안내
@@ -2421,15 +2440,19 @@ class SafetyRepository(private val appContext: Context? = null) {
         }
     }
 
-    suspend fun listPledgesOnDate(date: String): List<SafetyPledge> = runCatching {
-        col(SafetyPledgeRules.COLLECTION).whereEqualTo("shiftDate", date).get().await()
-            .documents.mapNotNull { parsePledgeDoc(it) }
-    }.getOrDefault(emptyList())
+    suspend fun listPledgesOnDate(date: String): List<SafetyPledge> = QueryCache.getOrLoad("pledges:date:$date") {
+        runCatching {
+            col(SafetyPledgeRules.COLLECTION).whereEqualTo("shiftDate", date).get().await()
+                .documents.mapNotNull { parsePledgeDoc(it) }
+        }.getOrDefault(emptyList())
+    }
 
-    suspend fun listPledgesOfBranchOnDate(branchId: String, date: String): List<SafetyPledge> = runCatching {
-        col(SafetyPledgeRules.COLLECTION).whereEqualTo("branchId", branchId).whereEqualTo("shiftDate", date).get().await()
-            .documents.mapNotNull { parsePledgeDoc(it) }
-    }.getOrDefault(emptyList())
+    suspend fun listPledgesOfBranchOnDate(branchId: String, date: String): List<SafetyPledge> = QueryCache.getOrLoad("pledges:branch:$branchId:$date") {
+        runCatching {
+            col(SafetyPledgeRules.COLLECTION).whereEqualTo("branchId", branchId).whereEqualTo("shiftDate", date).get().await()
+                .documents.mapNotNull { parsePledgeDoc(it) }
+        }.getOrDefault(emptyList())
+    }
 
     /** 본부·마스터 — 그 날짜 전체 오늘안전다짐 실시간 구독 */
     fun observePledgesOnDate(date: String): Flow<List<SafetyPledge>> = callbackFlow {
@@ -2539,6 +2562,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             if (opened && snap.getLong("openedAtMs") == null) updates["openedAtMs"] = now
             if (updates.size > 1) ref.update(updates).await()
         }
+        QueryCache.clear()
     }
 
     // ======================= 앱 업데이트 / 배포 정보 (system_config/app_release) =======================
@@ -2645,14 +2669,16 @@ class SafetyRepository(private val appContext: Context? = null) {
         runCatching { NewsView.fromDoc(newsViewRef(date, branchId, vehicleId).get().await()) }.getOrNull()
 
     /** 해당 날짜의 안전 뉴스 시청 기록 (소팀장: 자기 지사만 · 본부/마스터: 전체) */
-    suspend fun listNewsViewsOnDate(date: String, onlyBranchId: String? = null): List<NewsView> = runCatching {
-        val query = if (onlyBranchId != null) {
-            col("news_views").whereEqualTo("branchId", onlyBranchId).whereEqualTo("date", date)
-        } else {
-            col("news_views").whereEqualTo("date", date)
-        }
-        query.get().await().documents.mapNotNull { NewsView.fromDoc(it) }
-    }.getOrDefault(emptyList())
+    suspend fun listNewsViewsOnDate(date: String, onlyBranchId: String? = null): List<NewsView> = QueryCache.getOrLoad("newsviews:$date:${onlyBranchId ?: "all"}") {
+        runCatching {
+            val query = if (onlyBranchId != null) {
+                col("news_views").whereEqualTo("branchId", onlyBranchId).whereEqualTo("date", date)
+            } else {
+                col("news_views").whereEqualTo("date", date)
+            }
+            query.get().await().documents.mapNotNull { NewsView.fromDoc(it) }
+        }.getOrDefault(emptyList())
+    }
 
     /**
      * 차량이 '▶ 공식 영상 재생'을 눌러 실제 재생 모달을 열 때마다 시청 기록 +1.
@@ -2690,6 +2716,7 @@ class SafetyRepository(private val appContext: Context? = null) {
                 "lastVideoTitle" to titleValue,
             )
         ).await()
+        QueryCache.clear()
         NewsView(
             id = ref.id, date = date, branchId = branchId, vehicleId = vehicleId,
             callsign = callSignValue, viewCount = count, videoIds = videoIds,
@@ -3118,32 +3145,40 @@ class SafetyRepository(private val appContext: Context? = null) {
         "${branchId}_${type}_${month}_${vehicleId}_$ts"
 
     /** 내 차량의 정기점검 기록 (최신순 · type null 이면 3종 전체) */
-    suspend fun listVehicleInspections(branchId: String, vehicleId: String, type: String? = null): List<MonthlyInspection> = runCatching {
-        var q = col("monthly_inspections").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId)
-        if (type != null) q = q.whereEqualTo("type", type)
-        q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedByDescending { it.createdAtMs }
-    }.getOrDefault(emptyList())
+    suspend fun listVehicleInspections(branchId: String, vehicleId: String, type: String? = null): List<MonthlyInspection> = QueryCache.getOrLoad("insp:vehicle:$branchId:$vehicleId:${type ?: "all"}") {
+        runCatching {
+            var q = col("monthly_inspections").whereEqualTo("branchId", branchId).whereEqualTo("vehicleId", vehicleId)
+            if (type != null) q = q.whereEqualTo("type", type)
+            q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedByDescending { it.createdAtMs }
+        }.getOrDefault(emptyList())
+    }
 
-    suspend fun listInspectionsByMonth(month: String, type: String, onlyBranchId: String? = null): List<MonthlyInspection> = runCatching {
-        var q = col("monthly_inspections").whereEqualTo("month", month).whereEqualTo("type", type)
-        if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
-        q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedBy { it.createdAtMs }
-    }.getOrDefault(emptyList())
+    suspend fun listInspectionsByMonth(month: String, type: String, onlyBranchId: String? = null): List<MonthlyInspection> = QueryCache.getOrLoad("insp:month:$month:$type:${onlyBranchId ?: "all"}") {
+        runCatching {
+            var q = col("monthly_inspections").whereEqualTo("month", month).whereEqualTo("type", type)
+            if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+            q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedBy { it.createdAtMs }
+        }.getOrDefault(emptyList())
+    }
 
-    suspend fun listInspectionsByQuarter(quarter: String, type: String, onlyBranchId: String? = null): List<MonthlyInspection> = runCatching {
-        var q = col("monthly_inspections").whereEqualTo("quarter", quarter).whereEqualTo("type", type)
-        if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
-        q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedBy { it.createdAtMs }
-    }.getOrDefault(emptyList())
+    suspend fun listInspectionsByQuarter(quarter: String, type: String, onlyBranchId: String? = null): List<MonthlyInspection> = QueryCache.getOrLoad("insp:quarter:$quarter:$type:${onlyBranchId ?: "all"}") {
+        runCatching {
+            var q = col("monthly_inspections").whereEqualTo("quarter", quarter).whereEqualTo("type", type)
+            if (onlyBranchId != null) q = q.whereEqualTo("branchId", onlyBranchId)
+            q.get().await().documents.mapNotNull { MonthlyInspection.fromDoc(it) }.sortedBy { it.createdAtMs }
+        }.getOrDefault(emptyList())
+    }
 
-    /** 현황 탭용: 이번 달(블랙박스·사다리) + 이번 분기(소화기) 정기점검 통합 조회 */
+    /** 현황 탭용: 이번 달(사다리·블랙박스) + 이번 분기(소화기) 정기점검 통합 조회 — v1.2.36 탭 순서 사다리 → 블랙박스 → 소화기 */
     suspend fun listInspectionsForOverview(onlyBranchId: String? = null): List<MonthlyInspection> {
         val now = InspectionPeriod.kstNow()
         val month = InspectionPeriod.monthKey(now)
         val quarter = InspectionPeriod.quarterKey(now)
-        return listInspectionsByMonth(month, "blackbox", onlyBranchId) +
+        return QueryCache.getOrLoad("insp:overview:${onlyBranchId ?: "all"}:${InspectionPeriod.kstDateStr(now)}") {
             listInspectionsByMonth(month, "ladder", onlyBranchId) +
-            listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId)
+                listInspectionsByMonth(month, "blackbox", onlyBranchId) +
+                listInspectionsByQuarter(quarter, "extinguisher", onlyBranchId)
+        }
     }
 
     /** v1.2.26: 내 차량 정기점검 실시간 구독 — 관리자·차량 삭제/제출/수정 즉시 반영 (최신순) */
@@ -3217,6 +3252,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             if (insp.branchId != bid || insp.vehicleId != vid) error("본인 차량의 점검 기록만 삭제할 수 있습니다.")
         }
         col("monthly_inspections").document(insp.id).delete().await()
+        QueryCache.clear() // v1.2.36: 삭제 후 조회 캐시 즉시 무효화
     }
 
     private fun validateInspectionItems(schema: InspectionTypeDef, itemsIn: Map<String, String>): Map<String, String> {
@@ -3276,6 +3312,7 @@ class SafetyRepository(private val appContext: Context? = null) {
             "inspectorName" to callSignValue,
         )
         col("monthly_inspections").document(docId).set(data).await()
+        QueryCache.clear() // v1.2.36: 쓰기 후 조회 캐시 즉시 무효화
         MonthlyInspection(
             id = docId, type = type, branchId = branchId, branchName = branchNamValue, vehicleId = vehicleId,
             callsign = callSignValue, area = areaValue, month = month, quarter = quarter, date = date,
@@ -3308,10 +3345,55 @@ class SafetyRepository(private val appContext: Context? = null) {
             "inspectorName" to existing.inspectorName,
         )
         col("monthly_inspections").document(existing.id).set(data).await()
+        QueryCache.clear() // v1.2.36: 쓰기 후 조회 캐시 즉시 무효화
         existing.copy(
             items = clean, blackboxType = clean["type"] ?: "", versionDate = clean["version"] ?: "",
             notes = notesValue, hasIssue = hasIssue, photos = cleanPhotos,
         )
+    }
+
+
+    /* ---------------- v1.2.36: 정기점검 관리자 답변(피드백) ---------------- */
+    /**
+     * 관리자 답변 작성·수정 — 소팀장(본인 지사)·본부·마스터만 가능(규칙이 서버에서도 adminReply* 3개 필드만 허용).
+     * 차량 화면은 이미 열려 있는 observeVehicleInspections 실시간 구독으로 새로고침 없이 즉시 반영됩니다.
+     */
+    suspend fun saveInspectionReply(session: Session, insp: MonthlyInspection, replyText: String, roleLabel: String = ""): Result<Unit> = runCatching {
+        if (session.role == Role.VEHICLE) error("관리자만 점검 답변을 작성할 수 있습니다.")
+        if (session.role == Role.BRANCH_MANAGER && !session.branchId.isNullOrBlank() && insp.branchId != session.branchId) {
+            error("자기 지사 점검 기록에만 답변할 수 있습니다.")
+        }
+        val text = replyText.trim()
+        if (text.isEmpty()) error("답변 내용을 입력하세요.")
+        if (text.length > 1000) error("답변은 1000자 이하로 입력하세요.")
+        val role = roleLabel.ifBlank {
+            when (session.role) {
+                Role.MASTER -> "마스터"
+                Role.HQ -> "본부 관리자"
+                else -> "소팀장"
+            }
+        }
+        val by = listOf(role, session.name).filter { it.isNotBlank() }.joinToString(" ").trim().take(60)
+        col("monthly_inspections").document(insp.id).update(
+            mapOf(
+                "adminReply" to text,
+                "adminReplyBy" to by,
+                "adminReplyAtMs" to System.currentTimeMillis(),
+            )
+        ).await()
+        QueryCache.clear()
+    }
+
+    /** 관리자 답변 삭제 — 3개 필드를 빈 값으로 초기화(규칙: adminReply* 필드만 update) */
+    suspend fun deleteInspectionReply(session: Session, insp: MonthlyInspection): Result<Unit> = runCatching {
+        if (session.role == Role.VEHICLE) error("관리자만 점검 답변을 삭제할 수 있습니다.")
+        if (session.role == Role.BRANCH_MANAGER && !session.branchId.isNullOrBlank() && insp.branchId != session.branchId) {
+            error("자기 지사 점검 기록의 답변만 삭제할 수 있습니다.")
+        }
+        col("monthly_inspections").document(insp.id).update(
+            mapOf("adminReply" to "", "adminReplyBy" to "", "adminReplyAtMs" to 0L)
+        ).await()
+        QueryCache.clear()
     }
 
 }

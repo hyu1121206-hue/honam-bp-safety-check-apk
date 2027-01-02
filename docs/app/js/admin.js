@@ -27,7 +27,9 @@ import { mapPledges, pledgesForVehicleDay, pledgeRoundAt } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 import { buildSafetyCultureCard } from "./safetyculture.js";
 // v1.2.34: 홈 화면 아이콘 미확인 알림 배지
-import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts } from "./badge.js";
+import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, setManagerBadgeParts, getManagerBadgeCount, resetManagerBadgeParts, countBadgeUnsubmittedRounds, countPendingInspectionBadgesForVehicles } from "./badge.js";
+// v1.2.36: 현황 > 요약 오늘 날씨 1줄 (기존 GPS 날씨 모듈 재사용)
+import { loadWeather, onWeatherChange, weatherOneLineEl, openWeatherDetailModal } from "./weather.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
   const isMaster = session.role === "master";
@@ -36,15 +38,15 @@ export async function renderAdmin(root, { session, onLogout }) {
   //   · '지사·소팀장' · '본부 관리자' 관리 탭은 관리 그룹으로 이동
   // v1.2.35: 메뉴 정리 — 알림의 [즉시발송처리 결과](마스터는 + 발송 로그)를 [발송 내역] 필터 칩으로 통합 · 관리에 [미리보기] 추가
   const NAV_GROUPS = isMaster ? [
-    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
+    { key: "status", label: "현황", subs: [{ key: "summary", label: "요약" }, { key: "check", label: "안전체크" }, { key: "pledges", label: "오늘안전다짐" }] },
     { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "history", label: "발송 내역" }] },
-    { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
+    { key: "inspect", label: "점검", subs: [{ key: "ladder", label: "사다리 점검" }, { key: "blackbox", label: "블랙박스 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
     { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "release", label: "배포 관리" }, { key: "security", label: "보안 관리" }, { key: "preview", label: "미리보기" }] },
   ] : [
-    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
+    { key: "status", label: "현황", subs: [{ key: "summary", label: "요약" }, { key: "check", label: "안전체크" }, { key: "pledges", label: "오늘안전다짐" }] },
     { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "history", label: "발송 내역" }] },
-    { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
+    { key: "inspect", label: "점검", subs: [{ key: "ladder", label: "사다리 점검" }, { key: "blackbox", label: "블랙박스 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
     { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "security", label: "보안 잠금" }, { key: "preview", label: "미리보기" }] },
   ];
@@ -52,9 +54,11 @@ export async function renderAdmin(root, { session, onLogout }) {
   let adminHistoryFilter = "urgent";
   const groupOfSub = (k) => NAV_GROUPS.find((g) => g.subs.some((s) => s.key === k)) || NAV_GROUPS[0];
   // v1.2.25: 중대재해 알림 푸시 클릭(?go=disaster) → 뉴스 > [중대재해] 직행
-  let initialSub = "overview";
+  let initialSub = "summary";
   try { if (new URLSearchParams(location.search).get("go") === "disaster") initialSub = "disaster"; } catch {}
   let sub = initialSub, groupKey = groupOfSub(initialSub).key, tabToken = 0, tabCleanup = null;
+  // v1.2.36: 현황 > 안전체크 소팀 필터 (요약에서 소팀 카드 클릭 시 그 소팀으로 이동)
+  let adminBranchFilter = "all";
   const lastSubByGroup = { [groupKey]: sub };
 
   clear(root);
@@ -111,7 +115,8 @@ export async function renderAdmin(root, { session, onLogout }) {
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (sub === "overview") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken, session, isMaster, () => selectSub("pledges"));
+    if (sub === "summary") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken, session, isMaster, () => selectSub("pledges"), { mode: "summary", branchFilter: adminBranchFilter, onBranchFilterChange: (id) => { adminBranchFilter = id; }, onOpenCheck: (branchId) => { if (branchId) adminBranchFilter = branchId; selectSub("check"); }, onOpenPledges: () => selectSub("pledges"), onOpenInspect: () => selectGroup("inspect") });
+    else if (sub === "check") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken, session, isMaster, () => selectSub("pledges"), { mode: "check", branchFilter: adminBranchFilter, onBranchFilterChange: (id) => { adminBranchFilter = id; }, onOpenPledges: () => selectSub("pledges") });
     else if (sub === "pledges") cleanup = await renderPledgeAdminTab(contentEl, { isAlive: () => token === tabToken, onlyBranchId: null });
     else if (sub === "branches") cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
     else if (sub === "hqAdmins") cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
@@ -137,7 +142,7 @@ export async function renderAdmin(root, { session, onLogout }) {
     else if (sub === "preview") renderAdminPreviewTab(contentEl);
     else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
-    else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: null });
+    else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: null, session, onReplyChanged: () => { if (tabCleanup) { try { tabCleanup(); } catch {} tabCleanup = null; } switchTab(); } });
     else if (sub === "pushLogs" && isMaster) cleanup = await renderPushLogsTab(contentEl);
     else if (sub === "release" && isMaster) await renderAppReleaseTab(contentEl);
     else if (sub === "security" && isMaster) await renderSecurityAdminTab(contentEl, { session, isAlive: () => token === tabToken });
@@ -177,8 +182,9 @@ export async function renderAdmin(root, { session, onLogout }) {
 }
 
 /* ================= 현황 (마스터·본부 공용) ================= */
-async function renderOverviewTab(host, token, isAlive = () => true, session = {}, isMaster = false, onOpenPledges = null) {
-  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], pledges: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null,
+async function renderOverviewTab(host, token, isAlive = () => true, session = {}, isMaster = false, onOpenPledges = null, opts = {}) {
+  const mode = opts.mode || "check"; // v1.2.36: "summary" 요약 | "check" 안전체크
+  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], pledges: [], branchFilter: opts.branchFilter || "all", csvMode: "daily", csvBusy: false, csvError: null,
     // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
     collapsed: new Set(), accordionInit: false,
     // v1.2.9: 실시간 조회 절약 모드 (system_config/security_policy.economyMode — 필드 없으면 기본 ON)
@@ -347,23 +353,30 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
     return area;
   };
 
+  let unsubWeather = null;
   const render = () => {
     clear(rootEl);
-    rootEl.appendChild(el("div", { class: "row" }, [
-      button("◀ 이전날", () => { state.date = minusDay(state.date); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
-      el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(state.date) }),
-      button("다음날 ▶", () => { state.date = plusDays(state.date, 1); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
-    ]));
+    if (mode === "summary") {
+      rootEl.appendChild(el("div", { class: "row row-between" }, [
+        el("div", { class: "title", style: { margin: 0 }, text: dayLabel(state.date) + " 요약" }),
+        button("새로고침", () => { try { core.clearQueryCache(); } catch {} load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      ]));
+    } else {
+      rootEl.appendChild(el("div", { class: "row" }, [
+        button("◀ 이전날", () => { state.date = minusDay(state.date); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+        el("strong", { class: "grow", style: { textAlign: "center" }, text: dayLabel(state.date) }),
+        button("다음날 ▶", () => { state.date = plusDays(state.date, 1); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
+      ]));
+      if (typeof onOpenPledges === "function") rootEl.appendChild(buildPledgeNoticeCard({ onOpen: onOpenPledges }));
+    }
     if (state.message) rootEl.appendChild(banner(state.message, "error"));
-    // v1.2.32: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
-    if (typeof onOpenPledges === "function") rootEl.appendChild(buildPledgeNoticeCard({ onOpen: onOpenPledges }));
     if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
 
     const allActiveBranches = state.branches.filter((b) => b.active);
     if (state.branchFilter !== "all" && !allActiveBranches.some((b) => b.id === state.branchFilter)) state.branchFilter = "all";
     // v1.2.0: 본부·마스터 — 소팀 필터 칩 (전체 + 각 소팀명) · 전체 선택 시에도 소팀별 섹션으로 구분
     if (allActiveBranches.length > 1) {
-      rootEl.appendChild(buildBranchFilterChips(allActiveBranches, state.branchFilter, (id) => { state.branchFilter = id; state.csvError = null; state.message = null; render(); }));
+      rootEl.appendChild(buildBranchFilterChips(allActiveBranches, state.branchFilter, (id) => { state.branchFilter = id; if (typeof opts.onBranchFilterChange === "function") opts.onBranchFilterChange(id); state.csvError = null; state.message = null; render(); }));
     }
     // v1.2.9: 절약 모드 상태 표시 — 접힌 소팀은 실시간 구독을 하지 않습니다
     if (allActiveBranches.length > 0) {
@@ -414,21 +427,26 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
     // v1.2.34: 관리자(본부·마스터) 홈 화면 아이콘 배지 — 지금 불러온 오늘 데이터 기준 미제출 회차 + 현재 교대 오늘안전다짐 미작성(추가 읽기 0)
     try {
       if (state.date !== today()) {
-        setManagerBadgeParts({ unsubmittedRounds: 0, missingPledges: 0 });
+        setManagerBadgeParts({ unsubmittedRounds: 0, missingPledges: 0, missingInspections: 0 });
       } else {
         const allVeh = allActiveBranches.flatMap((b) => (state.vehiclesByBranch.get(b.id) || []).filter((v) => v.active));
         const allPledgeMap = mapPledges(state.pledges || []);
         let unsubTotal = 0;
+        const nowMs = Date.now();
         for (const v of allVeh) {
-          const vRounds = roundsOfVehicle(v.branchId, state.date, v.id, state.schedules.get(v.branchId) || [], subsAllByVehicle.get(v.id) || []);
-          unsubTotal += roundStatusSummary(vRounds).unsubmitted;
+          const vRounds = roundsOfVehicle(v.branchId, state.date, v.id, state.schedules.get(v.branchId) || [], subsAllByVehicle.get(v.id) || [])
+            .filter((r) => r.schedule && !r.isSubmitted && r.schedule.status === "sent");
+          // v1.2.36: 주·야간 교대 시간 기준 배지 (주간 알림은 19:00까지 · 야간 알림은 07:00까지)
+          unsubTotal += countBadgeUnsubmittedRounds(vRounds, nowMs, state.date);
         }
         const pr = pledgeRoundAt(new Date());
         let missPledge = 0;
         if (pr.shiftDate === state.date) {
           for (const v of allVeh) if (!allPledgeMap.get(`${v.branchId}_${v.id}_${pr.shiftDate}_${pr.shift}`)) missPledge += 1;
         }
-        setManagerBadgeParts({ unsubmittedRounds: unsubTotal, missingPledges: missPledge });
+        // v1.2.36: 정기점검 미제출 배지 (소화기 1·4·7·10월 1~10일 +1 · 블랙박스 15일~말일 +1)
+        const missingInspections = countPendingInspectionBadgesForVehicles(state.inspections || [], allVeh, nowMs);
+        setManagerBadgeParts({ unsubmittedRounds: unsubTotal, missingPledges: missPledge, missingInspections });
       }
       refreshAppBadge();
     } catch {}
@@ -439,10 +457,81 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
     const notReceived = sentVehicleIds.filter((id) => !receiptByVehicle.has(id) && !submittedIds.has(id)).length;
     const rate = targetTotal ? Math.round((done / targetTotal) * 100) : 0;
 
+    // ---- v1.2.36: 현황 > 요약 모드 (KPI 3칸 + 오늘 날씨 1줄 + 오늘의 안전문화 + 소팀 요약 카드 · 차량 카드 0장) ----
+    if (mode === "summary") {
+      const allVeh = allActiveBranches.flatMap((b) => (state.vehiclesByBranch.get(b.id) || []).filter((v) => v.active));
+      const pm = mapPledges(state.pledges || []);
+      const pr = pledgeRoundAt(new Date());
+      let pDone = 0, pTotal = 0;
+      const shifts = (state.date === today() && pr.shiftDate === state.date) ? [pr.shift] : ["day", "night"];
+      for (const v of allVeh) for (const sh of shifts) { pTotal += 1; if (pm.get(`${v.branchId}_${v.id}_${state.date}_${sh}`)) pDone += 1; }
+      const outdatedAllS = allVeh.filter((v) => vehicleVersionInfo(v).outdated);
+      const kpiHost = el("div", { class: "kpi-row", "data-kpi-row": "1" });
+      const mkKpi = (key, label, value, subText, tone, onClick) => el("button", { type: "button", class: `kpi-box kpi-${tone}`, "data-kpi": key, on: { click: onClick } }, [
+        el("span", { class: "kpi-label", text: label }), el("strong", { class: "kpi-value", text: value }), subText ? el("span", { class: "kpi-sub", text: subText }) : null,
+      ]);
+      kpiHost.appendChild(mkKpi("check", "안전체크", `${done}/${targetTotal}`, targetTotal && done < targetTotal ? `미제출 ${targetTotal - done}` : "", "check", () => { if (typeof opts.onOpenCheck === "function") opts.onOpenCheck(null); }));
+      kpiHost.appendChild(mkKpi("pledge", "안전다짐", `${pDone}/${pTotal}`, pTotal && pDone < pTotal ? `미작성 ${pTotal - pDone}` : "", "pledge", () => { if (typeof onOpenPledges === "function") onOpenPledges(); }));
+      const inspDoneS = allVeh.filter((v) => vehicleInspectionStatuses((state.inspections || []).filter((i) => i.vehicleId === v.id)).every((x) => x.status === "done")).length;
+      const inspTotalS = allVeh.length;
+      kpiHost.appendChild(mkKpi("inspect", "정기점검", `${inspDoneS}/${inspTotalS}`, inspTotalS && inspDoneS < inspTotalS ? `미완료 ${inspTotalS - inspDoneS}` : "", "inspect", () => { if (typeof opts.onOpenInspect === "function") opts.onOpenInspect(); }));
+      rootEl.appendChild(kpiHost);
+
+      // 구버전 N대 — 1대 이상 있을 때만 KPI 아래 얇은 1줄 배너 (0대면 완전히 숨김)
+      if (outdatedAllS.length > 0) {
+        rootEl.appendChild(el("div", { class: "card noti-update-bar outdated-banner", "data-outdated-banner": "1", style: { padding: "8px 12px", marginBottom: "8px" } }, [
+          el("div", { class: "row row-between" }, [
+            el("span", { class: "small", style: { fontWeight: "800", color: "var(--amber)" }, text: `구버전 ${outdatedAllS.length}대` }),
+            button("알림 보내기", async () => {
+              const labels = outdatedAllS.map((v) => vehicleTitle(v)).join(", ");
+              const ok = await confirmDialog("구버전 업데이트 알림", `구버전 차량 ${outdatedAllS.length}대(${labels})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.`, { okLabel: "업데이트 알림 보내기" });
+              if (!ok) return;
+              const r = await core.requestManualUpdateNotice(outdatedAllS.map((v) => v.id), `${isMaster ? "마스터" : "본부 관리자"} ${session.name || ""}`.trim());
+              if (r.ok) toast(`구버전 ${r.queued}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다.`, "ok");
+              else toast(r.message || "업데이트 알림을 요청하지 못했습니다.", "error");
+            }, "tonal", { class: "btn btn-tonal btn-sm" }),
+          ]),
+        ]));
+      }
+
+      // v1.2.36(추가): 오늘 날씨 1줄 카드 — 대원 홈과 동일한 기존 GPS 날씨 모듈 재사용
+      const weatherHost = el("div", { "data-admin-weather": "1" });
+      const drawWeather = () => { clear(weatherHost); weatherHost.appendChild(weatherOneLineEl({ onDetail: openWeatherDetailModal })); };
+      drawWeather();
+      rootEl.appendChild(weatherHost);
+      if (unsubWeather) { try { unsubWeather(); } catch {} }
+      unsubWeather = onWeatherChange(() => { if (isAlive()) drawWeather(); });
+      loadWeather().catch(() => {});
+
+      rootEl.appendChild(buildSafetyCultureCard({ variant: "admin", compact: true, onGoNews: null }));
+
+      if (!allActiveBranches.length) rootEl.appendChild(el("div", { class: "empty", text: "등록된 지사가 없습니다. [지사·소팀장] 탭에서 먼저 등록하세요." }));
+      for (const branch of allActiveBranches) {
+        const vehicles = (state.vehiclesByBranch.get(branch.id) || []).filter((v) => v.active);
+        const branchSubs = state.submissions.filter((s) => s.branchId === branch.id);
+        const subsByVehicle = groupSubmissionsByVehicle(branchSubs);
+        const dayScheds = state.schedules.get(branch.id) || [];
+        const brSum = branchRoundSummary(vehicles, { branchId: branch.id, date: state.date, schedules: dayScheds, submissionsByVehicle: subsByVehicle });
+        const brBadge = branchStatusBadge(brSum, { hasSchedule: dayScheds.length > 0 });
+        const openCheck = () => { if (typeof opts.onOpenCheck === "function") opts.onOpenCheck(branch.id); };
+        rootEl.appendChild(card(
+          el("div", { class: "row row-between", role: "button", tabindex: "0", style: { cursor: "pointer" }, on: { click: openCheck, keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openCheck(); } } } }, [
+            el("div", { class: "grow" }, [
+              el("strong", { class: "title", style: { margin: 0 }, text: branch.displayTeamName }),
+              el("div", { class: "small muted", text: `${vehicles.length}대 · 안전메시지 체크 ${brSum.doneSlots}/${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대` }),
+            ]),
+            el("span", { class: `pill ${brBadge.cls}`, text: brBadge.text }),
+          ]),
+          el("div", { class: "mt6" }, [button("안전체크에서 보기 →", openCheck, "outline", { class: "btn btn-outline btn-sm btn-block" })]),
+        ));
+      }
+      return;
+    }
+
     const sum = card(
       el("div", { class: "row row-between" }, [
         el("div", { class: "title", style: { margin: 0 }, text: "전체 제출 현황" }),
-        button("새로고침", load, "outline", { class: "btn btn-outline btn-sm" }),
+        button("새로고침", () => { try { core.clearQueryCache(); } catch {} load(); }, "outline", { class: "btn btn-outline btn-sm" }),
       ]),
       el("div", { class: "small mt6", text: `${state.date} · 등록 차량 ${total}대 · 발송 대상 ${targetTotal}대 중 ${done}대 제출 (${rate}%)` }),
       el("div", { class: "progress" }, [el("div", { class: "progress-bar", style: { width: rate + "%" } })]),
@@ -562,6 +651,7 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
             pledges: pledgesForVehicleDay(pledgeMap, branch.id, v.id, state.date),
             // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 본부/마스터 요청자 표시
             requestedBy: `${isMaster ? "마스터" : "본부 관리자"} ${session.name || ""}`.trim(),
+            session,
             // v1.2.20: 본부/마스터 [기기 초기화] — 1차량=1기기 고정 해제(다음 로그인 기기 1대로 재고정)
             onResetDevice: async (veh) => {
               if (!veh || !veh.boundDeviceId) return;
@@ -597,7 +687,7 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
     const eco = p ? p.economyMode !== false : true;
     if (eco !== state.economy) { state.economy = eco; if (!state.loading) render(); }
   });
-  return () => { try { unsubInsps(); } catch {} try { unsubPolicy(); } catch {} teardownLive(); };
+  return () => { try { unsubInsps(); } catch {} try { unsubPolicy(); } catch {} try { if (unsubWeather) unsubWeather(); } catch {} try { unsubWeather = null; } catch {} teardownLive(); };
 }
 
 /* ================= 지사·소팀장 ================= */

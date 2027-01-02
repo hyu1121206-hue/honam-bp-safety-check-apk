@@ -91,9 +91,9 @@ fun MasterDashboardScreen(
     onConsumedDisaster: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "overview") }
+    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "summary") }
     var lastSub by remember {
-        mutableStateOf(mapOf("status" to "overview", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "branches"))
+        mutableStateOf(mapOf("status" to "summary", "alert" to "schedule", "inspect" to "ladder", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "branches"))
     }
     var preview by remember { mutableStateOf<PreviewTarget?>(null) }
     var showGuide by remember { mutableStateOf(false) }
@@ -201,9 +201,9 @@ fun MasterDashboardScreen(
     //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
     //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리·미리보기) 빠짐없이 포함
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"), SubTabItem("pledges", "오늘안전다짐"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("summary", "요약"), SubTabItem("check", "안전체크"), SubTabItem("pledges", "오늘안전다짐"))),
         NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("history", "발송 내역"))),
-        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
+        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("ladder", "사다리 점검"), SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
         NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("branches", "지사·소팀장"), SubTabItem("hqAdmins", "본부 관리자"), SubTabItem("release", "배포 관리"), SubTabItem("security", "보안 관리"), SubTabItem("preview", "미리보기"))),
     )
@@ -368,7 +368,13 @@ fun MasterDashboardScreen(
                     onSelect = { k -> sub = k; lastSub = lastSub + (groupKey to k) },
                 ) {
                     when (sub) {
-                        "overview" -> HqOverviewTab(repo, "마스터 ${session.name}".trim(), onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") })
+                        "summary" -> HqOverviewTab(
+                            repo, "마스터 ${session.name}".trim(), mode = "summary", session = session,
+                            onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") },
+                            onOpenCheck = { sub = "check"; lastSub = lastSub + ("status" to "check") },
+                            onOpenInspect = { sub = "ladder"; lastSub = lastSub + ("inspect" to "ladder") },
+                        )
+                        "check" -> HqOverviewTab(repo, "마스터 ${session.name}".trim(), mode = "check", onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") }, session = session)
                         "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = null, branch = null)
                         "branches" -> HqBranchesTab(repo)
                         "hqAdmins" -> HqAdminsTab(repo, session, canManage = true)
@@ -385,14 +391,14 @@ fun MasterDashboardScreen(
                         }
                         "news" -> NewsPreviewTab(repo)
                         "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
-                        "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                        "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                        "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                        "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null, session = session)
+                        "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null, session = session)
+                        "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null, session = session)
                         "pushLogs" -> PushLogsTab(repo)
                         "release" -> AppReleaseTab(repo)
                         "security" -> SecurityAdminTab(repo, session)
                         "preview" -> MasterPreviewTab(repo, session, onStartPreview = { preview = it })
-                        else -> HqOverviewTab(repo, "마스터 ${session.name}".trim())
+                        else -> HqOverviewTab(repo, "마스터 ${session.name}".trim(), mode = "check", session = session)
                     }
                 }
             }

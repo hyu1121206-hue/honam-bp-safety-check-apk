@@ -55,6 +55,7 @@ import com.namwon.safetycheck.data.PhoneUtils
 import com.namwon.safetycheck.data.PledgeDayPair
 import com.namwon.safetycheck.data.PushReceipt
 import com.namwon.safetycheck.data.SafetyPledgeRules
+import com.namwon.safetycheck.data.Session
 import com.namwon.safetycheck.data.SafetyRepository
 import com.namwon.safetycheck.data.TimeUtils
 import com.namwon.safetycheck.data.Vehicle
@@ -213,6 +214,8 @@ fun VehicleCardSections(
     requestedBy: String? = null,
     // v1.2.33: 오늘안전다짐(주간/야간) — 접힘 요약에 작은 칩 표시(주간 ✓ / 주간 지각 / 주간 미작성 · 야간 …)
     pledges: PledgeDayPair? = null,
+    // v1.2.36: 정기점검 상세 모달의 관리자 답변 작성/수정에 쓸 로그인 세션
+    session: Session? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -348,7 +351,8 @@ fun VehicleCardSections(
         }
 
         /* ---- v1.2.21: 컴팩트 2줄 — 요약 칩 (정기점검 X/3 · 로그인 상태 · 뉴스 X/4(시청 시에만) · 권한 경고) ---- */
-        FlowRow(
+        /* v1.2.36: 접힘 상태엔 차량명+상태 점+회차 표시만 간결하게 — 보조 칩은 카드를 펼쳤을 때만 표시 */
+        if (expanded) FlowRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
@@ -404,6 +408,7 @@ fun VehicleCardSections(
             }
         }
 
+        // (위 요약 칩 FlowRow 끝)
         // ---- v1.2.35: 오늘 회차별 제출/미제출 · 예약 예정 한 줄 (접힘 카드 · 추가 읽기 0) ----
         val roundMarks = remember(rounds) { com.namwon.safetycheck.data.SafetyCulture.collapsedRoundMarks(rounds) }
         if (roundMarks.isNotEmpty()) {
@@ -628,6 +633,8 @@ fun VehicleCardSections(
                             vehicleInspections = inspections,
                             branchName = branchName,
                             fillWidth = true,
+                            session = session,
+                            repo = repo,
                         )
                     }
                 }

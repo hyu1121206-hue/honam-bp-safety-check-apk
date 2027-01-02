@@ -8,13 +8,14 @@ import {
   INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS,
 } from "./config.js";
 import {
-  el, clear, card, banner, button, Pill, toast, showModal, monthKey, monthLabel, plusMonths,
-  photoSrc, downloadBlob, formatClock, formatCallSign,
+  el, clear, card, banner, button, Pill, toast, showModal, confirmDialog, monthKey, monthLabel, plusMonths,
+  photoSrc, downloadBlob, formatClock, formatCallSign, formatStamp, textArea,
   inspectionType, inspectionIssues, inspectionItemLines, inspectionBadge,
   inspectionPhotoFileName, buildInspectionCsv, inspectionCsvFileName,
   downloadPhotoBase64, sharePhotoBase64,
   currentQuarter, quarterLabel, plusQuarters, kstParts, kstDateStr,
 } from "./util.js";
+import { INSPECTION_RULE_TEXT } from "./safetyculture.js";
 import * as core from "./core.js";
 
 /**
@@ -55,6 +56,62 @@ export function openDeleteInspectionConfirm(insp, opts = {}) {
 export function currentMonthKst() {
   const p = kstParts();
   return `${p.y}-${String(p.m).padStart(2, "0")}`;
+}
+
+/* ======================= v1.2.36: 정기점검 관리자 답변(피드백) ======================= */
+/** 답변이 있을 때만 깔끔한 말풍선 박스로 표시 (관리자·대원 공용) */
+export function buildInspectionReplyBubble(insp) {
+  if (!insp || !insp.adminReply) return null;
+  const meta = [insp.adminReplyBy || "관리자", insp.adminReplyAtMs ? formatStamp(insp.adminReplyAtMs) : ""].filter(Boolean).join(" · ");
+  return el("div", { class: "reply-bubble mt6", "data-admin-reply": "1" }, [
+    el("div", { class: "reply-bubble-head", text: `💬 관리자 답변${meta ? " · " + meta : ""}` }),
+    el("div", { class: "reply-bubble-text", text: insp.adminReply }),
+  ]);
+}
+/** 관리자 답변 작성·수정·삭제 모달 — 소팀장·본부·마스터만 저장 가능(규칙이 서버에서도 강제) */
+export function openInspectionReplyModal(insp, { session = null, branchName = "", onDone = null } = {}) {
+  if (!insp || !insp.id) return;
+  const ta = textArea({ placeholder: "점검 내용에 대한 답변·지시를 입력하세요 (1000자 이내)", maxlength: "1000" });
+  ta.value = insp.adminReply || "";
+  const errEl = el("div", { class: "banner banner-error", hidden: true });
+  let busy = false;
+  const cs = `${formatCallSign(insp.callsign)}${insp.area ? ` [${insp.area}]` : ""}`;
+  const body = el("div", {}, [
+    el("div", { class: "small muted mb6", text: `${branchName ? branchName + " · " : ""}${cs} · ${insp.date} ${inspectionType(insp.type).menuLabel}` }),
+    ta,
+    el("div", { class: "mt6" }, [errEl]),
+    insp.adminReply ? el("div", { class: "mt6" }, [button("답변 삭제", async () => {
+      if (busy) return;
+      const ok = await confirmDialog("답변 삭제", "이 정기점검의 관리자 답변을 삭제할까요?", { okLabel: "삭제", danger: true });
+      if (!ok) return;
+      busy = true;
+      const r = await core.deleteInspectionReply(session, insp);
+      busy = false;
+      if (!r.ok) { errEl.textContent = r.message || "답변을 삭제하지 못했습니다."; errEl.hidden = false; return; }
+      toast("답변을 삭제했습니다.", "ok");
+      modal.close();
+      if (typeof onDone === "function") { try { onDone(); } catch {} }
+    }, "outline", { class: "btn btn-outline btn-sm", style: { color: "var(--red)" } })]): null,
+  ]);
+  const modal = showModal({
+    title: insp.adminReply ? "정기점검 답변 수정" : "정기점검 답변 작성",
+    body,
+    actions: [
+      { label: "취소", kind: "outline" },
+      { label: "저장", kind: "primary", onClick: async () => {
+        if (busy) return true;
+        const text = String(ta.value || "").trim();
+        if (!text) { errEl.textContent = "답변 내용을 입력하세요."; errEl.hidden = false; return true; }
+        busy = true;
+        const r = await core.saveInspectionReply(session, insp, text);
+        busy = false;
+        if (!r.ok) { errEl.textContent = r.message || "답변을 저장하지 못했습니다."; errEl.hidden = false; return true; }
+        toast(insp.adminReply ? "답변을 수정했습니다." : "답변을 작성했습니다.", "ok");
+        if (typeof onDone === "function") { try { onDone(); } catch {} }
+        return undefined;
+      } },
+    ],
+  });
 }
 
 /** 점검 사진 확대 모달 — 다운로드(저장) · 공유 */
@@ -105,7 +162,7 @@ export function summarizeInspectionStatus(vehicles, inspectionsByVehicle) {
  * @param opts { token, isAlive, type: "blackbox"|"ladder"|"extinguisher", onlyBranchId (소팀장이면 지사 ID, 본부/마스터는 null), branch (소팀장 지사 객체), branches (전체 지사 목록, 선택) }
  */
 export async function renderInspectionAdminTab(host, opts = {}) {
-  const { token = 0, isAlive = () => true, onlyBranchId = null, type = INSPECTION_TYPES[0].key } = opts;
+  const { token = 0, isAlive = () => true, onlyBranchId = null, type = INSPECTION_TYPES[0].key, session = null, onReplyChanged = null } = opts;
   const schema = inspectionType(type);
   const isQuarter = schema.period === "quarter";
   const state = {
@@ -215,8 +272,10 @@ export async function renderInspectionAdminTab(host, opts = {}) {
       ]),
       el("div", { class: "small mt6", style: { fontWeight: "800", color: "var(--royal)" }, text: `대상 ${totalSum.target}대 · 완료 ${totalSum.done}대 · 불량 ${totalSum.issue}대 · 미제출 ${totalSum.none}대` }),
       el("div", { class: "small muted", text: isQuarter
-        ? "분기 1회 정기점검(1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) 기준 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다."
-        : "월 1회 정기점검 기준 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다." }),
+        ? `분기 점검 (1·4·7·10월) · ${INSPECTION_RULE_TEXT.extinguisher} · 미제출 알림 팝업 1~10일 · 제출은 이번 분기 점검을 1건 이상 올린 차량(재점검 포함)입니다.`
+        : (type === "blackbox"
+          ? `월 1회 정기점검 · ${INSPECTION_RULE_TEXT.blackbox} · 미제출 알림 팝업 15일~말일 · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다.`
+          : `월 1회 정기점검 · ${INSPECTION_RULE_TEXT.ladder} (매월 1~2일 미제출 알림 팝업) · 제출은 이번 달 점검을 1건 이상 올린 차량(재점검 포함)입니다.`) }),
     );
     // ---- 월별/분기별 엑셀(CSV) — 현재 소팀 필터 반영 ----
     sumCard.appendChild(el("div", { class: "mt10" }, [button(
@@ -259,7 +318,7 @@ export async function renderInspectionAdminTab(host, opts = {}) {
       for (const insp of bInsps) {
         const issues = inspectionIssues(insp);
         const vehicle = bVehicles.find((v) => v.id === insp.vehicleId) || { id: insp.vehicleId, callsign: insp.callsign, area: insp.area, driverName: "" };
-        const openDetail = () => openVehicleInspectionDetailModal(vehicle, inspByVehicle.get(insp.vehicleId) || [insp], { branchName: branch.displayTeamName, type });
+        const openDetail = () => openVehicleInspectionDetailModal(vehicle, inspByVehicle.get(insp.vehicleId) || [insp], { branchName: branch.displayTeamName, type, session, onReplyChanged });
         const c = card(
           el("div", {
             class: "row row-between", role: "button", tabindex: "0", style: { cursor: "pointer" },
@@ -288,6 +347,8 @@ export async function renderInspectionAdminTab(host, opts = {}) {
           ]));
         }
         if (insp.notes) c.appendChild(el("div", { class: "small mt6", text: "기타: " + insp.notes }));
+        const replyBox = buildInspectionReplyBubble(insp);
+        if (replyBox) c.appendChild(replyBox);
         const photos = insp.photos || [];
         if (photos.length) {
           c.appendChild(el("div", { class: "row row-wrap mt6" }, photos.slice(0, MAX_INSPECTION_PHOTOS).map((b64, idx) => el("img", {
@@ -299,14 +360,22 @@ export async function renderInspectionAdminTab(host, opts = {}) {
           c.appendChild(el("div", { class: "small muted mt6", text: "카드를 누르면 전체 항목·상세 보기" }));
         }
         // v1.2.26: 카드 우측 하단 [삭제] — 확인 팝업 후 삭제, 실시간 구독으로 목록·집계 즉시 갱신
-        c.appendChild(el("div", { class: "row mt6", style: { justifyContent: "flex-end" } }, [
-          el("button", {
-            type: "button", class: "btn btn-outline btn-sm insp-del-btn", text: "삭제",
-            style: { color: "var(--red)", borderColor: "var(--red)", fontWeight: "800" },
-            "aria-label": `${formatCallSign(insp.callsign)} ${schema.menuLabel} 기록 삭제`,
-            on: { click: (e) => { e.stopPropagation(); openDeleteInspectionConfirm(insp, { mode: "admin", branchName: branch.displayTeamName }); } },
-          }),
-        ]));
+        // v1.2.36: 관리자 답변 [답변 작성]/[수정]/[삭제] — 대원 화면에 실시간 반영
+        const replyRow = el("div", { class: "row row-wrap mt6", style: { justifyContent: "flex-end" } });
+        if (session && session.role && session.role !== "vehicle") {
+          replyRow.appendChild(el("button", {
+            type: "button", class: "btn btn-tonal btn-sm insp-reply-btn", text: insp.adminReply ? "💬 답변 수정" : "💬 답변 작성",
+            "aria-label": `${formatCallSign(insp.callsign)} ${schema.menuLabel} 관리자 답변 ${insp.adminReply ? "수정" : "작성"}`,
+            on: { click: (e) => { e.stopPropagation(); openInspectionReplyModal(insp, { session, branchName: branch.displayTeamName, onDone: onReplyChanged }); } },
+          }));
+        }
+        replyRow.appendChild(el("button", {
+          type: "button", class: "btn btn-outline btn-sm insp-del-btn", text: "삭제",
+          style: { color: "var(--red)", borderColor: "var(--red)", fontWeight: "800" },
+          "aria-label": `${formatCallSign(insp.callsign)} ${schema.menuLabel} 기록 삭제`,
+          on: { click: (e) => { e.stopPropagation(); openDeleteInspectionConfirm(insp, { mode: "admin", branchName: branch.displayTeamName }); } },
+        }));
+        c.appendChild(replyRow);
         rootEl.appendChild(c);
       }
     }
@@ -336,7 +405,7 @@ export function vehicleInspectionStatuses(vehicleInspections, now = new Date()) 
  * 현황 탭 차량 카드 — 3종 점검 완료 여부 배지 (블랙박스: 완료/불량/미제출 · 사다리: … · 소화기: …)
  * 배지를 누르면 해당 차량의 점검 상세 모달(전체 항목 · 사진 확대/다운로드/공유)이 열립니다.
  */
-export function buildVehicleInspectionBadges(vehicle, vehicleInspections, { branchName = "", now = new Date() } = {}) {
+export function buildVehicleInspectionBadges(vehicle, vehicleInspections, { branchName = "", now = new Date(), session = null } = {}) {
   const statuses = vehicleInspectionStatuses(vehicleInspections, now);
   const row = el("div", { class: "row row-wrap mt6" });
   for (const st of statuses) {
@@ -345,14 +414,14 @@ export function buildVehicleInspectionBadges(vehicle, vehicleInspections, { bran
     row.appendChild(el("button", {
       type: "button", class: `pill ${cls}`, text, "aria-label": `눌러서 ${st.schema.menuLabel} 상세 보기`,
       style: { border: 0, cursor: "pointer", fontFamily: "inherit" },
-      on: { click: () => openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName, type: st.type }) },
+      on: { click: () => openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName, type: st.type, session }) },
     }));
   }
   return row;
 }
 
-/** 차량 점검 상세 모달 — 전체 항목별 결과 · 기타 메모 · 사진 확대/다운로드/공유 */
-export function openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName = "", type = null, branchId = "" } = {}) {
+/** 차량 점검 상세 모달 — 전체 항목별 결과 · 기타 메모 · 사진 확대/다운로드/공유 (+ v1.2.36 관리자 답변) */
+export function openVehicleInspectionDetailModal(vehicle, vehicleInspections, { branchName = "", type = null, branchId = "", session = null, onReplyChanged = null } = {}) {
   const now = new Date();
   const cs = formatCallSign((vehicle && vehicle.callsign) || "") + (vehicle && vehicle.area ? ` [${vehicle.area}]` : "");
   const dn = String((vehicle && vehicle.driverName) || "").trim();
@@ -419,6 +488,14 @@ export function openVehicleInspectionDetailModal(vehicle, vehicleInspections, { 
         block.appendChild(el("div", { class: "row mt6", style: { justifyContent: "flex-end" } }, [
           button("삭제", () => openDeleteInspectionConfirm(insp, { mode: "admin", branchName, onDeleted: () => { try { modal.close(); } catch {} } }), "danger", { class: "btn btn-danger btn-sm" }),
         ]));
+        // v1.2.36: 관리자 답변 말풍선 + [답변 작성]/[수정] 버튼
+        const rb = buildInspectionReplyBubble(insp);
+        if (rb) block.appendChild(rb);
+        if (session && session.role && session.role !== "vehicle") {
+          block.appendChild(el("div", { class: "row mt6", style: { justifyContent: "flex-end" } }, [
+            button(insp.adminReply ? "💬 답변 수정" : "💬 답변 작성", () => openInspectionReplyModal(insp, { session, branchName, onDone: onReplyChanged }), "tonal", { class: "btn btn-tonal btn-sm insp-reply-btn" }),
+          ]));
+        }
         sec.appendChild(block);
       }
     }

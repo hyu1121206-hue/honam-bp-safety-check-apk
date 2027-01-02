@@ -147,12 +147,27 @@ URGENT_BODY_SUMMARY_LIMIT = 40
 #  · 재알림 대기 스케줄은 repeatDueMs(다음 재알림 시각) 필드로만 조회 (status=sent 전체 재조회 제거)
 #  · 웹 푸시 구독은 전체 active 스캔 대신 차량별(vehicleId ==) 조회
 #  · 회차 제출 확인은 차량별 문서 get 대신 (branchId, date) 쿼리 1번으로
-NEWS_REFRESH_CHECK_EVERY_MIN = 30      # 안전뉴스 날짜 확인: 30분마다 (하루 48회 → 1회/day 갱신 확인)
+# v1.2.36: 뉴스·중대재해 갱신 확인을 하루 3회(KST 07:00 · 13:00 · 19:00)로 축소 (기존 30분 경계 → 하루 72회 확인 → 3회)
+NEWS_REFRESH_HOURS_KST = (7, 13, 19)   # 하루 3회 갱신 경계 시각 (KST)
 NEWS_REFRESH_CHECK_WINDOW_MIN = 2      # GitHub Actions 시작 지연(수십 초)대비 경계 뒤 2분까지 허용
-MAJOR_DISASTER_CHECK_EVERY_MIN = 30    # 중대재해 갱신 확인: 30분마다 (110분 간격 → 실질 120분 주기)
+DAILY_REFRESH_WINDOW_MIN = 2
+# (하위 호환 상수 — v1.2.36 부터 아래 주기 값 대신 NEWS_REFRESH_HOURS_KST 경계를 사용)
+NEWS_REFRESH_CHECK_EVERY_MIN = 30
+MAJOR_DISASTER_CHECK_EVERY_MIN = 30    # 중대재해 갱신 확인도 뉴스와 함께 하루 3회(07·13·19시) 경계에서만
 MAJOR_DISASTER_CHECK_WINDOW_MIN = 2
 UPDATE_NOTICE_CHECK_EVERY_MIN = 5      # 구버전 업데이트 안내 확인: 5분마다 (원래 1시간 간격 재안내)
 UPDATE_NOTICE_CHECK_WINDOW_MIN = 1
+
+
+def daily_refresh_due(now_kst, hours=NEWS_REFRESH_HOURS_KST, window_minutes=DAILY_REFRESH_WINDOW_MIN):
+    """v1.2.36: 안전뉴스·중대재해 갱신 확인 — 하루 3회 KST 07:00 · 13:00 · 19:00 경계(뒤 window_minutes분 포함)에만.
+
+    GitHub Actions 시작 지연을 고려해 정각 포함 뒤 2분(예: 07:00·07:01)까지 허용합니다.
+    그 외 시각에는 system_config/safety_news·major_disaster_alerts 문서를 읽지 않습니다(읽기 절약).
+    """
+    if not hours:
+        return True
+    return now_kst.hour in hours and now_kst.minute < max(1, int(window_minutes))
 
 
 def periodic_check_due(now_kst, every_minutes, window_minutes=1):
@@ -1602,10 +1617,10 @@ def main(argv=None):
     db = meter.wrap(db)
 
     # ==================== 0) 오늘의 안전 뉴스 자동 갱신 (매일 1회) ====================
-    #   v1.2.30: 매분 system_config/safety_news 를 읽지 않고 30분 경계에서만 확인(force 는 항상)
+    #   v1.2.36: 매분/30분마다 system_config/safety_news 를 읽지 않고 하루 3회 KST 07:00 · 13:00 · 19:00 경계에서만 확인(force 는 항상)
     meter.set_section("news")
     if not args.skip_news_refresh:
-        if args.force_news_refresh or periodic_check_due(now_kst, NEWS_REFRESH_CHECK_EVERY_MIN, NEWS_REFRESH_CHECK_WINDOW_MIN):
+        if args.force_news_refresh or daily_refresh_due(now_kst):
             try:
                 from update_safety_news import refresh_safety_news
 
@@ -1613,15 +1628,15 @@ def main(argv=None):
             except Exception as exc:  # noqa: BLE001
                 print(f"- 오늘의 안전 뉴스 갱신 오류(계속 진행): {exc}")
         else:
-            print(f"- 오늘의 안전 뉴스 확인: {NEWS_REFRESH_CHECK_EVERY_MIN}분 간격 확인 시각이 아님 → 건너뜀(읽기 절약)")
+            print("- 오늘의 안전 뉴스 확인: 하루 3회(07:00·13:00·19:00) 갱신 시각이 아님 → 건너뜀(읽기 절약)")
 
     # ==================== 0-b) v1.2.25: 중대재해 알림 자동 갱신 (2시간마다 · 새 건 1회 자동 푸시) ====================
     #   · Google News RSS + 고용노동부 보도자료 → system_config/major_disaster_alerts (최대 15건)
     #   · 최초 적재분은 alertNotifiedIds 에 미리 채워 푸시하지 않고, 이후 새 글 id 가 생겼을 때만 1회 푸시
-    #   v1.2.30: 매분 문서를 읽지 않고 30분 경계에서만 확인(110분 간격 → 실질 120분 주기, force 는 항상)
+    #   v1.2.36: 매분/30분마다 문서를 읽지 않고 뉴스와 함께 하루 3회 KST 07:00 · 13:00 · 19:00 경계에서만 확인(force 는 항상)
     meter.set_section("disaster")
     if not args.skip_news_refresh and not args.no_major_disaster:
-        if args.force_major_disaster or periodic_check_due(now_kst, MAJOR_DISASTER_CHECK_EVERY_MIN, MAJOR_DISASTER_CHECK_WINDOW_MIN):
+        if args.force_major_disaster or daily_refresh_due(now_kst):
             try:
                 try:
                     from update_major_disasters import MAJOR_DISASTER_INTERVAL_MS, refresh_major_disaster_alerts
@@ -1634,7 +1649,7 @@ def main(argv=None):
             except Exception as exc:  # noqa: BLE001
                 print(f"- 중대재해 알림 갱신 오류(계속 진행): {exc}")
         else:
-            print(f"- 중대재해 알림 확인: {MAJOR_DISASTER_CHECK_EVERY_MIN}분 간격 확인 시각이 아님 → 건너뜀(읽기 절약)")
+            print("- 중대재해 알림 확인: 하루 3회(07:00·13:00·19:00) 갱신 시각이 아님 → 건너뜀(읽기 절약)")
 
     # ==================== 1) 1차 예정 발송 ====================
     meter.set_section("first")

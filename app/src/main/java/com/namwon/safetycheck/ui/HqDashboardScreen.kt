@@ -97,17 +97,17 @@ fun HqDashboardScreen(
     openDisasterOnStart: Boolean = false,
     onConsumedDisaster: () -> Unit = {},
 ) {
-    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "overview") }
+    var sub by remember { mutableStateOf(if (openDisasterOnStart) "disaster" else "summary") }
     var lastSub by remember {
-        mutableStateOf(mapOf("status" to "overview", "alert" to "schedule", "inspect" to "blackbox", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "branches"))
+        mutableStateOf(mapOf("status" to "summary", "alert" to "schedule", "inspect" to "ladder", "news" to if (openDisasterOnStart) "disaster" else "news", "manage" to "branches"))
     }
     var showGuide by remember { mutableStateOf(false) }
     // v1.2.27: 하단 내비 5개 고정 탭 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리)
     //   · 중복이던 [안전 알림] 탭을 [안전 점검스케줄] 하나로 통일(발송 폼 + 하단 점검 항목 관리 접기/펼치기)
     val navGroups = listOf(
-        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("overview", "전체 현황"), SubTabItem("pledges", "오늘안전다짐"))),
+        NavGroup("status", "현황", Icons.Default.Home, listOf(SubTabItem("summary", "요약"), SubTabItem("check", "안전체크"), SubTabItem("pledges", "오늘안전다짐"))),
         NavGroup("alert", "알림", Icons.Default.Notifications, listOf(SubTabItem("schedule", "안전 점검스케줄"), SubTabItem("urgentSend", "🚨 긴급 발송"), SubTabItem("history", "발송 내역"))),
-        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("ladder", "사다리 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
+        NavGroup("inspect", "점검", Icons.Default.CheckCircle, listOf(SubTabItem("ladder", "사다리 점검"), SubTabItem("blackbox", "블랙박스 점검"), SubTabItem("extinguisher", "차량용 소화기 점검"))),
         NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
         NavGroup("manage", "관리", Icons.Default.Settings, listOf(SubTabItem("branches", "지사·소팀장"), SubTabItem("hqAdmins", "본부 관리자"), SubTabItem("security", "보안 잠금"))),
     )
@@ -144,7 +144,13 @@ fun HqDashboardScreen(
             modifier = Modifier.fillMaxSize().padding(inner),
         ) {
             when (sub) {
-                "overview" -> HqOverviewTab(repo, "본부 관리자 ${session.name}".trim(), onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") })
+                "summary" -> HqOverviewTab(
+                    repo, "본부 관리자 ${session.name}".trim(), mode = "summary", session = session,
+                    onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") },
+                    onOpenCheck = { sub = "check"; lastSub = lastSub + ("status" to "check") },
+                    onOpenInspect = { sub = "ladder"; lastSub = lastSub + ("inspect" to "ladder") },
+                )
+                "check" -> HqOverviewTab(repo, "본부 관리자 ${session.name}".trim(), mode = "check", onOpenPledges = { sub = "pledges"; lastSub = lastSub + ("status" to "pledges") }, session = session)
                 "pledges" -> PledgeAdminTab(repo = repo, onlyBranchId = null, branch = null)
                 "branches" -> HqBranchesTab(repo)
                 "hqAdmins" -> HqAdminsTab(repo, session, canManage = false)
@@ -153,9 +159,9 @@ fun HqDashboardScreen(
                 "urgentResults", "history" -> UrgentResultsTab(repo, session, onlyBranchId = null)
                 "news" -> NewsPreviewTab(repo)
                 "disaster" -> MajorDisasterTab(repo) // v1.2.25: ⚠️ 중대재해 알림
-                "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null)
-                "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null)
-                "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null)
+                "blackbox" -> InspectionAdminTab(repo = repo, type = "blackbox", onlyBranchId = null, session = session)
+                "ladder" -> InspectionAdminTab(repo = repo, type = "ladder", onlyBranchId = null, session = session)
+                "extinguisher" -> InspectionAdminTab(repo = repo, type = "extinguisher", onlyBranchId = null, session = session)
                 else -> SecurityBlocksTab(repo, session)
             }
         }
@@ -190,7 +196,15 @@ private data class OverviewLoad(
 )
 
 @Composable
-fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관리자", onOpenPledges: () -> Unit = {}) {
+fun HqOverviewTab(
+    repo: SafetyRepository,
+    requesterLabel: String = "본부 관리자",
+    onOpenPledges: () -> Unit = {},
+    mode: String = "check", // v1.2.36: "summary" 요약 | "check" 안전체크
+    onOpenCheck: () -> Unit = {},
+    onOpenInspect: () -> Unit = {},
+    session: Session? = null,
+) {
     val context = LocalContext.current
     var date by remember { mutableStateOf(TimeUtils.today()) }
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
@@ -347,6 +361,91 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
     val sentVehicleIds = activeVehicles.filter { v -> (schedules[v.branchId] ?: emptyList()).any { it.isSent } }.map { it.id }.toSet()
     val notReceivedCount = sentVehicleIds.count { it !in receiptByVehicle && it !in submittedIds }
     val rate = if (targetTotal == 0) 0f else done.toFloat() / targetTotal
+
+    // ---- v1.2.36: 현황 > 요약 — KPI 3칸(안전체크 · 안전다짐 · 정기점검) + 구버전 배너 + 날씨 1줄 + 오늘의 안전문화 + 소팀 요약 ----
+    if (mode == "summary") {
+        val nowRoundS = SafetyPledgeRules.roundAt(System.currentTimeMillis())
+        val shiftsS = if (date == TimeUtils.today() && nowRoundS.shiftDate == date) listOf(nowRoundS.shift) else listOf("day", "night")
+        var pDoneS = 0
+        var pTotalS = 0
+        for (v in activeVehicles) for (sh in shiftsS) {
+            pTotalS += 1
+            if (pledgeMap["${v.branchId}_${v.id}_${date}_${sh}"] != null) pDoneS += 1
+        }
+        val inspDoneS = activeVehicles.count { v ->
+            val mine = inspections.filter { it.vehicleId == v.id }
+            INSPECTION_TYPES.all { t -> inspectionStatusOf(mine.inCurrentPeriod(t.key)) == "done" }
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(TimeUtils.dayLabel(date) + " 요약", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { com.namwon.safetycheck.data.QueryCache.clear(); reloadKey++ }) { Icon(Icons.Default.Refresh, contentDescription = "새로고침") }
+            }
+            MessageBanner(message)
+            if (loading) { LinearProgressIndicator(Modifier.fillMaxWidth()); Spacer(Modifier.height(6.dp)) }
+            ManagerKpiRow(
+                checkDone = done, checkTotal = targetTotal, pledgeDone = pDoneS, pledgeTotal = pTotalS,
+                inspectDone = inspDoneS, inspectTotal = activeVehicles.size,
+                onCheck = onOpenCheck, onPledge = onOpenPledges, onInspect = onOpenInspect,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            // 구버전 N대 — 1대 이상 있을 때만 얇은 1줄 배너 (0대면 완전히 숨김)
+            OutdatedOneLineBanner(
+                count = outdatedInScope.size,
+                onSend = { if (outdatedInScope.isNotEmpty()) showUpdateConfirm = true },
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            // v1.2.36(추가): 오늘 날씨 1줄 카드 — 대원 홈과 동일한 기존 GPS 날씨 모듈 재사용
+            val weather = rememberWeatherState()
+            var showWeatherDetail by remember { mutableStateOf(false) }
+            WeatherOneLineCard(state = weather, onOpenDetail = { showWeatherDetail = true }, modifier = Modifier.padding(bottom = 8.dp))
+            if (showWeatherDetail) WeatherDetailDialog(state = weather, onDismiss = { showWeatherDetail = false })
+            Spacer(Modifier.height(2.dp))
+            SafetyCultureCard(compact = true, onGoNews = null)
+            Spacer(Modifier.height(8.dp))
+            if (!allActiveBranches.isEmpty() && activeBranches.isEmpty()) EmptyHint("등록된 지사가 없습니다. [지사·소팀장] 탭에서 먼저 등록하세요.")
+            allActiveBranches.forEach { branch ->
+                val vehicles = (vehiclesByBranch[branch.id] ?: emptyList()).filter { it.active }
+                val branchSubs = submissions.filter { it.branchId == branch.id }
+                val subsByVehicle = branchSubs.groupBy { it.vehicleId }
+                val dayScheds = schedules[branch.id] ?: emptyList()
+                val brSum = branchRoundSummary(repo, branch.id, date, vehicles, dayScheds, subsByVehicle)
+                val brBadge = branchStatusBadge(brSum, hasSchedule = dayScheds.isNotEmpty())
+                Spacer(Modifier.height(8.dp))
+                SectionCard(Modifier.clickable { onOpenCheck() }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(branch.displayTeamName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("${vehicles.size}대 · 안전메시지 체크 ${brSum.doneSlots}/${brSum.sentSlots}회 완료 · 미제출 ${brSum.unsubmittedVehicles}대", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        StatusPill(brBadge.text, brBadge.bg, brBadge.fg)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = onOpenCheck, modifier = Modifier.fillMaxWidth()) { Text("안전체크에서 보기 →") }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+        if (showUpdateConfirm && outdatedInScope.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { showUpdateConfirm = false },
+                title = { Text("구버전 전체 업데이트 알림") },
+                text = { Text("구버전 차량 ${outdatedInScope.size}대(${outdatedInScope.joinToString(", ") { it.displayCallSign }})에 최신 버전 업데이트 알림을 보냅니다. 다음 스케줄러 실행(1분 이내)에 1회 발송됩니다.") },
+                confirmButton = {
+                    Button(onClick = {
+                        showUpdateConfirm = false
+                        scope.launch {
+                            repo.requestManualUpdateNotice(outdatedInScope.map { it.id }, requesterLabel)
+                                .onSuccess { info = "구버전 ${it}대에 업데이트 알림을 요청했습니다. 다음 실행(1분 이내)에 1회 발송됩니다."; message = null }
+                                .onFailure { message = it.message ?: "업데이트 알림을 요청하지 못했습니다."; info = null }
+                        }
+                    }) { Text("업데이트 알림 보내기", fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = { TextButton(onClick = { showUpdateConfirm = false }) { Text("취소") } },
+            )
+        }
+        return
+    }
 
     Column(
         Modifier
@@ -692,6 +791,7 @@ fun HqOverviewTab(repo: SafetyRepository, requesterLabel: String = "본부 관�
                             requestedBy = requesterLabel,
                             // v1.2.33: 접힘 카드 주간/야간 다짐 칩
                             pledges = SafetyPledgeRules.pledgesForVehicleDay(pledgeMap, branch.id, v.id, date),
+                            session = session,
                         )
                     }
                 }

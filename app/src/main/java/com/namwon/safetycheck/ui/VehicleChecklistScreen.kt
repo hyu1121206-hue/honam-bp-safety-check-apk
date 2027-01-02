@@ -168,7 +168,7 @@ private val VehicleNavGroups = listOf(
     NavGroup("home", "홈", Icons.Default.Home, emptyList()),
     NavGroup("check", "안전체크", Icons.Default.CheckCircle, emptyList()),
     NavGroup("news", "뉴스", Icons.Default.List, listOf(SubTabItem("news", "안전뉴스"), SubTabItem("disaster", "중대재해"))),
-    NavGroup("inspect", "정기점검", Icons.Default.Build, listOf(SubTabItem("inspect_blackbox", "블랙박스 점검"), SubTabItem("inspect_ladder", "사다리 점검"), SubTabItem("inspect_extinguisher", "차량용 소화기 점검"))),
+    NavGroup("inspect", "정기점검", Icons.Default.Build, listOf(SubTabItem("inspect_ladder", "사다리 점검"), SubTabItem("inspect_blackbox", "블랙박스 점검"), SubTabItem("inspect_extinguisher", "차량용 소화기 점검"))),
     NavGroup("history", "제출기록", Icons.Default.DateRange, emptyList()),
 )
 
@@ -1047,7 +1047,7 @@ fun VehicleChecklistScreen(
                 Column {
                     Text("이번 달 아직 제출되지 않은 정기점검이 있습니다.", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "사다리·차량용 소화기(1·4·7·10월)는 매월 1~2일, 블랙박스는 매월 15일 이후 미제출 시 안내합니다.",
+                        "사다리·블랙박스는 월 1회(사다리 1~2일 · 블랙박스 15일~말일 안내), 차량용 소화기는 분기 점검(1·4·7·10월 1~10일) 미제출 시 안내합니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1065,8 +1065,8 @@ fun VehicleChecklistScreen(
                                     Text("미제출", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                                 }
                                 Text(
-                                    if (type == "extinguisher") "${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey())} 점검 · ${schema.items.size}개 항목"
-                                    else "${InspectionPeriod.monthLabel(InspectionPeriod.monthKey())} 점검 · ${schema.items.size}개 항목",
+                                    (if (type == "extinguisher") "${InspectionPeriod.quarterLabel(InspectionPeriod.quarterKey())} 점검" else "${InspectionPeriod.monthLabel(InspectionPeriod.monthKey())} 점검") +
+                                        " · ${com.namwon.safetycheck.data.SafetyCulture.INSPECTION_RULE_TEXT[type] ?: ""} · ${schema.items.size}개 항목",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

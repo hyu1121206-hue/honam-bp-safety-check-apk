@@ -17,10 +17,10 @@ import {
 } from "./util.js";
 import * as core from "./core.js";
 import { buildWebPushCard, showPushOnboardingPrompt, disableWebPush, enableWebPush, pushSupported, isIOS, isStandalone, getCurrentSubscription } from "./webpush.js";
-import { openInspectionPhotoModal, openDeleteInspectionConfirm } from "./inspection.js";
+import { openInspectionPhotoModal, openDeleteInspectionConfirm, buildInspectionReplyBubble } from "./inspection.js";
 import { loadWeather, onWeatherChange, weatherCardEl, weatherOneLineEl, openWeatherDetailModal } from "./weather.js";
 // v1.2.35: 오늘의 안전문화 컴팩트 카드 (주간/야간 작성 시간 · 이달 정기점검 · 한 줄 슬로건 · 뉴스 확인)
-import { buildSafetyCultureCard, safetySloganFor } from "./safetyculture.js";
+import { buildSafetyCultureCard, safetySloganFor, INSPECTION_RULE_TEXT, SAFETY_AWARENESS_TEXT } from "./safetyculture.js";
 import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideoId as resolveNewsVideoIdShared } from "./news.js";
 // v1.2.25: ⚠️ 중대재해 알림 탭 (차량·소팀장·본부·마스터 공용 컴포넌트)
 import { renderDisasterTab } from "./disaster.js";
@@ -30,7 +30,7 @@ import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 import { buildPledgeGate } from "./pledgeui.js";
 import { pledgeRoundAt, pledgeRoundDocId } from "./pledge.js";
 // v1.2.34: 홈 화면 아이콘 미확인 알림 배지
-import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, computeVehicleBadgeCount } from "./badge.js";
+import { setBadgeCounter, clearBadgeCounter, refreshAppBadge, computeVehicleBadgeCount, countBadgeUnsubmittedRounds, countPendingInspectionBadges } from "./badge.js";
 
 // v1.2.30: 대원(차량) 하단 고정 내비 5탭 — 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(3종) · 제출기록
 //  · 세부 탭이 있는 그룹만 상단에 세부 탭(buildSubTabs)을 표시하고, 그룹별 마지막 선택을 기억합니다.
@@ -39,7 +39,7 @@ const NAV_GROUPS = [
   { key: "home", label: "홈", subs: [] },
   { key: "check", label: "안전체크", subs: [] },
   { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
-  { key: "inspect", label: "정기점검", subs: [{ key: "inspect_blackbox", label: "블랙박스 점검" }, { key: "inspect_ladder", label: "사다리 점검" }, { key: "inspect_extinguisher", label: "차량용 소화기 점검" }] },
+  { key: "inspect", label: "정기점검", subs: [{ key: "inspect_ladder", label: "사다리 점검" }, { key: "inspect_blackbox", label: "블랙박스 점검" }, { key: "inspect_extinguisher", label: "차량용 소화기 점검" }] },
   { key: "history", label: "제출기록", subs: [] },
 ];
 const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.key === tab || g.subs.some((s) => s.key === tab)) || NAV_GROUPS[0];
@@ -146,13 +146,17 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
      차량(BP) 배지 = 미확인 긴급 메시지 수 + 최근 24시간 발송된 미제출 회차 수 + (현재 교대 오늘안전다짐 미제출 +1) */
   function vehicleBadgeCount() {
     if (state.loading) return 0;
-    let unsubmittedRounds = 0;
+    let unsubmittedRounds = 0, missingInspections = 0;
     try {
-      // v1.2.35: 예약된 미제출 회차(오늘 status==="scheduled")도 제출 전까지 배지 유지 대상에 포함
-      unsubmittedRounds = roundsLast24h().filter((r) => r.schedule && !r.isSubmitted && (r.isSent || r.schedule.status === "sent" || (r.roundDate === todayStr && r.schedule.status === "scheduled"))).length;
-    } catch { unsubmittedRounds = 0; }
+      // v1.2.36: 주·야간 교대 시간 기준 — 주간(07:00~18:59) 알림은 19:00까지 · 야간(19:00~06:59) 알림은 07:00까지 배지 포함(놓쳐도 기록엔 미제출로 남음)
+      const nowMs = Date.now();
+      const rounds = roundsLast24h().filter((r) => r.schedule && !r.isSubmitted && (r.isSent || r.schedule.status === "sent" || (r.roundDate === todayStr && r.schedule.status === "scheduled")));
+      unsubmittedRounds = countBadgeUnsubmittedRounds(rounds, nowMs, todayStr);
+      // v1.2.36: 정기점검 미제출 배지 — 소화기(1·4·7·10월 1~10일) +1 · 블랙박스(15일~말일) +1 (이미 불러온 기록 재사용 · 추가 읽기 0)
+      missingInspections = countPendingInspectionBadges(state.inspections || [], nowMs);
+    } catch { unsubmittedRounds = 0; missingInspections = 0; }
     const pledgeMissing = !!(pledgeState.round && !pledgeState.done);
-    return computeVehicleBadgeCount({ urgentPending: urgentList.length, unsubmittedRounds, pledgeMissing });
+    return computeVehicleBadgeCount({ urgentPending: urgentList.length, unsubmittedRounds, pledgeMissing, missingInspections });
   }
   const vehicleBadgeCounter = () => vehicleBadgeCount();
   setBadgeCounter(vehicleBadgeCounter);
@@ -718,7 +722,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       bodyEl.appendChild(card(
         el("div", { class: "row row-between" }, [
           el("span", { class: "small muted", text: "오늘 알림" }),
-          el("div", { class: "row row-wrap" }, [Pill.gray("발송 알림 없음"), el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+          el("div", { class: "row row-wrap" }, [Pill.gray("발송 알림 없음"), el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => { try { core.clearQueryCache(); } catch {} load(); } } })]),
         ]),
         el("div", { class: "title", style: { margin: "8px 0 0" }, text: "🔕 오늘 발송된 안전 알림이 없습니다." }),
         el("div", { class: "small muted mt6", text: `${rl}${ri} 오늘 안전 알림을 등록하지 않았습니다. 소팀장이 알림을 등록하면 이 화면과 [안전체크] 탭에 표시됩니다.` }),
@@ -744,7 +748,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     bodyEl.appendChild(card(
       el("div", { class: "row row-between" }, [
         el("span", { class: "small muted", text: "오늘 알림 시각" + (todayRounds.length > 1 ? ` · 오늘 ${todayRounds.length}회차` : "") }),
-        el("div", { class: "row row-wrap" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => load() } })]),
+        el("div", { class: "row row-wrap" }, [scPill, el("button", { type: "button", class: "btn btn-ghost btn-sm", text: "새로고침", on: { click: () => { try { core.clearQueryCache(); } catch {} load(); } } })]),
       ]),
       el("div", { class: "big-time", text: (cur && cur.time) || "미설정" }),
       (!sc && !(cur && cur.submission)) ? el("div", { class: "small", style: { color: "var(--red)" }, text: `${rl}${ri} 아직 오늘 알림 시각을 설정하지 않았습니다.` }) : null,
@@ -931,9 +935,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     return inspectionsOfType(type).filter((i) => (type === "extinguisher" ? i.quarter === period : i.month === period));
   }
 
-  // v1.2.13 / v1.2.19: 정기점검 통합 팝업 · 차량 로그인/홈 진입 시 미제출 항목이 1개 이상일 때만 표시
-  //  - 매월 1~2일: 사다리 점검(매월) + 차량용 소화기 점검(1·4·7·10월 · 해당 분기 미제출 시)
-  //  - 매월 15일~말일: 블랙박스 점검(해당 월 미제출 시 · 펌웨어 업데이트 확인 후 등록 안내)
+  // v1.2.12: 정기점검 통합 팝업 · 차량 로그인/홈 진입 시 미제출 항목이 1개 이상일 때만 표시
+  //  - 매월 1~2일: 사다리 점검(월 1회)
+  //  - 매월 15일~말일: 블랙박스 점검(월 1회 · 해당 월로 업데이트 후 업로드)
+  //  - 1·4·7·10월 1~10일: 차량용 소화기 점검(분기 점검 · 내용연한 + 게이지 녹색 확인)
   //  - 작성·업로드는 기존대로 기간 내 언제든 가능(블랙박스·사다리 매월 1~말일 · 소화기 1·4·7·10월 1~말일)
   //  - 이미 제출한 항목은 자동 제외 · 전부 제출했으면 팝업 없음 · [오늘 그만 보기]는 KST 날짜 키로 로컬 저장
   function maybeShowMonthlyInspectionPopup() {
@@ -950,7 +955,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       title: "📋 이번 달 미제출 정기점검 안내",
       body: el("div", {}, [
         el("div", { style: { fontWeight: "700" }, text: "이번 달 아직 제출되지 않은 정기점검이 있습니다." }),
-        el("div", { class: "small muted mt6", text: `${p.y}년 ${p.m}월 · 사다리·차량용 소화기(1·4·7·10월)는 매월 1~2일, 블랙박스는 매월 15일 이후 미제출 시 안내합니다.` }),
+        el("div", { class: "small muted mt6", text: `${p.y}년 ${p.m}월 · 사다리·블랙박스는 월 1회(사다리 1~2일 · 블랙박스 15일~말일 안내), 차량용 소화기는 분기 점검(1·4·7·10월 1~10일) 미제출 시 안내합니다.` }),
         ...due.map((type) => {
           const schema = inspectionType(type);
           const periodText = type === "extinguisher" ? `${quarterLabel(currentQuarter(now))} 점검` : `${monthLabel(`${monthKey}-01`)} 점검`;
@@ -959,7 +964,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
               el("strong", { text: `${schema.icon} ${schema.menuLabel}` }),
               Pill.red("미제출"),
             ]),
-            el("div", { class: "small muted mt6", text: `${periodText} · ${schema.items.length}개 항목 · 사진 필수(최대 ${MAX_INSPECTION_PHOTOS}장)` }),
+            el("div", { class: "small muted mt6", text: `${periodText} · ${INSPECTION_RULE_TEXT[type] || ""} · ${schema.items.length}개 항목 · 사진 필수(최대 ${MAX_INSPECTION_PHOTOS}장)` }),
             type === "blackbox" ? el("div", { class: "small", style: { marginTop: "6px", fontWeight: "700", color: "var(--royal)" }, text: BLACKBOX_POPUP_NOTICE }) : null,
             el("div", { class: "mt6" }, [button(`${schema.label} 점검하기`, () => {
               modal.close();
@@ -1024,11 +1029,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
       ]),
     ]);
     c.appendChild(head);
-    // 접힘 상태: 불량 항목만 한 줄 요약해 바로 보이게 (양호면 "모든 항목 양호")
+    // 접힘 상태: 불량 항목만 한 줄 요약해 바로 보이게 (양호면 "모든 항목 양호") + v1.2.36 관리자 답변 말풍선(있을 때만)
     if (!expanded) {
       c.appendChild(el("div", { class: "small mt6", style: { color: issues.length ? "var(--red)" : "var(--green)", fontWeight: "700" }, text: issues.length
         ? `불량 ${issues.length}건 · ${issues.map((x) => `${x.label} → ${x.value}`).join(" / ")}`
         : `${schema.items.length}개 항목 모두 양호 · 눌러서 전체 항목·사진·수정 보기` }));
+      const rbCollapsed = buildInspectionReplyBubble(insp);
+      if (rbCollapsed) c.appendChild(rbCollapsed);
       return c;
     }
     // 펼침 상태: 전체 항목별 결과 + 기타 메모 + 사진 썸네일 + [내용 수정]
@@ -1039,6 +1046,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     ])));
     c.appendChild(box);
     if (insp.notes) c.appendChild(el("div", { class: "small mt6", text: "기타: " + insp.notes }));
+    const rbExpanded = buildInspectionReplyBubble(insp);
+    if (rbExpanded) c.appendChild(rbExpanded);
     if (photos.length) {
       c.appendChild(el("div", { class: "row row-wrap mt6" }, photos.map((b64, idx) => el("img", {
         class: "photo-thumb-lg", src: photoSrc(b64), alt: `점검 사진 ${idx + 1}`,
@@ -1067,10 +1076,10 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
     bodyEl.appendChild(el("div", { class: "title", text: `${schema.icon} ${schema.menuLabel}` }));
     bodyEl.appendChild(el("div", { class: "small muted mb6", text: isExt
-      ? "분기 1회 정기점검 (1·4·7·10월 해당 월 중 작성 · 1~2일 미제출 알림 팝업) · 차량용 소화기 점검표"
+      ? `분기 점검 (1·4·7·10월) · ${INSPECTION_RULE_TEXT.extinguisher} · 미제출 알림 팝업 1~10일 · 차량용 소화기 점검표`
       : type === "blackbox"
-        ? `월 1회 정기점검 (매월 1~말일 작성 · 15일 이후 미제출 알림 팝업) · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)`
-        : `월 1회 정기점검 · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)` }));
+        ? `월 1회 정기점검 · ${INSPECTION_RULE_TEXT.blackbox} · 15일 이후 미제출 알림 팝업 · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)`
+        : `월 1회 정기점검 · ${INSPECTION_RULE_TEXT.ladder} · 1~2일 미제출 알림 팝업 · ${schema.menuLabel} 점검표 (${schema.items.length}개 항목)` }));
 
     if (isExt) {
       const p = kstParts(now);
