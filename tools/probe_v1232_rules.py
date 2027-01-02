@@ -182,7 +182,7 @@ def main() -> int:
                 "active": b(True), "registered": b(False), "createdAt": ts(),
             })
         admin_put(token, "hq_admins", HQ_PHONE, {
-            "name": s("프로브본부"), "phone": s(HQ_PHONE), "pinHash": s("x"), "approvalStatus": s("APPROVED"),
+            "name": s("프로브본부"), "phone": s(HQ_PHONE), "approvalStatus": s("APPROVED"),
             "createdAt": ts(), "approvedAt": ts(), "fcmToken": s(""),
         })
         doc1 = f"{BRANCH}_{VEH1}_{DATE}_day"
@@ -251,8 +251,8 @@ def main() -> int:
         st, _ = client_commit(tok1, {"update": {"name": doc_name("safety_pledges", f"{OTHER_BRANCH}_{VEH1}_{DATE}_night"), "fields": pledge_fields(branch=OTHER_BRANCH, shift="night")}, "currentDocument": {"exists": False}})
         record("12) 다른 지사 branchId 로 생성(차단 기대)", st, False)
 
-        st, ids = run_query(tok1, "safety_pledges", [("branchId", BRANCH), ("shiftDate", DATE)])
-        record("13) 차량1 본인 목록 조회(branchId+shiftDate)", st, True, ok_override=(st == 200 and doc1 in ids and doc2 not in ids))
+        st, ids = run_query(tok1, "safety_pledges", [("branchId", BRANCH), ("vehicleId", VEH1), ("shiftDate", DATE)])
+        record("13) 차량1 본인 목록 조회(branchId+vehicleId+shiftDate)", st, True, ok_override=(st == 200 and doc1 in ids and doc2 not in ids))
 
         # ---------- 소팀장 ----------
         uidM, tokM = anon_signup(); uids.append(uidM)
