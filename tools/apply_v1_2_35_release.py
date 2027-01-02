@@ -57,8 +57,8 @@ def main() -> int:
     print("current app_release:", st, "minRequiredVersionCode =", min_req, "(GET 실패 시 updateMask 로 기존 필드 보존)")
 
     release_fields = {
-        "latestVersionCode": i(47),
-        "latestVersionName": s("1.2.34"),
+        "latestVersionCode": i(48),
+        "latestVersionName": s("1.2.35"),
         "apkDownloadUrl": s(APK_URL),
         "sha256": s(APK_SHA256),
         "forceUpdate": b(True),
