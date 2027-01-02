@@ -82,9 +82,10 @@ ok("예약 예정 → '22:00 예정' (tone sched)", JSON.stringify(marksFn([r("2
 ok("발송 2개 + 예약 1개 함께 표시", marksFn([r("01:00", "sent", true), r("06:00", "sent", false), r("22:00", "scheduled", false)]).map((x) => x.text).join(" · ") === "01:00 ✓ · 06:00 ✕ · 22:00 예정");
 ok("회차 없음 → 빈 배열", marksFn([]).length === 0);
 ok("색깔 점 톤: 초록/빨강/주황/회색", vcSrc.includes("vehicleCardDotTone") && /vehicleCardDotTone\("pill-green"\)/.test("vehicleCardDotTone(\"pill-green\")"));
-const toneFnSrc = vcSrc.match(/export function vehicleCardDotTone\(statusCls\) \{[\s\S]*?\n\}/)[0].replace("export function vehicleCardDotTone", "function vehicleCardDotTone");
+const toneFnSrc = vcSrc.match(/export function vehicleCardDotTone\(statusCls, statusText = ""\) \{[\s\S]*?\n\}/)[0].replace("export function vehicleCardDotTone", "function vehicleCardDotTone");
 const toneFn = new Function(`${toneFnSrc}; return vehicleCardDotTone;`)();
 ok("점 색상 매핑", toneFn("pill-green") === "green" && toneFn("pill-red") === "red" && toneFn("pill-amber") === "orange" && toneFn("pill-gray") === "gray");
+ok("미제출 문구는 반드시 빨강(부분 제출 포함)", toneFn("pill-amber", "미제출 1 (2/3)") === "red" && toneFn("pill-amber", "발송 놓침") === "red" && toneFn("pill-green", "제출 완료") === "green");
 ok("접힘 카드에 회차 줄·색깔 점 렌더", vcSrc.includes("v-round-line") && vcSrc.includes("v-dot v-dot-"));
 ok("오늘의 알림 1줄 접힘 요약", vcSrc.includes("noti-sum-line") && vcSrc.includes("완료 ${doneCount} · 예정 ${pendingCount}"));
 
