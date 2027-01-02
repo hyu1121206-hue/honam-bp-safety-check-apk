@@ -665,12 +665,12 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
         title = "미제출 안전체크 작성";
         sub = `${r.time || ""} ${core.isDaytime(r.time) ? "주간" : "야간"} 안전체크 · 아직 제출하지 않았어요` + (unsubmittedSent.length > 1 ? ` (외 ${unsubmittedSent.length - 1}건)` : "");
         btnLabel = "바로 작성하기 →"; onAct = () => openRoundFromHome(r); tone = "todo";
+      } else if (scheduledUpcoming.length) {
+        title = "예약 예정 안전체크"; sub = `${scheduledUpcoming[0].time} ${core.isDaytime(scheduledUpcoming[0].time) ? "주간" : "야간"} 안전체크 · 시간이 되면 작성 버튼이 열려요`; btnLabel = ""; tone = "wait";
       } else if (pledgeDoneNow && !hasSchedule) {
         title = "오늘 안전체크 완료"; sub = "오늘 예약된 안전 알림이 없습니다."; btnLabel = ""; tone = "done";
       } else if (pledgeDoneNow) {
         title = "오늘 안전체크 완료"; sub = "오늘 할 일을 모두 마쳤어요. 안전한 하루 되세요!"; btnLabel = ""; tone = "done";
-      } else if (scheduledUpcoming.length) {
-        title = "예약 예정 안전체크"; sub = `${scheduledUpcoming[0].time} ${core.isDaytime(scheduledUpcoming[0].time) ? "주간" : "야간"} 안전체크 · 시간이 되면 작성 버튼이 열려요`; btnLabel = ""; tone = "wait";
       } else {
         title = "오늘 안전체크"; sub = hasSchedule ? "제출할 안전체크를 확인해 주세요." : "오늘 예약된 알림이 없습니다."; btnLabel = hasSchedule ? "안전체크 열기 →" : ""; onAct = hasSchedule ? goCheck : null; tone = "todo";
       }

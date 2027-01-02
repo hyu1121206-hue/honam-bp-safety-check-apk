@@ -1308,13 +1308,13 @@ private fun HomeTabContent(
                     heroSub = "${firstUnsub.time} $dn 안전체크 · 아직 제출하지 않았어요" + (if (unsubmittedSent.size > 1) " (외 ${unsubmittedSent.size - 1}건)" else "")
                     heroBtn = "바로 작성하기 →"
                 }
-                pledgeDone && !hasSchedule -> { heroTitle = "오늘 안전체크 완료"; heroSub = "오늘 예약된 안전 알림이 없습니다."; heroTone = "done" }
-                pledgeDone -> { heroTitle = "오늘 안전체크 완료"; heroSub = "오늘 할 일을 모두 마쳤어요. 안전한 하루 되세요!"; heroTone = "done" }
                 scheduledUpcoming.isNotEmpty() -> {
                     val r0 = scheduledUpcoming.first()
                     val dn = if ((TimeUtils.parseMinutes(r0.time) ?: 0) in 7 * 60..18 * 60) "주간" else "야간"
                     heroTitle = "예약 예정 안전체크"; heroSub = "${r0.time} $dn 안전체크 · 시간이 되면 작성 버튼이 열려요"; heroTone = "wait"
                 }
+                pledgeDone && !hasSchedule -> { heroTitle = "오늘 안전체크 완료"; heroSub = "오늘 예약된 안전 알림이 없습니다."; heroTone = "done" }
+                pledgeDone -> { heroTitle = "오늘 안전체크 완료"; heroSub = "오늘 할 일을 모두 마쳤어요. 안전한 하루 되세요!"; heroTone = "done" }
                 else -> { heroTitle = "오늘 안전체크"; heroSub = if (hasSchedule) "제출할 안전체크를 확인해 주세요." else "오늘 예약된 알림이 없습니다."; heroBtn = if (hasSchedule) "안전체크 열기 →" else null }
             }
             TodoHeroCard(

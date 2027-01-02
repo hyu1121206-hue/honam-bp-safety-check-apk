@@ -20,7 +20,7 @@ import urllib.request
 PROJECT = "honam-safety-on"
 BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 APK_URL = "https://honam-safety-on.web.app/honam-safety-on.apk"
-APK_SHA256 = "0c3c4bd09c05e1e758f9fbb421a093863d75a36969077d1683ca48039f4ea24e"
+APK_SHA256 = "27c01382faa171f86eba19123edcaf17ccf035f4e8815e3bbd80a6ec5313ea45"
 RELEASE_NOTES = (
     "✨ 호남안전ON v1.2.35 — 심플 리디자인·메뉴 정리·버그 통합 (웹앱 PWA + Android 1:1 동시 반영) — "
     "① 버그개선 3건: 스케줄러 업데이트 안내 전역 1시간 쿨타임(버전이 바뀌어도 같은 차량이 1시간 안에 두 번 받지 않음) · Android 배지 활성 알림 수 동기화(교체 시 누적 +1 금지, 복귀 시 0이면 cancelAll) · 날짜 달력 파싱 방어, "
