@@ -942,18 +942,19 @@ function addVehicleLoginLog({ branchId, vehicleId, callsign, action, platform, a
 export function hasVehicleWebPush(data) {
   const d = data || {};
   if (safeBool(d.webPushActive) === true || safeBool(d.webPush) === true) return true;
-  const hasFcm = !!safeStr(d.fcmToken).trim();
+  // hotfix v1.2.31: safeStr(null) 은 null 을 돌려주므로 String(... || "") 로 감싸 null.trim() 크래시를 막습니다.
+  const hasFcm = !!String(safeStr(d.fcmToken) || "").trim();
   return !hasFcm && safeStr(d.notificationPermission) === "granted";
 }
 /** v1.2.31: 이 차량이 푸시를 받을 수 있는 채널(fcmToken · 웹 푸시)을 하나라도 가지고 있는지 */
 export function hasVehiclePushChannel(data) {
   const d = data || {};
-  return !!safeStr(d.fcmToken).trim() || hasVehicleWebPush(d);
+  return !!String(safeStr(d.fcmToken) || "").trim() || hasVehicleWebPush(d);
 }
 /** v1.2.31: 위치(GPS) 켜기 알림 가능 — FCM(토큰+알림 허용) 또는 웹 푸시 */
 export function hasGpsNoticeChannel(data) {
   const d = data || {};
-  const fcmOk = !!safeStr(d.fcmToken).trim() && safeStr(d.notificationPermission) === "granted";
+  const fcmOk = !!String(safeStr(d.fcmToken) || "").trim() && safeStr(d.notificationPermission) === "granted";
   return fcmOk || hasVehicleWebPush(d);
 }
 
@@ -1797,7 +1798,7 @@ export async function requestGpsNotice(vehicleId) {
     // v1.2.31: FCM 토큰이 없어도 웹 푸시 구독이 있는 웹앱 PWA 차량은 GPS 켜기 알림을 보낼 수 있습니다.
     const np = safeStr(d.notificationPermission) || "";
     const webReady = hasVehicleWebPush(d);
-    const fcmReady = !!safeStr(d.fcmToken).trim();
+    const fcmReady = !!String(safeStr(d.fcmToken) || "").trim();
     if (!fcmReady && !webReady) {
       if (np === "denied" || np === "default") return { ok: false, notificationOff: true, message: "알림 권한이 꺼져 푸시를 보낼 수 없습니다. [권한 켜기 안내 복사] 또는 📞 전화로 요청하세요." };
       return { ok: false, noToken: true, message: "푸시 수신 수단(앱 토큰·웹 푸시)이 없어 GPS 켜기 알림을 보낼 수 없습니다. 📞 전화로 요청해 주세요." };
