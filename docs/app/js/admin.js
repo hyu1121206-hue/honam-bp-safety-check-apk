@@ -21,6 +21,9 @@ import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
 import { renderAdminScheduleTab } from "./adminschedule.js";
+// v1.2.32: 오늘안전다짐(관리자 안내 박스 · 세부 탭 · 차량 카드 칩)
+import { buildPledgeNoticeCard, renderPledgeAdminTab } from "./pledgeui.js";
+import { mapPledges, pledgesForVehicleDay } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 
 export async function renderAdmin(root, { session, onLogout }) {
@@ -29,13 +32,13 @@ export async function renderAdmin(root, { session, onLogout }) {
   //   · 마스터 전용 탭(발송 로그·배포 관리·보안 관리)도 각 그룹 안에 빠짐없이 유지
   //   · '지사·소팀장' · '본부 관리자' 관리 탭은 관리 그룹으로 이동
   const NAV_GROUPS = isMaster ? [
-    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }] },
+    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
     { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }, { key: "pushLogs", label: "발송 로그" }] },
     { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
     { key: "manage", label: "관리", subs: [{ key: "branches", label: "지사·소팀장" }, { key: "hqAdmins", label: "본부 관리자" }, { key: "release", label: "배포 관리" }, { key: "security", label: "보안 관리" }] },
   ] : [
-    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }] },
+    { key: "status", label: "현황", subs: [{ key: "overview", label: "전체 현황" }, { key: "pledges", label: "오늘안전다짐" }] },
     { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }] },
     { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
@@ -96,7 +99,8 @@ export async function renderAdmin(root, { session, onLogout }) {
     clear(contentEl);
     const token = ++tabToken;
     let cleanup = null;
-    if (sub === "overview") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken, session, isMaster);
+    if (sub === "overview") cleanup = await renderOverviewTab(contentEl, token, () => token === tabToken, session, isMaster, () => selectSub("pledges"));
+    else if (sub === "pledges") cleanup = await renderPledgeAdminTab(contentEl, { isAlive: () => token === tabToken, onlyBranchId: null });
     else if (sub === "branches") cleanup = await renderBranchesTab(contentEl, { token, session, isMaster });
     else if (sub === "hqAdmins") cleanup = await renderHqAdminsTab(contentEl, { token, session, isMaster });
     else if (sub === "schedule") {
@@ -134,8 +138,8 @@ export async function renderAdmin(root, { session, onLogout }) {
 }
 
 /* ================= 현황 (마스터·본부 공용) ================= */
-async function renderOverviewTab(host, token, isAlive = () => true, session = {}, isMaster = false) {
-  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null,
+async function renderOverviewTab(host, token, isAlive = () => true, session = {}, isMaster = false, onOpenPledges = null) {
+  const state = { date: today(), loading: true, message: null, branches: [], vehiclesByBranch: new Map(), submissions: [], schedules: new Map(), receipts: [], newsViews: [], inspections: [], pledges: [], branchFilter: "all", csvMode: "daily", csvBusy: false, csvError: null,
     // v1.2.8: 소팀 카드 접기/펼치기(아코디언) — 소팀이 2곳 이상이면 첫 소팀만 펼치고 나머지는 접힘
     collapsed: new Set(), accordionInit: false,
     // v1.2.9: 실시간 조회 절약 모드 (system_config/security_policy.economyMode — 필드 없으면 기본 ON)
@@ -193,6 +197,12 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
         state.receipts = list || [];
         if (!state.loading) render();
       }));
+      // v1.2.32: 오늘안전다짐 실시간 구독 (전체) — 계약 모드 OFF
+      liveUnsubs.push(core.observePledgesOnDate(state.date, (list) => {
+        if (!alive()) return;
+        state.pledges = list || [];
+        if (!state.loading) render();
+      }));
     } else {
       // 절약 모드 ON: 펼친 소팀 1곳당 4개 구독(차량·일정·제출·수신 기록)만 연결
       for (const bid of ids) {
@@ -214,6 +224,12 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
         liveUnsubs.push(core.observePushReceiptsOfBranchOnDate(bid, state.date, (list) => {
           if (!alive()) return;
           state.receipts = [...state.receipts.filter((r) => r.branchId !== bid), ...(list || [])];
+          if (!state.loading) render();
+        }));
+        // v1.2.32: 오늘안전다짐 실시간 구독(펼친 소팀만) — 접힌 소팀은 구독 안 함(무료 한도 절약)
+        liveUnsubs.push(core.observePledgesOfBranchOnDate(bid, state.date, (list) => {
+          if (!alive()) return;
+          state.pledges = [...state.pledges.filter((p) => p.branchId !== bid), ...(list || [])];
           if (!state.loading) render();
         }));
       }
@@ -245,7 +261,8 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
       const recs = await core.listPushReceiptsOnDate(state.date).catch(() => []);
       const nvs = await core.listNewsViewsOnDate(state.date).catch(() => []);
       const insps = await core.listInspectionsForOverview(null).catch(() => []);
-      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs; state.inspections = insps;
+      const pls = await core.listPledgesOnDate(state.date).catch(() => []);
+      state.branches = bs; state.vehiclesByBranch = vMap; state.submissions = subs; state.schedules = schedMap; state.receipts = recs; state.newsViews = nvs; state.inspections = insps; state.pledges = pls;
     } catch (e) { state.message = routeError(e); }
     state.loading = false; render();
   };
@@ -299,6 +316,8 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
       button("다음날 ▶", () => { state.date = plusDays(state.date, 1); load(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
     if (state.message) rootEl.appendChild(banner(state.message, "error"));
+    // v1.2.32: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
+    if (typeof onOpenPledges === "function") rootEl.appendChild(buildPledgeNoticeCard({ onOpen: onOpenPledges }));
     if (state.loading) { rootEl.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })])); return; }
 
     const allActiveBranches = state.branches.filter((b) => b.active);
@@ -340,6 +359,8 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
     const receiptByVehicle = new Map(state.receipts.map((r) => [r.vehicleId, r]));
     const newsViewByVehicle = new Map((state.newsViews || []).map((n) => [n.vehicleId, n]));
     const subsAllByVehicle = groupSubmissionsByVehicle(state.submissions);
+    // v1.2.32: 접힘 차량 카드 주간/야간 안전다짐 칩
+    const pledgeMap = mapPledges((state.pledges || []).filter((p) => activeBranches.some((b) => b.id === p.branchId)));
     // v1.2.8: 상단 전체 제출 현황도 회차 기준 — 실제 미제출 회차가 있는 차량은 제출로 세지 않는다(모순 수정)
     // v1.2.10: 그날 이 차량 대상 스케줄이 0건이면 '미제출'이 아니라 '발송 알림 없음'(회색)으로 따로 집계
     // v1.2.18: 삭제된 회차의 예전 제출은 제외 — 현재 살아 있는 회차에 scheduleId 가 엄격히 짝지어진 제출만 인정
@@ -477,6 +498,8 @@ async function renderOverviewTab(host, token, isAlive = () => true, session = {}
             receipt: receiptByVehicle.get(v.id) || null,
             newsView: newsViewByVehicle.get(v.id) || null,
             inspections: inspByVehicle.get(v.id) || [],
+            // v1.2.32: 접힘 카드 주간/야간 다짐 칩
+            pledges: pledgesForVehicleDay(pledgeMap, branch.id, v.id, state.date),
             // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 본부/마스터 요청자 표시
             requestedBy: `${isMaster ? "마스터" : "본부 관리자"} ${session.name || ""}`.trim(),
             // v1.2.20: 본부/마스터 [기기 초기화] — 1차량=1기기 고정 해제(다음 로그인 기기 1대로 재고정)

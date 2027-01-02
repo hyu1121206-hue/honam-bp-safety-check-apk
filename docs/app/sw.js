@@ -85,6 +85,10 @@
            GPS 켜기 알림을 FCM(Android) 없이 웹앱(PWA) 구독만 있어도 발송 · 상단 새 버전(vX.X.X) 업데이트 배너 +
            원터치 [지금 적용] 버튼(팝업 [나중에] 뒤에도 유지) · 팝업 제목에 새 버전 번호 표시 · Android [즉시발송처리 결과]
            탭 CancellationException 에러 배너 제거(코루틴 정상 취소는 다시 던짐).
+   v1232-1: v1.2.32 — 📋 오늘안전다짐: 교대(주간 07:00~18:59 · 정시 07:00~10:00 / 야간 19:00~익일 06:59 · 정시 19:00~21:00)
+           회차 미작성 시 차량(BP) 전체화면 필수 팝업(근무자 이름 1명 + 안전운전 다짐 직접 타이핑 공백 제외 12자 이상 · 보기용 예시 5개) ·
+           지각 제출(시간 경과 시) · 관리자 [현황] 안에 [오늘안전다짐] 세부 탭(날짜·소팀 필터 · 정시/지각/미작성 · 일별/월별 CSV) ·
+           오늘 현황 상단 간략 안내 박스 + 접힘 차량 카드 다짐 칩 · safety_pledges(결정적 ID getDoc 1 read) · pledge.js/pledgeui.js 추가.
    v1231-1-hotfix1: v1.2.31 핫픽스 — fcmToken 이 null/없는 차량이 있으면 소팀장·본부·마스터 [오늘 현황] 진입 시
            safeStr(null).trim() TypeError 로 차량 카드가 0개 뜨던 버그 수정(core.js hasVehicleWebPush·hasVehiclePushChannel·
            hasGpsNoticeChannel·requestGpsNotice). APP_VERSION 은 Android 와 맞추기 위해 1.2.31 유지.
@@ -101,7 +105,7 @@
            폰 기종별 시스템 내비바 겹침 방지(viewport-fit=cover · env(safe-area-inset-bottom) · 본문 하단 패딩) ·
            마스터·본부 보안 잠금/감사 로그에 소팀명·호출부호 [지역] 표시(기존 기록 linkedUid 보조 매칭) ·
            595호 가입/입장 권한 오류 단계 표시(list/binding/update) + 바인딩 정리 1회 재시도. */
-const CACHE = 'honam-safety-on-pwa-v1231-1-hotfix1';
+const CACHE = 'honam-safety-on-pwa-v1232-1';
 const SHELL = [
   './',
   './index.html',
@@ -125,6 +129,8 @@ const SHELL = [
   './js/urgent.js',
   './js/adminschedule.js',
   './js/nav.js',
+  './js/pledge.js',
+  './js/pledgeui.js',
   './js/app.js',
   './player.html',
   '../assets/icon-192.png',

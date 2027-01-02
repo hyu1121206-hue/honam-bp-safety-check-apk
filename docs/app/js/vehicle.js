@@ -24,6 +24,9 @@ import { buildHomeNewsCard, renderNewsBody, openNewsVideoModal, resolveNewsVideo
 import { renderDisasterTab } from "./disaster.js";
 // v1.2.30: 하단 고정 내비 5탭 + 상단 세부 탭 — 관리자(nav.js)와 같은 컴포넌트·디자인·동작
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
+// v1.2.32: 오늘안전다짐 — 교대(주간/야간) 미작성 시 전체화면 필수 팝업
+import { buildPledgeGate } from "./pledgeui.js";
+import { pledgeRoundAt, pledgeRoundDocId } from "./pledge.js";
 
 // v1.2.30: 대원(차량) 하단 고정 내비 5탭 — 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(3종) · 제출기록
 //  · 세부 탭이 있는 그룹만 상단에 세부 탭(buildSubTabs)을 표시하고, 그룹별 마지막 선택을 기억합니다.
@@ -74,7 +77,13 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     // v1.2.22: 홈 상단 권한 유도 배너용 현재 권한 상태(알림 · GPS)
     permNoti: (typeof Notification !== "undefined" && Notification.permission) ? String(Notification.permission) : "default",
     permGps: "prompt",
+    // v1.2.32: 오늘안전다짐 팝업 입력값 초안(교대 시간 변경·재렌더 시에도 입력 유지 — 빈 값으로 자동 채우지 않음)
+    pledgeDraft: { name: "", text: "" },
   };
+  // v1.2.32: 오늘안전다짐 상태 — 현재 교대 회차 문서가 없으면 필수 팝업(권한 게이트 통과 후)
+  let pledgeState = { loading: true, done: false, docId: "", round: null, roundKey: "", pledge: null };
+  let pledgeCheckSeq = 0;
+  let pledgeHistoryPushed = false;
   let dialogOpen = false;
   // v1.2.5: 현재 열려 있는 회차 모달 { modal, scheduleId, close } — 관리자가 해당 알림을 삭제하면 안전하게 닫습니다.
   let activeDialog = null;
@@ -179,18 +188,83 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     } catch (e) {
       state.message = "불러오기 실패: " + routeError(e);
     }
+    // v1.2.32: 오늘안전다짐 — 현재 교대 회차 문서 1건 getDoc(결정적 ID · 1 read)로 미작성 여부 확인 → 필수 팝업
+    await checkPledge();
     state.loading = false;
     render();
     reportPermissions(false);
-    if (pendingOpenCheck) runOpenCheck();
-    // v1.2.25: 첫 화면/db 로드가 끝나면 ?go=disaster 딥링크를 소비(주소창 정리 + [중대재해] 탭)
-    if (pendingOpenDisaster) runOpenDisaster();
+    if (!pledgeGateOpen()) {
+      if (pendingOpenCheck) runOpenCheck();
+      // v1.2.25: 첫 화면/db 로드가 끝나면 ?go=disaster 딥링크를 소비(주소창 정리 + [중대재해] 탭)
+      if (pendingOpenDisaster) runOpenDisaster();
+    }
     if (!pushPromptChecked) {
       pushPromptChecked = true;
       // v1.2.22: 권한 게이트가 떠 있으면 별도 알림 유도 팝업을 겹쳐 띄우지 않습니다(게이트에서 바로 알림 허용).
-      if (!permGate().open) showPushOnboardingPrompt(session, { onEnabled: () => { render(); reportPermissions(true); } }).catch(() => {});
+      if (!permGate().open && !pledgeGateOpen()) showPushOnboardingPrompt(session, { onEnabled: () => { render(); reportPermissions(true); } }).catch(() => {});
     }
-    if (state.tab === "home" && !permGate().open) maybeShowMonthlyInspectionPopup();
+    if (state.tab === "home" && !permGate().open && !pledgeGateOpen()) maybeShowMonthlyInspectionPopup();
+  }
+
+  /* ---------------- v1.2.32: 오늘안전다짐 필수 팝업 (권한 게이트 통과 후 → 미작성 교대 회차일 때만) ---------------- */
+  function pledgeGateOpen() {
+    return !permGate().open && !state.loading && !!pledgeState.round && !pledgeState.done;
+  }
+  /** 현재 시각(KST)의 교대 회차로 문서 존재 확인 — 같은 회차면 추가 읽기 없이 상태만 갱신 */
+  async function checkPledge(now = new Date()) {
+    const round = pledgeRoundAt(now);
+    const docId = pledgeRoundDocId(branchId, vehicleId, round);
+    if (pledgeState.round && pledgeState.roundKey === round.roundKey && pledgeState.docId === docId) {
+      const statusChanged = pledgeState.round.status !== round.status;
+      pledgeState.round = round;
+      if (statusChanged && !state.loading) render();
+      return;
+    }
+    const seq = ++pledgeCheckSeq;
+    let existing = null;
+    try { existing = await core.getSafetyPledge(branchId, vehicleId, round.shiftDate, round.shift); } catch { existing = null; }
+    if (seq !== pledgeCheckSeq) return;
+    pledgeState = { loading: false, done: !!existing, docId, round, roundKey: round.roundKey, pledge: existing };
+    if (!state.loading) render();
+  }
+  function lockPledgeHistory() {
+    if (pledgeHistoryPushed) return;
+    try { history.pushState({ honamPledgeGate: true }, ""); pledgeHistoryPushed = true; } catch {}
+  }
+  function releasePledgeHistoryLock() {
+    if (!pledgeHistoryPushed) return;
+    pledgeHistoryPushed = false;
+    try { if (history.state && history.state.honamPledgeGate) history.back(); } catch {}
+  }
+  const onPledgePopState = () => { if (pledgeGateOpen()) lockPledgeHistory(); };
+  if (typeof window !== "undefined") window.addEventListener("popstate", onPledgePopState);
+  function renderPledgeGate() {
+    lockPledgeHistory();
+    const gate = buildPledgeGate({
+      round: pledgeState.round,
+      draft: state.pledgeDraft,
+      onSubmit: async ({ workerName, text }) => {
+        const nowRound = pledgeRoundAt(new Date());
+        if (!pledgeState.round || nowRound.roundKey !== pledgeState.round.roundKey) {
+          await checkPledge(new Date());
+          return { ok: false, message: "교대 시간이 바뀌어 새 회차로 다시 불러왔습니다. 다시 작성해 주세요." };
+        }
+        const r = await core.submitSafetyPledge({
+          branchId, vehicleId, callsign: (state.vehicle && state.vehicle.callsign) || session.name || "",
+          round: nowRound, workerName, text,
+        });
+        if (!r.ok) return r;
+        pledgeState = Object.assign({}, pledgeState, { done: true, round: nowRound, pledge: r.pledge || null, docId: pledgeRoundDocId(branchId, vehicleId, nowRound), roundKey: nowRound.roundKey });
+        releasePledgeHistoryLock();
+        state.pledgeDraft = { name: "", text: "" };
+        state.tab = "home"; state.message = null; state.info = "오늘안전다짐을 제출했습니다.";
+        try { toast("오늘안전다짐을 제출했습니다. 안전한 하루 되세요!", "ok"); } catch {}
+        render();
+        try { window.scrollTo({ top: 0 }); } catch {}
+        return { ok: true };
+      },
+    });
+    bodyEl.appendChild(gate);
   }
 
   /* ---------------- v1.2.21: 차량 권한 상태(알림·GPS) Firestore 보고 ----------------
@@ -226,7 +300,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     }
   } catch {}
   // v1.2.22: 설정 화면에서 권한을 켜고 돌아오면 자동으로 다시 검사(게이트가 바로 닫히도록)
-  activePermRecheck = () => { if (!state.loading) reportPermissions(true); };
+  activePermRecheck = () => { if (state.loading) return; checkPledge(new Date()).catch(() => {}); reportPermissions(true); };
 
   /* ---------------- v1.2.22: 홈 상단 권한 유도 배너 (🔔 알림 켜기 · 📍 GPS 켜기) + 어디서 켜는지 단계별 안내 ---------------- */
   const PERM_GUIDE_STEPS = {
@@ -465,6 +539,7 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
   /* v1.2.30: 하단 고정 내비 5탭 + 상단 세부 탭 (관리자 nav.js 컴포넌트 그대로 사용)
      · 홈 · 안전체크 · 뉴스(안전뉴스·중대재해) · 정기점검(블랙박스·사다리·차량용 소화기) · 제출기록 — 가로 스크롤 0 */
   function selectTab(k) {
+    if (pledgeGateOpen()) return; // v1.2.32: 오늘안전다짐 미작성 중에는 다른 탭으로 빠져나갈 수 없음
     if (state.tab === k) return;
     const prev = state.tab;
     state.tab = k; state.message = null; state.info = null;
@@ -502,7 +577,9 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     if (state.message) bodyEl.appendChild(banner(state.message, "error"));
     if (state.info) bodyEl.appendChild(banner(state.info, "ok"));
     // v1.2.22: 필수 권한 게이트 — 알림·GPS 둘 다 허용하기 전에는 홈(다른 탭 포함)으로 넘어가지 않습니다. (차량 전용 · 관리자 화면 해당 없음)
-    if (permGate().open) { renderPermGate(); return; }
+    if (permGate().open) { tabsEl.hidden = true; bottomHost.hidden = true; renderPermGate(); return; }
+    // v1.2.32: 오늘안전다짐 필수 팝업 — 권한 게이트 통과 후, 현재 교대 회차 문서가 없으면 전체화면 닫기 불가 팝업(홈·다른 탭·뒤로가기 차단)
+    if (pledgeGateOpen()) { tabsEl.hidden = true; bottomHost.hidden = true; renderPledgeGate(); return; }
     const rs = computeRounds();
     if (state.tab === "check") renderCheckList();
     else if (state.tab.startsWith("inspect_")) renderInspect(state.tab.slice("inspect_".length));
@@ -1744,6 +1821,18 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
 
   await load();
 
+  // v1.2.32: 교대 시간 경계(07:00 · 19:00)와 정시 마감(10:00 · 21:00)을 30초마다 확인 — 회차가 바뀌면 새 회차 문서 1 read 확인, 상태만 바뀌면 화면만 갱신
+  const pledgeTimer = setInterval(() => {
+    if (forceLoggedOut || state.loading) return;
+    const round = pledgeRoundAt(new Date());
+    if (!pledgeState.round) return;
+    if (round.roundKey !== pledgeState.round.roundKey) { checkPledge(new Date()).catch(() => {}); return; }
+    if (round.status !== pledgeState.round.status) {
+      pledgeState.round = round;
+      if (pledgeGateOpen()) render();
+    }
+  }, 30000);
+
   // v1.2.12: GPS 위치 기반 날씨 — 홈·안전뉴스 탭에서 20분 캐시로 불러오고, 갱신되면 화면 다시 그림 (로그인·새로고침 시 첫 화면은 항상 '홈')
   const weatherOff = onWeatherChange(() => {
     if (!state.loading && !forceLoggedOut && (state.tab === "home" || state.tab === "news")) render();
@@ -1806,6 +1895,8 @@ export async function renderVehicle(root, { session, onLogout, openCheckOnStart 
     onSelect: (k) => selectTab(k),
   });
   return () => {
+    try { clearInterval(pledgeTimer); } catch {}
+    try { window.removeEventListener("popstate", onPledgePopState); } catch {}
     try { detachSubTabSwipe(); } catch {}
     try { unsubVehicleDoc(); } catch {}
     try { unsubSchedules(); } catch {}

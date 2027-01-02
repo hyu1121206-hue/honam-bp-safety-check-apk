@@ -20,13 +20,16 @@ import { buildVehicleCardSections, setAllVehicleCardsExpanded, vehicleVersionInf
 import { renderAdminNewsTab } from "./news.js";
 import { renderDisasterTab } from "./disaster.js"; // v1.2.25: ⚠️ 중대재해 알림
 import { renderUrgentSendTab, renderUrgentResultsTab } from "./urgent.js";
+// v1.2.32: 오늘안전다짐(관리자 안내 박스 · 세부 탭 · 차량 카드 칩)
+import { buildPledgeNoticeCard, renderPledgeAdminTab } from "./pledgeui.js";
+import { mapPledges, pledgesForVehicleDay } from "./pledge.js";
 import { buildBottomNav, buildSubTabs, attachSubTabSwipe } from "./nav.js";
 
 export async function renderManager(root, { session, onLogout }) {
   const branchId = session.branchId;
   // v1.2.27: 하단 내비 5탭 고정 + 상단 세부 탭 (현황 / 알림 / 점검 / 뉴스 / 관리) · 가로 스크롤 0
   const NAV_GROUPS = [
-    { key: "status", label: "현황", subs: [{ key: "today", label: "오늘 현황" }, { key: "vehicles", label: "차량 관리" }] },
+    { key: "status", label: "현황", subs: [{ key: "today", label: "오늘 현황" }, { key: "pledges", label: "오늘안전다짐" }, { key: "vehicles", label: "차량 관리" }] },
     { key: "alert", label: "알림", subs: [{ key: "schedule", label: "안전 점검스케줄" }, { key: "requests", label: "요청 리스트" }, { key: "urgentSend", label: "🚨 긴급 발송" }, { key: "urgentResults", label: "즉시발송처리 결과" }] },
     { key: "inspect", label: "점검", subs: [{ key: "blackbox", label: "블랙박스 점검" }, { key: "ladder", label: "사다리 점검" }, { key: "extinguisher", label: "차량용 소화기 점검" }] },
     { key: "news", label: "뉴스", subs: [{ key: "news", label: "안전뉴스" }, { key: "disaster", label: "중대재해" }] },
@@ -107,6 +110,7 @@ export async function renderManager(root, { session, onLogout }) {
     else if (sub === "urgentSend") cleanup = await renderUrgentSendTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (sub === "urgentResults") cleanup = await renderUrgentResultsTab(contentEl, { session, onlyBranchId: branchId, isAlive: () => token === tabToken });
     else if (sub === "vehicles") cleanup = await renderVehiclesTab(contentEl, token);
+    else if (sub === "pledges") cleanup = await renderPledgeAdminTab(contentEl, { isAlive: () => token === tabToken, onlyBranchId: branchId, branch });
     else if (sub === "blackbox" || sub === "ladder" || sub === "extinguisher") cleanup = await renderInspectionAdminTab(contentEl, { token, isAlive: () => token === tabToken, type: sub, onlyBranchId: branchId, branch });
     else if (sub === "news") cleanup = await renderAdminNewsTab(contentEl, { isAlive: () => token === tabToken });
     else if (sub === "disaster") await renderDisasterTab(contentEl, { isAlive: () => token === tabToken });
@@ -250,11 +254,11 @@ export async function renderManager(root, { session, onLogout }) {
       renderedKey = "";
       onBranchUpdate();
     };
-    let vehicles = [], subs = [], todaySchedules = [], newsViews = [], inspections = [], receipts = [];
+    let vehicles = [], subs = [], todaySchedules = [], newsViews = [], inspections = [], receipts = [], pledges = [];
     let message = null;
     host.appendChild(el("div", { class: "loading-wrap" }, [el("div", { class: "spinner" })]));
     try {
-      [vehicles, subs, todaySchedules, newsViews, inspections, receipts] = await Promise.all([
+      [vehicles, subs, todaySchedules, newsViews, inspections, receipts, pledges] = await Promise.all([
         core.listVehicles(branchId).catch(() => []),
         core.listSubmissionsOfBranchOnDate(branchId, viewDate).catch(() => []),
         core.listSchedulesOnDate(branchId, viewDate).catch(() => []),
@@ -262,6 +266,8 @@ export async function renderManager(root, { session, onLogout }) {
         core.listInspectionsForOverview(branchId).catch(() => []),
         // v1.2.8: 확인(앱 열기)/수신 시각을 안전메시지 체크 구역 서브 정보로 표시(지사 범위 조회 — 규칙상 같은 지사만 허용)
         core.listPushReceiptsOfBranchOnDate(branchId, viewDate).catch(() => []),
+        // v1.2.32: 오늘안전다짐(그 날짜 주간·야간) — 접힘 차량 카드 칩
+        core.listPledgesOfBranchOnDate(branchId, viewDate).catch(() => []),
       ]);
     } catch (e) { message = routeError(e); }
     if (token !== tabToken) return;
@@ -283,6 +289,9 @@ export async function renderManager(root, { session, onLogout }) {
       el("div", { class: "title", style: { margin: 0 }, text: dayLabel(viewDate) + " 현황" }),
       button("새로고침", () => { renderedKey = ""; onBranchUpdate(); }, "outline", { class: "btn btn-outline btn-sm" }),
     ]));
+
+    // v1.2.32: 오늘안전다짐 상단 간략 안내 박스 + [내역 보기 →] 바로가기
+    host.appendChild(buildPledgeNoticeCard({ onOpen: () => selectSub("pledges") }));
 
     // 알림 — v1.2.31: 오늘의 알림 카드 기본 접힘 아코디언(공용 buildTodayNoticeAccordion · 회차별 1줄 요약 → 누르면 펼침)
     const tcardHost = el("div", {});
@@ -414,6 +423,7 @@ export async function renderManager(root, { session, onLogout }) {
       const receiptByVehicle = new Map((receipts || []).map((r) => [r.vehicleId, r]));
       if (!vehicles.length) cardsHost.appendChild(el("div", { class: "empty", text: "등록된 차량이 없습니다. [차량 관리] 탭에서 호출부호(예: 592호)와 담당지역(예: 무주), 블루넷(로그인) 번호로 차량을 먼저 등록하세요." }));
       const sorted = [...vehicles].sort((a, b) => Number(a.joinCompleted) - Number(b.joinCompleted) || String(a.callsign).localeCompare(String(b.callsign)));
+      const pledgeMap = mapPledges(pledges);
       for (const v of sorted) {
         // v1.2.8: 항목별 구역 분리 카드(헤더 · 안전메시지 체크 · 정기점검 · 안전뉴스 · 마지막 제출)
         const vc = card(buildVehicleCardSections(v, {
@@ -422,6 +432,8 @@ export async function renderManager(root, { session, onLogout }) {
           receipt: receiptByVehicle.get(v.id) || null,
           newsView: newsViewMap.get(v.id) || null,
           inspections: inspByVehicle.get(v.id) || [],
+          // v1.2.32: 접힘 카드 주간/야간 다짐 칩
+          pledges: pledgesForVehicleDay(pledgeMap, branchId, v.id, viewDate),
           // v1.2.31: 개별 카드 [🔄 업데이트 알림 보내기] — 소팀장 요청자 표시
           requestedBy: requestedByText(),
         }));
@@ -465,7 +477,13 @@ export async function renderManager(root, { session, onLogout }) {
       rebuildInspByVehicle();
       drawCards();
     });
-    return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} try { unsubInsps(); } catch {} };
+    // v1.2.32: 오늘안전다짐 실시간 구독 — 차량이 다짐을 제출하면 접힘 카드 칩(주간 ✓ / 지각 / 미작성) 즉시 갱신
+    const unsubPledges = core.observePledgesOfBranchOnDate(branchId, viewDate, (list) => {
+      if (token !== tabToken) { try { unsubPledges(); } catch {} return; }
+      pledges = list || [];
+      drawCards();
+    });
+    return () => { try { unsubVehicles(); } catch {} try { unsubSchedules(); } catch {} try { unsubSubs(); } catch {} try { unsubReceipts(); } catch {} try { unsubInsps(); } catch {} try { unsubPledges(); } catch {} };
   }
 
   /* ================= 탭 2: 안전 점검스케줄 (v1.0.8 스케줄 시작 · v1.2.3 계절×주야 자동 문구 · v1.2.5 점검 항목 관리 통합 · v1.2.6 요청 리스트 별도 탭 분리) ================= */

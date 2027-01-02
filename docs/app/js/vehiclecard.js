@@ -172,6 +172,8 @@ export function vehicleCardSummary(vehicle, opts = {}) {
  */
 export function buildVehicleCardSections(vehicle, {
   branchId, date, branchName = "", schedules = [], submissions = [], receipt = null, newsView = null, inspections = [],
+  // v1.2.32: 오늘안전다짐(주간/야간) — { day: pledge|null, night: pledge|null } · 접힘 요약에 작은 칩 표시
+  pledges = null,
   // v1.2.20: 소팀장/본부/마스터 [기기 초기화] — 함수를 넘길 때만 버튼 표시
   onResetDevice = null,
   // v1.2.31: 수동 [🔄 업데이트 알림 보내기] 요청자 표시(예: "남원BP소팀장 홍길동" · "본부 관리자 홍길동" · "마스터") — 넘길 때만 개별 버튼 표시
@@ -265,6 +267,18 @@ export function buildVehicleCardSections(vehicle, {
     class: `pill v-chip v-login-chip ${vehicle.isLoggedIn ? "pill-online" : "pill-offline"}`,
     text: vehicle.isLoggedIn ? "● 로그인됨" : "로그아웃됨",
   }));
+  // v1.2.32: 오늘안전다짐 요약 칩 — 주간 ✓ / 주간 지각 / 주간 미작성 · 야간 ... (작게 · 카드 높이 유지)
+  if (pledges && typeof pledges === "object") {
+    for (const [shiftKey, shiftLabel] of [["day", "주간"], ["night", "야간"]]) {
+      const p = pledges[shiftKey] || null;
+      const cls = !p ? "pill-gray" : (p.status === "late" ? "pill-orange" : "pill-green");
+      const txt = !p ? `${shiftLabel} 미작성` : (p.status === "late" ? `${shiftLabel} 지각` : `${shiftLabel} ✓`);
+      row2.appendChild(el("span", {
+        class: `pill v-chip v-pledge-chip ${cls}`, text: txt,
+        title: p ? `${shiftLabel} 오늘안전다짐 · ${p.workerName || ""} ${formatClock(p.createdAtMs)}`.trim() : `${shiftLabel} 오늘안전다짐 미작성`,
+      }));
+    }
+  }
   // v1.2.24: 알림 허용 상태 — granted 면 ● 로그인됨과 같은 초록 톤의 '● 알림 켜짐' 칩 표시
   //  · denied/default → 아래 빨강 '⚠ 알림 꺼짐' 유지 · 권한 미보고(구버전) → 표시 안 함
   if (String(vehicle.notificationPermission || "") === "granted") {

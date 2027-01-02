@@ -14,6 +14,10 @@ import {
   INSPECTION_TYPES, INSPECTION_BAD_VALUES, MAX_INSPECTION_PHOTOS, MAX_INSPECTION_PHOTO_BASE64_CHARS,
   APP_VERSION, URGENT_ACK_TEXT, URGENT_ACK_BUTTON_TEXT, DEFAULT_URGENT_TITLE, URGENT_MAX_SENDS, URGENT_INTERVAL_MS,
 } from "./config.js";
+// v1.2.32: 오늘안전다짐 — 결정적 문서 ID · 파싱 · 입력 검증(순수 함수) 공용
+import {
+  PLEDGE_COLLECTION, pledgeDocId, parsePledge, validatePledgeName, validatePledgeText,
+} from "./pledge.js";
 import {
   safeLong, safeStr, safeBool, safeStrList, safeIntList, toTeamName, callSignsMatch,
   formatCallSign, normalizeSafetyMessages, normalizePhone, isValidPhone, isValidContactPhone, isValidDate,
@@ -2372,6 +2376,72 @@ export async function recordPushReceipt(session, date, scheduledTime, source, op
     }
     return { ok: true };
   } catch (e) { return { ok: false, message: routeError(e) }; }
+}
+
+/* ---------------- v1.2.32: 오늘안전다짐 (safety_pledges) ----------------
+ *  · 문서 ID = {branchId}_{vehicleId}_{shiftDate}_{shift} (결정적 ID → 차량 진입 시 getDoc 1 read)
+ *  · 차량(BP)은 본인 문서 읽기/생성만 가능(수정·삭제·타 차량 차단 — firestore.rules)
+ *  · 소팀장은 자기 branchId 읽기, 본부·마스터는 전체 읽기 */
+export async function getSafetyPledge(branchId, vehicleId, shiftDate, shift) {
+  const id = pledgeDocId(branchId, vehicleId, shiftDate, shift);
+  const snap = await getDoc(doc(db, PLEDGE_COLLECTION, id));
+  return snap.exists() ? parsePledge(snap.id, snap.data()) : null;
+}
+/** 차량(BP) 오늘안전다짐 제출 — 입력 검증 후 결정적 ID 문서 생성(1 write) */
+export async function submitSafetyPledge({ branchId, vehicleId, callsign, round, workerName, text }) {
+  const nameV = validatePledgeName(workerName);
+  if (!nameV.ok) return { ok: false, message: nameV.message };
+  const textV = validatePledgeText(text);
+  if (!textV.ok) return { ok: false, message: textV.message };
+  if (!round || !round.shiftDate || (round.shift !== "day" && round.shift !== "night")) return { ok: false, message: "교대 시간 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요." };
+  const id = pledgeDocId(branchId, vehicleId, round.shiftDate, round.shift);
+  const data = {
+    branchId, vehicleId, callsign: String(callsign || ""), shiftDate: round.shiftDate, shift: round.shift,
+    workerName: nameV.value, text: textV.value, status: round.status,
+    createdAtMs: Date.now(), appVersion: APP_VERSION,
+  };
+  try {
+    await setDoc(doc(db, PLEDGE_COLLECTION, id), data);
+    return { ok: true, pledge: Object.assign({ id }, data) };
+  } catch (e) {
+    // 같은 회차 문서가 이미 있으면(다른 기기·재시도) 생성은 거부되지만 이미 제출된 것이므로 성공으로 안내
+    try {
+      const snap = await getDoc(doc(db, PLEDGE_COLLECTION, id));
+      if (snap.exists()) return { ok: true, pledge: parsePledge(snap.id, snap.data()), already: true };
+    } catch {}
+    return { ok: false, message: routeError(e) };
+  }
+}
+function parsePledgeDocs(snap) {
+  return snap.docs.map((d) => parsePledge(d.id, d.data())).filter(Boolean);
+}
+export async function listPledgesOnDate(date) {
+  if (!date) return [];
+  const snap = await getDocs(query(collection(db, PLEDGE_COLLECTION), where("shiftDate", "==", date)));
+  return parsePledgeDocs(snap);
+}
+export async function listPledgesOfBranchOnDate(branchId, date) {
+  if (!branchId || !date) return [];
+  const snap = await getDocs(query(collection(db, PLEDGE_COLLECTION), where("branchId", "==", branchId), where("shiftDate", "==", date)));
+  return parsePledgeDocs(snap);
+}
+/** v1.2.32: 오늘안전다짐 실시간 구독 (본부·마스터 — 그 날짜 전체) */
+export function observePledgesOnDate(date, cb, onError) {
+  if (!date) return () => {};
+  return onSnapshot(
+    query(collection(db, PLEDGE_COLLECTION), where("shiftDate", "==", date)),
+    (snap) => cb(parsePledgeDocs(snap)),
+    (err) => { console.warn("observePledgesOnDate", err && err.code); if (onError) onError(err); }
+  );
+}
+/** v1.2.32: 오늘안전다짐 실시간 구독 (소팀장 — 자기 지사 · 본부/마스터 절약 모드의 펼친 소팀) */
+export function observePledgesOfBranchOnDate(branchId, date, cb, onError) {
+  if (!branchId || !date) return () => {};
+  return onSnapshot(
+    query(collection(db, PLEDGE_COLLECTION), where("branchId", "==", branchId), where("shiftDate", "==", date)),
+    (snap) => cb(parsePledgeDocs(snap)),
+    (err) => { console.warn("observePledgesOfBranchOnDate", err && err.code); if (onError) onError(err); }
+  );
 }
 
 /* ---------------- CSV용 하루치 데이터 ---------------- */
